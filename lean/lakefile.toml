@@ -1,0 +1,6 @@
+name = "BipOVProof"
+version = "0.1.0"
+defaultTargets = ["BipOVProof"]
+
+[[lean_lib]]
+name = "BipOVProof"

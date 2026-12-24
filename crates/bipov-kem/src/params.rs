@@ -1,0 +1,139 @@
+//! Parameter sets for BipOV-KEM v2 and BipOV-PKE v2 over F_251.
+//!
+//! All production parameter sets enforce:
+//!   - Ratio r = n / o = 3 (completely eliminates Beullens' Intersection Attack),
+//!   - K <= v = n - o = 2o (keeps rectangular MinRank L(x) 100% trivial; even K for 2-way SHAKE128),
+//!   - Pure single-matrix ciphertext `ct = C ∈ F_251^{n x n}` (`ct_bytes = n * n`, zero `d` overhead),
+//!   - Dual-branch DFR <= 2^-143 (L1), 2^-175 (L3), 2^-223 (L5) — strictly tighter than ML-KEM,
+//!   - Conservative PQ security >= 135.1 / 197.5 / 260.2 bits (141.6 / 204.5 / 267.7 bits standard).
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Params {
+    pub name: &'static str,
+    pub id: u8,
+    pub o: usize,
+    pub n: usize,
+    pub k: usize,
+    pub r_e: usize,
+}
+
+impl Params {
+    /// Toy parameter set strictly for fast unit/differential testing (NOT SECURE:
+    /// ~30.6-bit Support-Minors security; broken end-to-end in ~12s on Apple Silicon
+    /// by `cargo run --release --example high_bit_attacks`).
+    pub const TOY: Self = Self {
+        name: "BipOV-Toy",
+        id: 0,
+        o: 10,
+        n: 30,
+        k: 20,
+        r_e: 6,
+    };
+
+    /// NIST Security Level 1 (Compact v2: 181.9 KB PK, 18.6 KB CT, 135.1b cons / 141.6b std PQ,
+    /// DFR < 2^-143, Annih = 180.1b, KernQ = 169.7b, KS-Q = 203.2b, WedgeBip = 185.1b).
+    pub const BIPOV_128: Self = Self {
+        name: "BipOV-KEM-128",
+        id: 1,
+        o: 46,
+        n: 138,
+        k: 88,
+        r_e: 38,
+    };
+
+    /// NIST Security Level 3 (Compact v2: 596.1 KB PK, 40.6 KB CT, 197.5b cons / 204.5b std PQ,
+    /// DFR < 2^-175, Annih = 355.7b, KernQ = 251.0b, KS-Q = 292.5b, WedgeBip = 236.6b).
+    pub const BIPOV_192: Self = Self {
+        name: "BipOV-KEM-192",
+        id: 3,
+        o: 68,
+        n: 204,
+        k: 132,
+        r_e: 58,
+    };
+
+    /// NIST Security Level 5 (Compact v2: 1423.9 KB PK, 71.2 KB CT, 260.2b cons / 267.7b std PQ,
+    /// DFR < 2^-223, Annih = 575.6b, KernQ = 327.9b, KS-Q = 381.3b, WedgeBip = 284.9b).
+    pub const BIPOV_256: Self = Self {
+        name: "BipOV-KEM-256",
+        id: 5,
+        o: 90,
+        n: 270,
+        k: 180,
+        r_e: 77,
+    };
+
+    /// Validate structural invariants of a parameter set to prevent underflow/overflow
+    /// or degenerate instances when deserializing untrusted inputs or creating masked keys.
+    #[inline]
+    pub const fn validate(&self) -> bool {
+        if self.o < 1 || self.n <= self.o || self.k < 1 || self.r_e < 1 || self.r_e >= self.o {
+            return false;
+        }
+        let v = self.n - self.o;
+        if v < 4 {
+            return false;
+        }
+        // Guard against usize overflow in pk_bytes / ct_bytes / sk_bytes / masked_sk_bytes
+        let Some(oo) = self.o.checked_mul(self.o) else { return false };
+        let Some(koo) = self.k.checked_mul(oo) else { return false };
+        let Some(pk) = koo.checked_add(33) else { return false };
+        if self.n.checked_mul(self.n).is_none() {
+            return false;
+        }
+        let Some(vo) = v.checked_mul(self.o) else { return false };
+        let Some(vo4) = vo.checked_mul(4) else { return false };
+        let Some(kv2) = v.checked_mul(8) else { return false };
+        let Some(ko4) = self.o.checked_mul(16) else { return false };
+        let Some(t1) = vo4.checked_add(129) else { return false };
+        let Some(t2) = t1.checked_add(kv2) else { return false };
+        let Some(t3) = t2.checked_add(ko4) else { return false };
+        t3.checked_add(pk).is_some()
+    }
+
+    #[inline]
+    pub const fn v(&self) -> usize {
+        self.n - self.o
+    }
+
+    #[inline]
+    pub const fn pk_bytes(&self) -> usize {
+        // 1B param id + 32B pk_seed + K * o * o bytes for R_0..R_{K-1}
+        1 + 32 + self.k * self.o * self.o
+    }
+
+    #[inline]
+    pub const fn ct_bytes(&self) -> usize {
+        // Pure single-matrix ciphertext C ∈ F_251^{n x n} (zero auxiliary mask `d`!)
+        self.n * self.n
+    }
+
+    #[inline]
+    pub const fn sk_bytes(&self) -> usize {
+        // 1B param id + v*o (S_L) + v*o (S_R) + 32B (s_rej) + pk_bytes
+        1 + 2 * self.v() * self.o + 32 + self.pk_bytes()
+    }
+
+    #[inline]
+    pub const fn masked_sk_bytes(&self) -> usize {
+        // 1B param id + 4*(v*o) (s_l0, s_l1, s_r0, s_r1) + 64B (s_rej0, s_rej1)
+        // + 2*(4*v) (mac_a_l, mac_a_r) + 4*(4*o) (mac_t_l0, mac_t_l1, mac_t_r0, mac_t_r1)
+        // + 32B (mac_a_commit) + 32B (s_rej_commit) + pk_bytes
+        let k_mac = 4;
+        1 + 4 * self.v() * self.o
+            + 64
+            + 2 * k_mac * self.v()
+            + 4 * k_mac * self.o
+            + 32
+            + 32
+            + self.pk_bytes()
+    }
+
+    /// Number of kernel vectors used to build the overdetermined linear system for `r`.
+    /// Each kernel vector yields `v = n - o = K` independent equations on `K` unknowns,
+    /// so 3 vectors yield `3 * K` independent equations (rank-deficiency prob < 251^{-2K}).
+    #[inline]
+    pub const fn kernel_vecs_for_solve(&self) -> usize {
+        3
+    }
+}

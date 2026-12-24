@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  rust:
+    name: Rust (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Clippy (-D warnings)
+        working-directory: crates/bipov-kem
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Release unit & integration tests
+        working-directory: crates/bipov-kem
+        run: cargo test --release
+      - name: Verify NIST-style KAT vectors
+        working-directory: crates/bipov-kem
+        run: cargo run --release --example gen_kat -- --verify
+      - name: Verify 11-tier BipOV-Challenge ladder
+        working-directory: crates/bipov-kem
+        run: cargo run --release --example challenge_ladder -- --verify-manifest
+      - name: Run Avenue 5 Plucker/Bilateral audit
+        working-directory: crates/bipov-kem
+        run: cargo run --release --example novel_attack_avenue5
+
+  lean:
+    name: Lean 4 Proof (48 Theorems, Zero Sorry)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install elan & Lean v4.35.0
+        run: |
+          curl https://elan.lean-lang.org/elan-init.sh -sSf | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> $GITHUB_PATH
+      - name: Build & axiom-audit all 48 theorems
+        working-directory: lean
+        run: lake build
+
+  python-cryptanalysis:
+    name: Python Cryptanalysis & Security Estimator
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run full cryptanalysis & differential KAT suite
+        working-directory: analysis
+        run: |
+          python3 security_estimator.py
+          python3 cryptanalysis_suite.py
+          python3 advanced_cryptanalysis.py
+          python3 challenge_breaker.py
+          python3 novel_attacks_1_to_4.py
+          python3 nonlinear_srsp_analysis.py
+          python3 frontier_1_and_2.py
+          python3 s2d_and_compression.py
+          python3 f16_vs_f251_eval.py
+          python3 mosaic_tightening.py
+          python3 differential_test.py

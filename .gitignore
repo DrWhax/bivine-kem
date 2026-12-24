@@ -1,0 +1,17 @@
+# Rust build artifacts
+/crates/bipov-kem/target/
+target/
+
+# Lean 4 build artifacts
+/lean/.lake/
+.lake/
+
+# Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+
+# OS & editor files
+.DS_Store
+*.swp
+*~
