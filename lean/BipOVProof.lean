@@ -10,11 +10,13 @@ import BipOVProof.QROMFO
 import BipOVProof.Rank1S2D
 import BipOVProof.MaskedDecaps
 import BipOVProof.S2DAndCompression
+import BipOVProof.MaskedProbingSecurity
+import BipOVProof.ConcreteGameHopping
 
 /-!
 # BipOVProof — Root Module
 
-Exports all 48 machine-checked theorems for standalone `BipOV-KEM` / `BipOV-PKE`
+Exports all 56 machine-checked theorems across 14 modules for standalone `BipOV-KEM v2` / `BipOV-PKE`
 and post-quantum Note 000067 (zero `sorry`, zero custom axioms):
   1. `MatrixAlg`: Bipartite KeyGen orthogonality & signal cancellation.
   2. `DualKernelRecovery`: Right/left-kernel exact recovery, uniqueness, FO equivalence.
@@ -28,9 +30,11 @@ and post-quantum Note 000067 (zero `sorry`, zero custom axioms):
  10. `Rank1S2D`: Exact `v = 0` Rank-1 Hybrid Transition Theorem (`H_d -> H_d` vs `H_d -> H_{d-1}`) and adjacent-hybrid gap.
  11. `MaskedDecaps`: First-order ISW 2-share masked projection, `GL_o x GL_o` blinding, homomorphic share-MAC invariance, masked Freivalds DFA, SIMD 2-share RREF, & dummy-blended solve.
  12. `S2DAndCompression`: Shared rank-`s` perturbation, `r = 3` subspace-shrinking S2D, `GL_n x GL_n x GL_K` orbit invariance, & unconditional PK compression counting lower bound.
+ 13. `MaskedProbingSecurity`: Formal 1-probing security (`t = 1` ISW exact uniform-marginal distribution independence) for additive shares, share refresh, & ISW multiply, plus `BipOV-KEM v2` pure single-matrix FO soundness.
+ 14. `ConcreteGameHopping`: Concrete finite-space probabilistic game-hopping (`FinDist N`): TV bound, pushforward data-processing equality, hybrid telescoping, & Shoup's bad-event difference lemma.
 -/
 
--- Complete axiom audit across all 48 theorems:
+-- Complete axiom audit across all 56 theorems:
 #print axioms BipOVProof.Mat.bipov_keygen_orthogonality
 #print axioms BipOVProof.Mat.bipov_projection_cancels_signal
 #print axioms BipOVProof.right_kernel_exact_recovery
@@ -79,3 +83,11 @@ and post-quantum Note 000067 (zero `sorry`, zero custom axioms):
 #print axioms BipOVProof.shared_rank1_shrink_subspace_exact
 #print axioms BipOVProof.group_action_preserves_bipartite_orthogonality
 #print axioms BipOVProof.unstructured_pk_compression_counting_bound
+#print axioms BipOVProof.additive_share_uniform_marginal
+#print axioms BipOVProof.refresh_shares_uniform_marginal
+#print axioms BipOVProof.isw_mul_first_order_probing_secure
+#print axioms BipOVProof.bipov_v2_pure_matrix_fo_correctness
+#print axioms BipOVProof.concrete_pmf_distinguishing_le_tv
+#print axioms BipOVProof.concrete_pmf_data_processing
+#print axioms BipOVProof.concrete_pmf_hybrid_telescope
+#print axioms BipOVProof.concrete_pmf_bad_event_difference_lemma

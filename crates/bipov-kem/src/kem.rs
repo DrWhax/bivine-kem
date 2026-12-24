@@ -2,6 +2,8 @@
 //! from Bipartite Secret Subspace (Oil-and-Vinegar) and MinRank,
 //! hardened to IND-CCA2 in the QROM via the Fujisaki-Okamoto transform (FO^{⊥/}).
 
+use alloc::vec;
+use alloc::vec::Vec;
 use core::fmt;
 
 use crate::field::{
@@ -9,14 +11,16 @@ use crate::field::{
 };
 use crate::linalg::Matrix;
 use crate::params::Params;
+#[cfg(feature = "std")]
 use crate::rng::{RngError, os_random_32};
 use crate::simd::{axpy_u32, dot_fp};
-use crate::xof::{Shake128, Shake128x2, Shake256, shake256_32};
+use crate::xof::{Shake128, Shake128x2, Shake128x4, Shake256, shake256_32};
 
 /// Compressed Public Key: `(params, pk_seed, R_0 .. R_{K-1})`.
 ///
 /// The `(L_i, P_i, Q_i)` blocks are uniformly unstructured and expanded on-the-fly
-/// from `pk_seed` via SHAKE256 (zero algebraic structure).
+/// from `pk_seed` via SHAKE128 (zero algebraic structure).
+#[must_use]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PublicKey {
     pub params: Params,
@@ -28,9 +32,10 @@ pub struct PublicKey {
 /// Secret Key containing the secret bipartite subspaces `O_L = [S_L; I_o]`,
 /// `O_R = [S_R; I_o]`, rejection seed `s_rej`, and cached public key + hash.
 ///
-/// Automatically zeroizes all secret material (`s_l`, `s_r`, `s_rej`) on `Drop`
-/// using volatile writes so the compiler cannot optimize away scrubbing.
-#[derive(Clone)]
+/// Intentionally does NOT implement `Clone` to prevent accidental duplication of
+/// secret material in RAM, and automatically zeroizes all secret fields (`s_l`,
+/// `s_r`, `s_rej`) on `Drop` using volatile writes.
+#[must_use]
 pub struct SecretKey {
     pub params: Params,
     pub s_l: Matrix, // v x o
@@ -38,6 +43,20 @@ pub struct SecretKey {
     pub s_rej: [u8; 32],
     pub pk: PublicKey,
     pub pk_hash: [u8; 32],
+}
+
+impl SecretKey {
+    /// Crate-internal explicit copy used only by `ExpandedSecretKey::from_secret_key`.
+    pub(crate) fn clone_internal(&self) -> Self {
+        Self {
+            params: self.params,
+            s_l: self.s_l.clone(),
+            s_r: self.s_r.clone(),
+            s_rej: self.s_rej,
+            pk: self.pk.clone(),
+            pk_hash: self.pk_hash,
+        }
+    }
 }
 
 impl fmt::Debug for SecretKey {
@@ -70,6 +89,7 @@ impl Drop for SecretKey {
 
 /// Pure single-matrix KEM Ciphertext: `C = sum_i r_i M_i + E ∈ F_251^{n x n}`
 /// (v2: `r ∈ F_251^K` is the message directly; zero auxiliary 32-byte mask `d`!).
+#[must_use]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ciphertext {
     pub c: Matrix, // n x n
@@ -78,6 +98,7 @@ pub struct Ciphertext {
 /// Optional pre-expanded Public Key storing all `K` unstructured matrices `M_0..M_{K-1}`
 /// in RAM (~1.6 MB on BipOV-KEM-128 v2) to eliminate 100% of XOF expansion during
 /// high-throughput server/daemon `encaps_expanded` and `decaps_expanded`.
+#[must_use]
 #[derive(Clone, Debug)]
 pub struct ExpandedPublicKey {
     pub params: Params,
@@ -86,8 +107,8 @@ pub struct ExpandedPublicKey {
 }
 
 /// Optional pre-expanded Secret Key pairing `SecretKey` with its pre-expanded `M_0..M_{K-1}`
-/// matrices for zero-XOF constant-time `decaps_expanded`.
-#[derive(Clone)]
+/// matrices for zero-XOF constant-time `decaps_expanded`. Intentionally not `Clone`.
+#[must_use]
 pub struct ExpandedSecretKey {
     pub sk: SecretKey,
     pub epk: ExpandedPublicKey,
@@ -179,49 +200,94 @@ impl SecretKey {
         };
         let pk_hash = pk.hash();
 
-        // Verify trapdoor consistency against M_0: R_0 == -((S_L^T L_0 + Q_0) S_R + S_L^T P_0)
-        let mut l0 = vec![Fp::ZERO; v * v];
-        let mut p0 = vec![Fp::ZERO; v * o];
-        let mut q0 = vec![Fp::ZERO; o * v];
-        expand_public_blocks(params, &pk.pk_seed, 0, &mut l0, &mut p0, &mut q0);
+        // Verify full bipartite trapdoor consistency across ALL K forms:
+        // R_idx == -((S_L^T L_idx + Q_idx) S_R + S_L^T P_idx) for every idx in 0..K.
+        let mut l = [
+            vec![Fp::ZERO; v * v],
+            vec![Fp::ZERO; v * v],
+            vec![Fp::ZERO; v * v],
+            vec![Fp::ZERO; v * v],
+        ];
+        let mut p = [
+            vec![Fp::ZERO; v * o],
+            vec![Fp::ZERO; v * o],
+            vec![Fp::ZERO; v * o],
+            vec![Fp::ZERO; v * o],
+        ];
+        let mut q = [
+            vec![Fp::ZERO; o * v],
+            vec![Fp::ZERO; o * v],
+            vec![Fp::ZERO; o * v],
+            vec![Fp::ZERO; o * v],
+        ];
         let mut sl_t = s_l.transpose();
         let mut sr_t = s_r.transpose();
         let mut tmp_ov = vec![Fp::ZERO; o * v];
         let mut acc_v = vec![0u32; v];
         let mut acc_o = vec![0u32; o];
-        let mut r0_calc = vec![Fp::ZERO; o * o];
-        for i in 0..o {
-            let sl_row = sl_t.row(i);
-            let q_row = &q0[i * v..(i + 1) * v];
-            for j in 0..v {
-                acc_v[j] = q_row[j].value() as u32;
+        let mut r_calc = vec![Fp::ZERO; o * o];
+        let mut diff_acc: u8 = 0;
+
+        let mut check_one = |idx: usize, lb: &[Fp], pb: &[Fp], qb: &[Fp]| {
+            for i in 0..o {
+                let sl_row = sl_t.row(i);
+                let q_row = &qb[i * v..(i + 1) * v];
+                for j in 0..v {
+                    acc_v[j] = q_row[j].value() as u32;
+                }
+                for t in 0..v {
+                    axpy_u32(&mut acc_v, sl_row[t].value(), &lb[t * v..(t + 1) * v]);
+                }
+                for j in 0..v {
+                    tmp_ov[i * v + j] = Fp::from_u32(acc_v[j]);
+                }
             }
-            for t in 0..v {
-                axpy_u32(&mut acc_v, sl_row[t].value(), &l0[t * v..(t + 1) * v]);
+            for i in 0..o {
+                let tmp_row = &tmp_ov[i * v..(i + 1) * v];
+                let sl_row = sl_t.row(i);
+                acc_o.fill(0);
+                for t in 0..v {
+                    axpy_u32(&mut acc_o, sl_row[t].value(), &pb[t * o..(t + 1) * o]);
+                }
+                for j in 0..o {
+                    let dot = dot_fp(tmp_row, sr_t.row(j));
+                    r_calc[i * o + j] = -(dot + Fp::from_u32(acc_o[j]));
+                }
             }
-            for j in 0..v {
-                tmp_ov[i * v + j] = Fp::from_u32(acc_v[j]);
+            let r_exp = pk.r_block_slice(idx);
+            for c in 0..(o * o) {
+                diff_acc |= r_calc[c].value() ^ r_exp[c].value();
             }
+        };
+
+        let mut idx = 0;
+        while idx + 3 < params.k {
+            expand_public_blocks_x4(
+                params,
+                &pk.pk_seed,
+                [idx, idx + 1, idx + 2, idx + 3],
+                &mut l,
+                &mut p,
+                &mut q,
+            );
+            for lane in 0..4 {
+                check_one(idx + lane, &l[lane], &p[lane], &q[lane]);
+            }
+            idx += 4;
         }
-        for i in 0..o {
-            let tmp_row = &tmp_ov[i * v..(i + 1) * v];
-            let sl_row = sl_t.row(i);
-            acc_o.fill(0);
-            for t in 0..v {
-                axpy_u32(&mut acc_o, sl_row[t].value(), &p0[t * o..(t + 1) * o]);
-            }
-            for j in 0..o {
-                let dot = dot_fp(tmp_row, sr_t.row(j));
-                r0_calc[i * o + j] = -(dot + Fp::from_u32(acc_o[j]));
-            }
+        while idx < params.k {
+            expand_public_blocks(params, &pk.pk_seed, idx, &mut l[0], &mut p[0], &mut q[0]);
+            check_one(idx, &l[0], &p[0], &q[0]);
+            idx += 1;
         }
-        let consistent = r0_calc == pk.r_block_slice(0);
+
+        let consistent = diff_acc == 0;
         sl_t.zeroize();
         sr_t.zeroize();
         zeroize_fp(&mut tmp_ov);
         zeroize_u32(&mut acc_v);
         zeroize_u32(&mut acc_o);
-        zeroize_fp(&mut r0_calc);
+        zeroize_fp(&mut r_calc);
         if !consistent {
             s_l.zeroize();
             s_r.zeroize();
@@ -241,6 +307,7 @@ impl SecretKey {
 }
 
 /// Generate a fresh randomized BipOV-KEM keypair using OS CSPRNG entropy.
+#[cfg(feature = "std")]
 pub fn keygen(params: Params) -> Result<(PublicKey, SecretKey), RngError> {
     let mut seed = os_random_32()?;
     let pair = keygen_deterministic(params, &seed);
@@ -249,6 +316,7 @@ pub fn keygen(params: Params) -> Result<(PublicKey, SecretKey), RngError> {
 }
 
 /// Randomized Encapsulation drawing a fresh 256-bit seed from the OS CSPRNG.
+#[cfg(feature = "std")]
 pub fn encaps(pk: &PublicKey) -> Result<(Ciphertext, [u8; 32]), RngError> {
     let mut m = os_random_32()?;
     let out = encaps_deterministic(pk, &m);
@@ -271,7 +339,8 @@ impl Ciphertext {
 }
 
 impl ExpandedPublicKey {
-    /// Expand all `K` public matrices `M_0..M_{K-1}` once via 2-way hardware SHA3 `Shake128x2`.
+    /// Expand all `K` public matrices `M_0..M_{K-1}` once via 4-way SIMD `Shake128x4`
+    /// (true 4-lane AVX2 on `x86_64`, 2x ARMv8.2-A hardware SHA3 on `aarch64`).
     pub fn from_pk(pk: &PublicKey) -> Self {
         let params = pk.params;
         assert!(params.validate(), "invalid BipOV-KEM parameter set");
@@ -279,40 +348,59 @@ impl ExpandedPublicKey {
         let v = params.v();
         let o = params.o;
         let mut ms = Vec::with_capacity(params.k);
-        let mut l0 = vec![Fp::ZERO; v * v];
-        let mut p0 = vec![Fp::ZERO; v * o];
-        let mut q0 = vec![Fp::ZERO; o * v];
-        let mut l1 = vec![Fp::ZERO; v * v];
-        let mut p1 = vec![Fp::ZERO; v * o];
-        let mut q1 = vec![Fp::ZERO; o * v];
+        let mut l = [
+            vec![Fp::ZERO; v * v],
+            vec![Fp::ZERO; v * v],
+            vec![Fp::ZERO; v * v],
+            vec![Fp::ZERO; v * v],
+        ];
+        let mut p = [
+            vec![Fp::ZERO; v * o],
+            vec![Fp::ZERO; v * o],
+            vec![Fp::ZERO; v * o],
+            vec![Fp::ZERO; v * o],
+        ];
+        let mut q = [
+            vec![Fp::ZERO; o * v],
+            vec![Fp::ZERO; o * v],
+            vec![Fp::ZERO; o * v],
+            vec![Fp::ZERO; o * v],
+        ];
 
-        let assemble = |l: &[Fp], p: &[Fp], q: &[Fp], r_blk: &[Fp]| -> Matrix {
+        let assemble = |lb: &[Fp], pb: &[Fp], qb: &[Fp], r_blk: &[Fp]| -> Matrix {
             let mut m = Matrix::zeros(n, n);
             for row in 0..v {
                 let dst = m.row_mut(row);
-                dst[..v].copy_from_slice(&l[row * v..(row + 1) * v]);
-                dst[v..].copy_from_slice(&p[row * o..(row + 1) * o]);
+                dst[..v].copy_from_slice(&lb[row * v..(row + 1) * v]);
+                dst[v..].copy_from_slice(&pb[row * o..(row + 1) * o]);
             }
             for row in 0..o {
                 let dst = m.row_mut(v + row);
-                dst[..v].copy_from_slice(&q[row * v..(row + 1) * v]);
+                dst[..v].copy_from_slice(&qb[row * v..(row + 1) * v]);
                 dst[v..].copy_from_slice(&r_blk[row * o..(row + 1) * o]);
             }
             m
         };
 
         let mut idx = 0;
-        while idx + 1 < params.k {
-            expand_public_blocks_x2(
-                params, &pk.pk_seed, idx, idx + 1, &mut l0, &mut p0, &mut q0, &mut l1, &mut p1, &mut q1,
+        while idx + 3 < params.k {
+            expand_public_blocks_x4(
+                params,
+                &pk.pk_seed,
+                [idx, idx + 1, idx + 2, idx + 3],
+                &mut l,
+                &mut p,
+                &mut q,
             );
-            ms.push(assemble(&l0, &p0, &q0, pk.r_block_slice(idx)));
-            ms.push(assemble(&l1, &p1, &q1, pk.r_block_slice(idx + 1)));
-            idx += 2;
+            for lane in 0..4 {
+                ms.push(assemble(&l[lane], &p[lane], &q[lane], pk.r_block_slice(idx + lane)));
+            }
+            idx += 4;
         }
-        if idx < params.k {
-            expand_public_blocks(params, &pk.pk_seed, idx, &mut l0, &mut p0, &mut q0);
-            ms.push(assemble(&l0, &p0, &q0, pk.r_block_slice(idx)));
+        while idx < params.k {
+            expand_public_blocks(params, &pk.pk_seed, idx, &mut l[0], &mut p[0], &mut q[0]);
+            ms.push(assemble(&l[0], &p[0], &q[0], pk.r_block_slice(idx)));
+            idx += 1;
         }
         Self {
             params,
@@ -324,9 +412,12 @@ impl ExpandedPublicKey {
 
 impl ExpandedSecretKey {
     /// Pre-expand the public matrices associated with `sk` for zero-XOF `decaps_expanded`.
-    pub fn from_secret_key(sk: SecretKey) -> Self {
+    pub fn from_secret_key(sk: &SecretKey) -> Self {
         let epk = ExpandedPublicKey::from_pk(&sk.pk);
-        Self { sk, epk }
+        Self {
+            sk: sk.clone_internal(),
+            epk,
+        }
     }
 }
 
@@ -388,6 +479,33 @@ pub fn expand_public_blocks_x2(
     x2.squeeze_fp_public_both(l0, l1);
     x2.squeeze_fp_public_both(p0, p1);
     x2.squeeze_fp_public_both(q0, q1);
+}
+
+/// 4-way parallel expansion of public blocks `(L_i, P_i, Q_i)` for 4 form indices
+/// simultaneously via `Shake128x4` (true 4-lane AVX2 SIMD Keccak on `x86_64`,
+/// 2x ARMv8.2-A hardware SHA3 on `aarch64`). 100% bit-exact to 4 `expand_public_blocks` calls.
+pub fn expand_public_blocks_x4(
+    params: Params,
+    pk_seed: &[u8; 32],
+    idxs: [usize; 4],
+    l: &mut [Vec<Fp>; 4],
+    p: &mut [Vec<Fp>; 4],
+    q: &mut [Vec<Fp>; 4],
+) {
+    let mut ins = [[0u8; 47]; 4];
+    for lane in 0..4 {
+        ins[lane][..10].copy_from_slice(b"BipOV2-PUB");
+        ins[lane][10] = params.id;
+        ins[lane][11..43].copy_from_slice(pk_seed);
+        ins[lane][43..47].copy_from_slice(&(idxs[lane] as u32).to_le_bytes());
+    }
+    let mut x4 = Shake128x4::new_absorbed_short([&ins[0], &ins[1], &ins[2], &ins[3]]);
+    let [l0, l1, l2, l3] = l;
+    x4.squeeze_fp_public_4([l0.as_mut_slice(), l1.as_mut_slice(), l2.as_mut_slice(), l3.as_mut_slice()]);
+    let [p0, p1, p2, p3] = p;
+    x4.squeeze_fp_public_4([p0.as_mut_slice(), p1.as_mut_slice(), p2.as_mut_slice(), p3.as_mut_slice()]);
+    let [q0, q1, q2, q3] = q;
+    x4.squeeze_fp_public_4([q0.as_mut_slice(), q1.as_mut_slice(), q2.as_mut_slice(), q3.as_mut_slice()]);
 }
 
 /// Deterministically generate a BipOV-KEM keypair from a 32-byte master seed.
@@ -781,6 +899,7 @@ pub fn encaps_expanded_deterministic(epk: &ExpandedPublicKey, m: &[u8; 32]) -> (
 }
 
 /// Zero-XOF randomized encapsulation using a pre-expanded `ExpandedPublicKey` + OS CSPRNG.
+#[cfg(feature = "std")]
 pub fn encaps_expanded(epk: &ExpandedPublicKey) -> Result<(Ciphertext, [u8; 32]), RngError> {
     let mut m = os_random_32()?;
     let out = encaps_expanded_deterministic(epk, &m);

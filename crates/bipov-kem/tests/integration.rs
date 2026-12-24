@@ -538,14 +538,23 @@ fn test_expanded_keys_bit_exact_to_streaming() {
     use bipov_kem::kem::{
         ExpandedPublicKey, ExpandedSecretKey, decaps_expanded, encaps_expanded_deterministic,
     };
+    use bipov_kem::masked::{
+        ExpandedMaskedSecretKey, MaskedSecretKey, decaps_masked_dfa, decaps_masked_expanded_dfa,
+    };
 
     for params in [Params::TOY, Params::BIPOV_128] {
         let seed = shake256_32(b"exp-key-test", &[&[params.id]]);
         let (pk, sk) = keygen_deterministic(params, &seed);
         let epk = ExpandedPublicKey::from_pk(&pk);
-        let esk = ExpandedSecretKey::from_secret_key(sk.clone());
+        let esk = ExpandedSecretKey::from_secret_key(&sk);
+        let mask_seed = shake256_32(b"exp-mask-seed", &[&[params.id]]);
+        let mut msk = MaskedSecretKey::from_secret_key(&sk, &mask_seed);
+        let mut emsk = ExpandedMaskedSecretKey::from_masked_secret_key(
+            MaskedSecretKey::from_secret_key(&sk, &mask_seed),
+        );
 
         let m = shake256_32(b"exp-msg-test", &[&[params.id]]);
+        let ent = shake256_32(b"exp-ent-test", &[&[params.id]]);
         let (ct_stream, ss_stream) = encaps_deterministic(&pk, &m);
         let (ct_exp, ss_exp) = encaps_expanded_deterministic(&epk, &m);
         assert_eq!(ct_stream, ct_exp, "ExpandedPublicKey CT diverged!");
@@ -553,13 +562,19 @@ fn test_expanded_keys_bit_exact_to_streaming() {
 
         assert_eq!(decaps(&sk, &ct_stream), ss_stream);
         assert_eq!(decaps_expanded(&esk, &ct_stream), ss_stream);
+        assert_eq!(decaps_masked_dfa(&mut msk, &ct_stream, &ent).unwrap(), ss_stream);
+        assert_eq!(decaps_masked_expanded_dfa(&mut emsk, &ct_stream, &ent).unwrap(), ss_stream);
 
-        // Tampered CT must yield bit-exact identical implicit rejection key!
+        // Tampered CT must yield bit-exact identical implicit rejection key across ALL 4 engines!
         let mut ct_bad = ct_stream.clone();
         ct_bad.c.data[0] += Fp::ONE;
         let rej_stream = decaps(&sk, &ct_bad);
         let rej_exp = decaps_expanded(&esk, &ct_bad);
+        let rej_mask = decaps_masked_dfa(&mut msk, &ct_bad, &ent).unwrap();
+        let rej_exp_mask = decaps_masked_expanded_dfa(&mut emsk, &ct_bad, &ent).unwrap();
         assert_ne!(rej_stream, ss_stream);
         assert_eq!(rej_stream, rej_exp, "ExpandedSecretKey implicit rejection diverged!");
+        assert_eq!(rej_stream, rej_mask, "MaskedSecretKey implicit rejection diverged!");
+        assert_eq!(rej_stream, rej_exp_mask, "ExpandedMaskedSecretKey implicit rejection diverged!");
     }
 }

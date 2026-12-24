@@ -17,9 +17,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-      - name: Clippy (-D warnings)
+      - name: Clippy (-D warnings, std + no_std)
         working-directory: crates/bipov-kem
-        run: cargo clippy --all-targets -- -D warnings
+        run: |
+          cargo clippy --all-targets -- -D warnings
+          cargo clippy --lib --no-default-features -- -D warnings
       - name: Release unit & integration tests
         working-directory: crates/bipov-kem
         run: cargo test --release
@@ -34,7 +36,7 @@ jobs:
         run: cargo run --release --example novel_attack_avenue5
 
   lean:
-    name: Lean 4 Proof (48 Theorems, Zero Sorry)
+    name: Lean 4 Proof (56 Theorems, Zero Sorry)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -42,7 +44,7 @@ jobs:
         run: |
           curl https://elan.lean-lang.org/elan-init.sh -sSf | sh -s -- -y --default-toolchain none
           echo "$HOME/.elan/bin" >> $GITHUB_PATH
-      - name: Build & axiom-audit all 48 theorems
+      - name: Build & axiom-audit all 56 theorems
         working-directory: lean
         run: lake build
 
@@ -66,5 +68,6 @@ jobs:
           python3 frontier_1_and_2.py
           python3 s2d_and_compression.py
           python3 f16_vs_f251_eval.py
+          python3 joint_subspace_minrank_audit.py
           python3 mosaic_tightening.py
           python3 differential_test.py

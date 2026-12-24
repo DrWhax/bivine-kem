@@ -3,6 +3,9 @@
 //! Uses batched `u64` accumulation before a single Barrett reduction per output entry
 //! for high throughput, plus constant-time field arithmetic throughout.
 
+use alloc::vec;
+use alloc::vec::Vec;
+
 use crate::field::{Fp, zeroize_bytes, zeroize_fp};
 use crate::simd::{ct_cswap_slice, ct_elim_or_write, ct_row_elim, ct_select_into, dot_fp};
 

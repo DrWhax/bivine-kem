@@ -47,18 +47,23 @@
 //!   8. **Layer 3 — Infective FO Finalization + Dual Complementary `u8`-Mask Selection.**
 //!   9. **Layer 4 — Per-Call Share Refreshing & Complete Volatile Scrubbing.**
 
+use alloc::vec;
+use alloc::vec::Vec;
 use core::fmt;
 
 use crate::field::{
     Fp, ZeroizingBytes, ct_eq_bytes, ct_nonzero_fp_from_u64, ct_select_32_mask, zeroize_bytes,
     zeroize_fp, zeroize_u32,
 };
+#[cfg(feature = "std")]
+use crate::kem::keygen;
 use crate::kem::{
-    Ciphertext, PublicKey, SecretKey, ct_derive_e_factors, expand_public_blocks,
-    expand_public_blocks_x2, keygen,
+    Ciphertext, ExpandedPublicKey, PublicKey, SecretKey, ct_derive_e_factors,
+    expand_public_blocks, expand_public_blocks_x2,
 };
 use crate::linalg::Matrix;
 use crate::params::Params;
+#[cfg(feature = "std")]
 use crate::rng::{RngError, os_random_32};
 use crate::simd::{axpy_u32, ct_row_elim, dot_fp};
 use crate::xof::{Shake256, Shake256x2, shake256_32};
@@ -164,16 +169,29 @@ impl Drop for MaskRng {
 // Rivain-Prouff / ISW First-Order Probing-Secure 2-Share Gadgets over F_251
 // ============================================================================
 
+/// Compiler scheduling fence preventing LLVM from coalescing `share0` and `share1`
+/// across register/ALU pipelines or algebraically cancelling `(x + r)` with `(y - r)`.
+#[inline(never)]
+fn share_barrier_fp(x: Fp) -> Fp {
+    core::hint::black_box(x)
+}
+
+/// Compiler scheduling fence for slice-level share separation between share0 and share1 passes.
+#[inline(never)]
+fn share_barrier_slice(s: &[Fp]) {
+    core::hint::black_box(s);
+}
+
 /// First-order probing-secure 2-share field multiplication `a * b` with fresh refresh on `b`
 /// (Rivain-Prouff 2010: safe even when `a` and `b` are correlated or equal!).
 #[inline]
 fn isw_mul_ref(a: (Fp, Fp), b: (Fp, Fp), rng: &mut MaskRng) -> (Fp, Fp) {
     let rho = rng.next_fp();
-    let b0 = b.0 + rho;
-    let b1 = b.1 - rho;
+    let b0 = share_barrier_fp(b.0 + rho);
+    let b1 = share_barrier_fp(b.1 - rho);
     let r = rng.next_fp();
-    let c0 = (a.0 * b0 + r) + a.0 * b1;
-    let c1 = (a.1 * b1 - r) + a.1 * b0;
+    let c0 = share_barrier_fp((a.0 * b0 + r) + a.0 * b1);
+    let c1 = share_barrier_fp((a.1 * b1 - r) + a.1 * b0);
     (c0, c1)
 }
 
@@ -217,8 +235,8 @@ fn isw_dot_ref(a0: &[Fp], a1: &[Fp], b0: &[Fp], b1: &[Fp], b0_tmp: &mut [Fp], b1
         b1_tmp[i] = b1[i] - rho;
     }
     let r = rng.next_fp();
-    let c0 = (dot_fp(a0, b0_tmp) + r) + dot_fp(a0, b1_tmp);
-    let c1 = (dot_fp(a1, b1_tmp) - r) + dot_fp(a1, b0_tmp);
+    let c0 = share_barrier_fp((dot_fp(a0, b0_tmp) + r) + dot_fp(a0, b1_tmp));
+    let c1 = share_barrier_fp((dot_fp(a1, b1_tmp) - r) + dot_fp(a1, b0_tmp));
     (c0, c1)
 }
 
@@ -452,6 +470,7 @@ fn ct_masked_right_nullspace_fixed(
 
 /// First-order additively masked & DFA-authenticated `SecretKey` over F_251
 /// (zero plaintext secret or MAC-tag storage).
+#[must_use]
 #[derive(Clone)]
 pub struct MaskedSecretKey {
     pub params: Params,
@@ -842,7 +861,34 @@ impl MaskedSecretKey {
     }
 }
 
+/// Optional pre-expanded DPA-masked & DFA-authenticated Secret Key pairing `MaskedSecretKey`
+/// with its pre-expanded public matrices `M_0..M_{K-1}` for zero-XOF `decaps_masked_expanded_dfa`.
+/// Intentionally not `Clone`.
+#[must_use]
+pub struct ExpandedMaskedSecretKey {
+    pub msk: MaskedSecretKey,
+    pub epk: ExpandedPublicKey,
+}
+
+impl fmt::Debug for ExpandedMaskedSecretKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExpandedMaskedSecretKey")
+            .field("msk", &self.msk)
+            .field("ms_count", &self.epk.ms.len())
+            .finish()
+    }
+}
+
+impl ExpandedMaskedSecretKey {
+    /// Pre-expand the public matrices `M_0..M_{K-1}` once for zero-XOF masked decapsulation.
+    pub fn from_masked_secret_key(msk: MaskedSecretKey) -> Self {
+        let epk = ExpandedPublicKey::from_pk(&msk.pk);
+        Self { msk, epk }
+    }
+}
+
 /// Generate a fresh randomized DPA-masked & DFA-authenticated keypair using OS CSPRNG entropy.
+#[cfg(feature = "std")]
 pub fn keygen_masked(params: Params) -> Result<(PublicKey, MaskedSecretKey), RngError> {
     let (pk, sk) = keygen(params)?;
     let mut mask_seed = os_random_32()?;
@@ -854,12 +900,26 @@ pub fn keygen_masked(params: Params) -> Result<(PublicKey, MaskedSecretKey), Rng
 
 /// Randomized first-order DPA-masked & 4-layer DFA-hardened decapsulation drawing fresh
 /// blinding/masking entropy from the OS CSPRNG.
+#[cfg(feature = "std")]
 pub fn decaps_masked_os(
     msk: &mut MaskedSecretKey,
     ct: &Ciphertext,
 ) -> Result<[u8; 32], FaultError> {
     let mut ent = os_random_32().map_err(|_| FaultError::RngFailure)?;
     let res = decaps_masked_dfa(msk, ct, &ent);
+    zeroize_bytes(&mut ent);
+    res
+}
+
+/// Zero-XOF randomized first-order DPA-masked & 4-layer DFA-hardened decapsulation
+/// using a pre-expanded `ExpandedMaskedSecretKey` + OS CSPRNG entropy.
+#[cfg(feature = "std")]
+pub fn decaps_masked_expanded_os(
+    emsk: &mut ExpandedMaskedSecretKey,
+    ct: &Ciphertext,
+) -> Result<[u8; 32], FaultError> {
+    let mut ent = os_random_32().map_err(|_| FaultError::RngFailure)?;
+    let res = decaps_masked_expanded_dfa(emsk, ct, &ent);
     zeroize_bytes(&mut ent);
     res
 }
@@ -1090,6 +1150,7 @@ fn masked_freivalds_check_ct(
 /// 2-share unblinding/lifting, dummy-blended secret projection) + all 4 DFA defense layers.
 fn decaps_masked_dfa_inner(
     msk: &mut MaskedSecretKey,
+    expanded_ms: Option<&[Matrix]>,
     ct: &Ciphertext,
     fresh_entropy: &[u8; 32],
     inject_proj_glitch: bool,
@@ -1173,21 +1234,23 @@ fn decaps_masked_dfa_inner(
         for j in 0..o {
             let idx = i * o + j;
             let r1 = r1_data[idx];
-            let masked_00 = p00.data[idx] + r1;
-            let masked_11 = p11.data[idx] - r1;
-            y0.data[idx] = masked_00 + p01.data[idx] + t0.get(i, v + j);
-            y1.data[idx] = masked_11 + p10.data[idx] + t1.get(i, v + j);
+            let masked_00 = share_barrier_fp(p00.data[idx] + r1);
+            let masked_11 = share_barrier_fp(p11.data[idx] - r1);
+            y0.data[idx] = share_barrier_fp(masked_00 + p01.data[idx] + t0.get(i, v + j));
+            y1.data[idx] = share_barrier_fp(masked_11 + p10.data[idx] + t1.get(i, v + j));
         }
     }
 
     // Step 3 (Full-Coverage GL_o x GL_o Multiplicative Blinding — KEPT IN 2 SHARES `(by0, by1)`!):
     let mut by0 = p_y.mul(&y0).mul(&q_y);
+    share_barrier_slice(&by0.data);
     let mut by1 = p_y.mul(&y1).mul(&q_y);
+    share_barrier_slice(&by1.data);
     // Refresh `(by0, by1)` with fresh matrix mask so shares are freshly independent before RREF
     for idx in 0..(o * o) {
         let r = mask_rng.next_fp();
-        by0.data[idx] += r;
-        by1.data[idx] -= r;
+        by0.data[idx] = share_barrier_fp(by0.data[idx] + r);
+        by1.data[idx] = share_barrier_fp(by1.data[idx] - r);
     }
 
     // Simulated laser glitch hook (only active when explicitly requested by DFA unit tests)
@@ -1377,24 +1440,54 @@ fn decaps_masked_dfa_inner(
         }
     };
 
-    let mut idx = 0;
-    while idx + 1 < params.k {
-        expand_public_blocks_x2(
-            params, &msk.pk.pk_seed, idx, idx + 1, &mut l0, &mut p0, &mut q0, &mut l1, &mut p1, &mut q1,
-        );
-        let r_blk0 = msk.pk.r_block_slice(idx);
-        let r_blk1 = msk.pk.r_block_slice(idx + 1);
-        fill_col_share(idx, &l0, &p0, &q0, r_blk0, &xs0, &ys0, &mut a_r0, &mut a_l0, &mut acc_n);
-        fill_col_share(idx, &l0, &p0, &q0, r_blk0, &xs1, &ys1, &mut a_r1, &mut a_l1, &mut acc_n);
-        fill_col_share(idx + 1, &l1, &p1, &q1, r_blk1, &xs0, &ys0, &mut a_r0, &mut a_l0, &mut acc_n);
-        fill_col_share(idx + 1, &l1, &p1, &q1, r_blk1, &xs1, &ys1, &mut a_r1, &mut a_l1, &mut acc_n);
-        idx += 2;
-    }
-    if idx < params.k {
-        expand_public_blocks(params, &msk.pk.pk_seed, idx, &mut l0, &mut p0, &mut q0);
-        let r_blk = msk.pk.r_block_slice(idx);
-        fill_col_share(idx, &l0, &p0, &q0, r_blk, &xs0, &ys0, &mut a_r0, &mut a_l0, &mut acc_n);
-        fill_col_share(idx, &l0, &p0, &q0, r_blk, &xs1, &ys1, &mut a_r1, &mut a_l1, &mut acc_n);
+    if let Some(ms) = expanded_ms {
+        let fill_col_mat = |idx: usize,
+                            m_mat: &Matrix,
+                            xs_share: &[Vec<Fp>],
+                            ys_share: &[Vec<Fp>],
+                            a_right: &mut Matrix,
+                            a_left: &mut Matrix,
+                            acc_n: &mut [u32]| {
+            for (j, x) in xs_share.iter().enumerate() {
+                for row in 0..n {
+                    a_right.set(j * n + row, idx, dot_fp(m_mat.row(row), x));
+                }
+            }
+            for (j, yv) in ys_share.iter().enumerate() {
+                acc_n.fill(0);
+                for row in 0..n {
+                    axpy_u32(acc_n, yv[row].value(), m_mat.row(row));
+                }
+                for col in 0..n {
+                    a_left.set(j * n + col, idx, Fp::from_u32(acc_n[col]));
+                }
+            }
+        };
+        for idx in 0..params.k {
+            fill_col_mat(idx, &ms[idx], &xs0, &ys0, &mut a_r0, &mut a_l0, &mut acc_n);
+            share_barrier_slice(&a_r0.data);
+            fill_col_mat(idx, &ms[idx], &xs1, &ys1, &mut a_r1, &mut a_l1, &mut acc_n);
+        }
+    } else {
+        let mut idx = 0;
+        while idx + 1 < params.k {
+            expand_public_blocks_x2(
+                params, &msk.pk.pk_seed, idx, idx + 1, &mut l0, &mut p0, &mut q0, &mut l1, &mut p1, &mut q1,
+            );
+            let r_blk0 = msk.pk.r_block_slice(idx);
+            let r_blk1 = msk.pk.r_block_slice(idx + 1);
+            fill_col_share(idx, &l0, &p0, &q0, r_blk0, &xs0, &ys0, &mut a_r0, &mut a_l0, &mut acc_n);
+            fill_col_share(idx, &l0, &p0, &q0, r_blk0, &xs1, &ys1, &mut a_r1, &mut a_l1, &mut acc_n);
+            fill_col_share(idx + 1, &l1, &p1, &q1, r_blk1, &xs0, &ys0, &mut a_r0, &mut a_l0, &mut acc_n);
+            fill_col_share(idx + 1, &l1, &p1, &q1, r_blk1, &xs1, &ys1, &mut a_r1, &mut a_l1, &mut acc_n);
+            idx += 2;
+        }
+        if idx < params.k {
+            expand_public_blocks(params, &msk.pk.pk_seed, idx, &mut l0, &mut p0, &mut q0);
+            let r_blk = msk.pk.r_block_slice(idx);
+            fill_col_share(idx, &l0, &p0, &q0, r_blk, &xs0, &ys0, &mut a_r0, &mut a_l0, &mut acc_n);
+            fill_col_share(idx, &l0, &p0, &q0, r_blk, &xs1, &ys1, &mut a_r1, &mut a_l1, &mut acc_n);
+        }
     }
 
     // Step 6B (Dummy-Blended Secret Row-Projection + Unknown-Vector Shift Blinding):
@@ -1519,18 +1612,25 @@ fn decaps_masked_dfa_inner(
             axpy_u32(&mut d2[v..], c2, r_row);
         }
     };
-    idx = 0;
-    while idx + 1 < params.k {
-        expand_public_blocks_x2(
-            params, &msk.pk.pk_seed, idx, idx + 1, &mut l0, &mut p0, &mut q0, &mut l1, &mut p1, &mut q1,
-        );
-        accum_both(&mut acc1, &mut acc2, r_hat1[idx].value(), r_hat2[idx].value(), &l0, &p0, &q0, msk.pk.r_block_slice(idx));
-        accum_both(&mut acc1, &mut acc2, r_hat1[idx + 1].value(), r_hat2[idx + 1].value(), &l1, &p1, &q1, msk.pk.r_block_slice(idx + 1));
-        idx += 2;
-    }
-    if idx < params.k {
-        expand_public_blocks(params, &msk.pk.pk_seed, idx, &mut l0, &mut p0, &mut q0);
-        accum_both(&mut acc1, &mut acc2, r_hat1[idx].value(), r_hat2[idx].value(), &l0, &p0, &q0, msk.pk.r_block_slice(idx));
+    if let Some(ms) = expanded_ms {
+        for idx in 0..params.k {
+            axpy_u32(&mut acc1, r_hat1[idx].value(), &ms[idx].data);
+            axpy_u32(&mut acc2, r_hat2[idx].value(), &ms[idx].data);
+        }
+    } else {
+        let mut idx = 0;
+        while idx + 1 < params.k {
+            expand_public_blocks_x2(
+                params, &msk.pk.pk_seed, idx, idx + 1, &mut l0, &mut p0, &mut q0, &mut l1, &mut p1, &mut q1,
+            );
+            accum_both(&mut acc1, &mut acc2, r_hat1[idx].value(), r_hat2[idx].value(), &l0, &p0, &q0, msk.pk.r_block_slice(idx));
+            accum_both(&mut acc1, &mut acc2, r_hat1[idx + 1].value(), r_hat2[idx + 1].value(), &l1, &p1, &q1, msk.pk.r_block_slice(idx + 1));
+            idx += 2;
+        }
+        if idx < params.k {
+            expand_public_blocks(params, &msk.pk.pk_seed, idx, &mut l0, &mut p0, &mut q0);
+            accum_both(&mut acc1, &mut acc2, r_hat1[idx].value(), r_hat2[idx].value(), &l0, &p0, &q0, msk.pk.r_block_slice(idx));
+        }
     }
 
     // v2 FO verification (`r` IS the message directly!): returns `(fo_ok_mask, infective_32B_poison)`
@@ -1657,7 +1757,17 @@ pub fn decaps_masked_dfa(
     ct: &Ciphertext,
     fresh_entropy: &[u8; 32],
 ) -> Result<[u8; 32], FaultError> {
-    decaps_masked_dfa_inner(msk, ct, fresh_entropy, false, false)
+    decaps_masked_dfa_inner(msk, None, ct, fresh_entropy, false, false)
+}
+
+/// Zero-XOF first-order DPA-masked & 4-layer DFA-hardened decapsulation using a
+/// pre-expanded `ExpandedMaskedSecretKey` (100% bit-exact to `decaps_masked_dfa`).
+pub fn decaps_masked_expanded_dfa(
+    emsk: &mut ExpandedMaskedSecretKey,
+    ct: &Ciphertext,
+    fresh_entropy: &[u8; 32],
+) -> Result<[u8; 32], FaultError> {
+    decaps_masked_dfa_inner(&mut emsk.msk, Some(&emsk.epk.ms), ct, fresh_entropy, false, false)
 }
 
 /// Convenience infallible wrapper matching `kem::decaps` signature: returns the bit-exact
@@ -1674,6 +1784,24 @@ pub fn decaps_masked(
             shake256_32(
                 b"BipOV2-FAULT-REJ",
                 &[&[msk.params.id], &msk.pk_hash, fresh_entropy, &c_bytes],
+            )
+        }
+    }
+}
+
+/// Convenience infallible wrapper for zero-XOF `ExpandedMaskedSecretKey` decapsulation.
+pub fn decaps_masked_expanded(
+    emsk: &mut ExpandedMaskedSecretKey,
+    ct: &Ciphertext,
+    fresh_entropy: &[u8; 32],
+) -> [u8; 32] {
+    match decaps_masked_expanded_dfa(emsk, ct, fresh_entropy) {
+        Ok(ss) => ss,
+        Err(_) => {
+            let c_bytes = ct.c.to_bytes();
+            shake256_32(
+                b"BipOV2-FAULT-REJ",
+                &[&[emsk.msk.params.id], &emsk.msk.pk_hash, fresh_entropy, &c_bytes],
             )
         }
     }
@@ -1870,7 +1998,7 @@ mod tests {
         {
             let mut msk_ok = MaskedSecretKey::from_secret_key(&sk, &init_mask);
             assert_eq!(
-                decaps_masked_dfa_inner(&mut msk_ok, &ct, &ent, true, false),
+                decaps_masked_dfa_inner(&mut msk_ok, None, &ct, &ent, true, false),
                 Err(FaultError::ProjectionFault)
             );
         }
@@ -1882,7 +2010,7 @@ mod tests {
             let mut bad_ct = ct.clone();
             bad_ct.c.data[0] += Fp::ONE;
             assert_eq!(
-                decaps_masked_dfa_inner(&mut msk_ok, &bad_ct, &ent, false, true),
+                decaps_masked_dfa_inner(&mut msk_ok, None, &bad_ct, &ent, false, true),
                 Err(FaultError::FinalizationFault)
             );
         }

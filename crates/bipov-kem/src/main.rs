@@ -10,7 +10,10 @@ use bipov_kem::kem::{
     encaps_deterministic, encaps_expanded_deterministic, expand_public_blocks,
     expand_public_blocks_x2, keygen_deterministic,
 };
-use bipov_kem::masked::{MaskedSecretKey, decaps_masked, decaps_masked_dfa};
+use bipov_kem::masked::{
+    ExpandedMaskedSecretKey, MaskedSecretKey, decaps_masked, decaps_masked_dfa,
+    decaps_masked_expanded,
+};
 use bipov_kem::params::Params;
 use bipov_kem::pke::{decrypt, encrypt_deterministic};
 use bipov_kem::xof::shake256_32;
@@ -51,17 +54,21 @@ fn bench_params(params: Params, iters: usize) {
 
     let init_mask = shake256_32(b"bench-mask", &[&[params.id]]);
     let mut msk = MaskedSecretKey::from_secret_key(&sk, &init_mask);
+    let mut emsk = ExpandedMaskedSecretKey::from_masked_secret_key(
+        MaskedSecretKey::from_secret_key(&sk, &init_mask),
+    );
 
     let t_exp = Instant::now();
     let epk = ExpandedPublicKey::from_pk(&pk);
     let _exp_ms = t_exp.elapsed().as_secs_f64() * 1000.0;
-    let esk = ExpandedSecretKey::from_secret_key(sk.clone());
+    let esk = ExpandedSecretKey::from_secret_key(&sk);
 
     let mut enc_total = 0.0;
     let mut dec_total = 0.0;
     let mut exp_enc_total = 0.0;
     let mut exp_dec_total = 0.0;
     let mut mdec_total = 0.0;
+    let mut exp_mdec_total = 0.0;
     for i in 0..iters {
         let m = shake256_32(b"bench-m", &[&(i as u32).to_le_bytes()]);
         let te = Instant::now();
@@ -85,11 +92,16 @@ fn bench_params(params: Params, iters: usize) {
         let ss_mdec = decaps_masked(&mut msk, &ct, &ent);
         mdec_total += tm.elapsed().as_secs_f64() * 1000.0;
 
+        let tem = Instant::now();
+        let ss_exp_mdec = decaps_masked_expanded(&mut emsk, &ct, &ent);
+        exp_mdec_total += tem.elapsed().as_secs_f64() * 1000.0;
+
         assert_eq!(ct, ct_exp, "ExpandedKey CT mismatch on iter {i}!");
         assert_eq!(ss_enc, ss_exp_enc, "ExpandedKey Encaps SS mismatch on iter {i}!");
         assert_eq!(ss_enc, ss_dec, "KEM roundtrip mismatch on iter {i}!");
         assert_eq!(ss_enc, ss_exp_dec, "ExpandedKey Decaps SS mismatch on iter {i}!");
         assert_eq!(ss_enc, ss_mdec, "Masked KEM roundtrip mismatch on iter {i}!");
+        assert_eq!(ss_enc, ss_exp_mdec, "Expanded Masked KEM roundtrip mismatch on iter {i}!");
     }
 
     // Verify PKE roundtrip & tamper rejection
@@ -104,7 +116,7 @@ fn bench_params(params: Params, iters: usize) {
     assert!(decrypt(&sk, &pke_ct, aad).is_none(), "Tampered CT must fail!");
 
     println!(
-        "{:<13} | o={:2} n={:3} K={:3} rE={:2} | PK={:6.1}KB CT={:4.1}KB | KG={:5.2}ms | Enc={:4.2}ms ({:4.2}ms exp) | Dec={:4.2}ms ({:4.2}ms exp) | Mask={:5.2}ms | XOF={:4.2}ms",
+        "{:<13} | o={:2} n={:3} K={:3} rE={:2} | PK={:6.1}KB CT={:4.1}KB | KG={:5.2}ms | Enc={:4.2}/{:4.2}ms | Dec={:4.2}/{:4.2}ms | Mask={:5.2}/{:5.2}ms | XOF={:4.2}ms",
         params.name,
         params.o,
         params.n,
@@ -118,6 +130,7 @@ fn bench_params(params: Params, iters: usize) {
         dec_total / iters as f64,
         exp_dec_total / iters as f64,
         mdec_total / iters as f64,
+        exp_mdec_total / iters as f64,
         xof_1pass_ms,
     );
 }

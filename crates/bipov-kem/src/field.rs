@@ -4,6 +4,7 @@
 //! Every arithmetic operation is constant-time (no secret-dependent branches or
 //! lookup tables) and overflow-free.
 
+use alloc::vec::Vec;
 use core::ops::{Add, AddAssign, Mul, Neg, Sub, SubAssign};
 
 pub const Q: u32 = 251;

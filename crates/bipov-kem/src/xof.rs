@@ -374,8 +374,13 @@ unsafe fn keccak_f1600x2_sha3(s0: &mut [u64; 25], s1: &mut [u64; 25]) {
 
 #[inline]
 fn keccak_f1600x2(s0: &mut [u64; 25], s1: &mut [u64; 25]) {
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_arch = "aarch64", not(feature = "std"), target_feature = "sha3"))]
     {
+        unsafe { keccak_f1600x2_sha3(s0, s1) };
+    }
+    #[cfg(not(all(target_arch = "aarch64", not(feature = "std"), target_feature = "sha3")))]
+    {
+        #[cfg(all(target_arch = "aarch64", feature = "std"))]
         if std::arch::is_aarch64_feature_detected!("sha3") {
             // SAFETY: runtime feature check confirmed ARMv8.2-A sha3 support.
             unsafe {
@@ -383,9 +388,167 @@ fn keccak_f1600x2(s0: &mut [u64; 25], s1: &mut [u64; 25]) {
             }
             return;
         }
+        keccak_f1600(s0);
+        keccak_f1600(s1);
     }
-    keccak_f1600(s0);
-    keccak_f1600(s1);
+}
+
+/// True 4-way SIMD AVX2 Keccak-f[1600] permutation executing 4 independent 1600-bit
+/// sponges simultaneously in `YMM` 256-bit vector registers (4 x u64 lanes).
+#[cfg(all(target_arch = "x86_64", any(feature = "std", target_feature = "avx2")))]
+#[target_feature(enable = "avx2")]
+unsafe fn keccak_f1600x4_avx2(s: &mut [[u64; 25]; 4]) {
+    use core::arch::x86_64::{
+        __m256i, _mm256_andnot_si256, _mm256_or_si256, _mm256_set_epi64x, _mm256_set1_epi64x,
+        _mm256_slli_epi64, _mm256_srli_epi64, _mm256_storeu_si256, _mm256_xor_si256,
+    };
+
+    macro_rules! rol4 {
+        ($x:expr, $n:literal) => {
+            _mm256_or_si256(
+                _mm256_slli_epi64::<$n>($x),
+                _mm256_srli_epi64::<{ 64 - $n }>($x),
+            )
+        };
+    }
+
+    let mut a = [_mm256_set1_epi64x(0); 25];
+    for i in 0..25 {
+        a[i] = _mm256_set_epi64x(
+            s[3][i] as i64,
+            s[2][i] as i64,
+            s[1][i] as i64,
+            s[0][i] as i64,
+        );
+    }
+
+    for &rc in &RC {
+        // Theta
+        let c0 = _mm256_xor_si256(
+            _mm256_xor_si256(_mm256_xor_si256(a[0], a[5]), _mm256_xor_si256(a[10], a[15])),
+            a[20],
+        );
+        let c1 = _mm256_xor_si256(
+            _mm256_xor_si256(_mm256_xor_si256(a[1], a[6]), _mm256_xor_si256(a[11], a[16])),
+            a[21],
+        );
+        let c2 = _mm256_xor_si256(
+            _mm256_xor_si256(_mm256_xor_si256(a[2], a[7]), _mm256_xor_si256(a[12], a[17])),
+            a[22],
+        );
+        let c3 = _mm256_xor_si256(
+            _mm256_xor_si256(_mm256_xor_si256(a[3], a[8]), _mm256_xor_si256(a[13], a[18])),
+            a[23],
+        );
+        let c4 = _mm256_xor_si256(
+            _mm256_xor_si256(_mm256_xor_si256(a[4], a[9]), _mm256_xor_si256(a[14], a[19])),
+            a[24],
+        );
+
+        let d0 = _mm256_xor_si256(c4, rol4!(c1, 1));
+        let d1 = _mm256_xor_si256(c0, rol4!(c2, 1));
+        let d2 = _mm256_xor_si256(c1, rol4!(c3, 1));
+        let d3 = _mm256_xor_si256(c2, rol4!(c4, 1));
+        let d4 = _mm256_xor_si256(c3, rol4!(c0, 1));
+
+        // Theta XOR + Rho + Pi
+        let b0 = _mm256_xor_si256(a[0], d0);
+        let b10 = rol4!(_mm256_xor_si256(a[1], d1), 1);
+        let b20 = rol4!(_mm256_xor_si256(a[2], d2), 62);
+        let b5 = rol4!(_mm256_xor_si256(a[3], d3), 28);
+        let b15 = rol4!(_mm256_xor_si256(a[4], d4), 27);
+
+        let b16 = rol4!(_mm256_xor_si256(a[5], d0), 36);
+        let b1 = rol4!(_mm256_xor_si256(a[6], d1), 44);
+        let b11 = rol4!(_mm256_xor_si256(a[7], d2), 6);
+        let b21 = rol4!(_mm256_xor_si256(a[8], d3), 55);
+        let b6 = rol4!(_mm256_xor_si256(a[9], d4), 20);
+
+        let b7 = rol4!(_mm256_xor_si256(a[10], d0), 3);
+        let b17 = rol4!(_mm256_xor_si256(a[11], d1), 10);
+        let b2 = rol4!(_mm256_xor_si256(a[12], d2), 43);
+        let b12 = rol4!(_mm256_xor_si256(a[13], d3), 25);
+        let b22 = rol4!(_mm256_xor_si256(a[14], d4), 39);
+
+        let b23 = rol4!(_mm256_xor_si256(a[15], d0), 41);
+        let b8 = rol4!(_mm256_xor_si256(a[16], d1), 45);
+        let b18 = rol4!(_mm256_xor_si256(a[17], d2), 15);
+        let b3 = rol4!(_mm256_xor_si256(a[18], d3), 21);
+        let b13 = rol4!(_mm256_xor_si256(a[19], d4), 8);
+
+        let b14 = rol4!(_mm256_xor_si256(a[20], d0), 18);
+        let b24 = rol4!(_mm256_xor_si256(a[21], d1), 2);
+        let b9 = rol4!(_mm256_xor_si256(a[22], d2), 61);
+        let b19 = rol4!(_mm256_xor_si256(a[23], d3), 56);
+        let b4 = rol4!(_mm256_xor_si256(a[24], d4), 14);
+
+        // Chi + Iota
+        let vrc = _mm256_set1_epi64x(rc as i64);
+        a[0] = _mm256_xor_si256(_mm256_xor_si256(b0, _mm256_andnot_si256(b1, b2)), vrc);
+        a[1] = _mm256_xor_si256(b1, _mm256_andnot_si256(b2, b3));
+        a[2] = _mm256_xor_si256(b2, _mm256_andnot_si256(b3, b4));
+        a[3] = _mm256_xor_si256(b3, _mm256_andnot_si256(b4, b0));
+        a[4] = _mm256_xor_si256(b4, _mm256_andnot_si256(b0, b1));
+
+        a[5] = _mm256_xor_si256(b5, _mm256_andnot_si256(b6, b7));
+        a[6] = _mm256_xor_si256(b6, _mm256_andnot_si256(b7, b8));
+        a[7] = _mm256_xor_si256(b7, _mm256_andnot_si256(b8, b9));
+        a[8] = _mm256_xor_si256(b8, _mm256_andnot_si256(b9, b5));
+        a[9] = _mm256_xor_si256(b9, _mm256_andnot_si256(b5, b6));
+
+        a[10] = _mm256_xor_si256(b10, _mm256_andnot_si256(b11, b12));
+        a[11] = _mm256_xor_si256(b11, _mm256_andnot_si256(b12, b13));
+        a[12] = _mm256_xor_si256(b12, _mm256_andnot_si256(b13, b14));
+        a[13] = _mm256_xor_si256(b13, _mm256_andnot_si256(b14, b10));
+        a[14] = _mm256_xor_si256(b14, _mm256_andnot_si256(b10, b11));
+
+        a[15] = _mm256_xor_si256(b15, _mm256_andnot_si256(b16, b17));
+        a[16] = _mm256_xor_si256(b16, _mm256_andnot_si256(b17, b18));
+        a[17] = _mm256_xor_si256(b17, _mm256_andnot_si256(b18, b19));
+        a[18] = _mm256_xor_si256(b18, _mm256_andnot_si256(b19, b15));
+        a[19] = _mm256_xor_si256(b19, _mm256_andnot_si256(b15, b16));
+
+        a[20] = _mm256_xor_si256(b20, _mm256_andnot_si256(b21, b22));
+        a[21] = _mm256_xor_si256(b21, _mm256_andnot_si256(b22, b23));
+        a[22] = _mm256_xor_si256(b22, _mm256_andnot_si256(b23, b24));
+        a[23] = _mm256_xor_si256(b23, _mm256_andnot_si256(b24, b20));
+        a[24] = _mm256_xor_si256(b24, _mm256_andnot_si256(b20, b21));
+    }
+
+    let mut tmp = [0u64; 4];
+    for i in 0..25 {
+        // SAFETY: `tmp` is a valid 32-byte aligned/unaligned stack buffer for `_mm256_storeu_si256`.
+        unsafe {
+            _mm256_storeu_si256(tmp.as_mut_ptr() as *mut __m256i, a[i]);
+        }
+        s[0][i] = tmp[0];
+        s[1][i] = tmp[1];
+        s[2][i] = tmp[2];
+        s[3][i] = tmp[3];
+    }
+}
+
+#[inline]
+fn keccak_f1600x4(s: &mut [[u64; 25]; 4]) {
+    #[cfg(all(target_arch = "x86_64", not(feature = "std"), target_feature = "avx2"))]
+    {
+        unsafe { keccak_f1600x4_avx2(s) };
+    }
+    #[cfg(not(all(target_arch = "x86_64", not(feature = "std"), target_feature = "avx2")))]
+    {
+        #[cfg(all(target_arch = "x86_64", feature = "std"))]
+        if std::arch::is_x86_feature_detected!("avx2") {
+            unsafe {
+                keccak_f1600x4_avx2(s);
+            }
+            return;
+        }
+        let (lo, hi) = s.split_at_mut(2);
+        let (s0, s1) = lo.split_at_mut(1);
+        let (s2, s3) = hi.split_at_mut(1);
+        keccak_f1600x2(&mut s0[0], &mut s1[0]);
+        keccak_f1600x2(&mut s2[0], &mut s3[0]);
+    }
 }
 
 impl Shake256x2 {
@@ -947,9 +1110,189 @@ impl Shake128x2 {
     }
 }
 
+/// 4-way parallel FIPS-202 SHAKE128 sponge (rate 168 bytes per lane).
+/// Uses true 4-lane AVX2 SIMD Keccak-f[1600] on `x86_64`, and 2x hardware ARMv8.2-A SHA3
+/// (`keccak_f1600x2`) on `aarch64`. Zeroizes all 4 states and buffers on `Drop`.
+pub struct Shake128x4 {
+    st: [[u64; 25]; 4],
+    buf: [[u8; 2 * RATE128_BYTES]; 4],
+    head: [usize; 4],
+    len: [usize; 4],
+}
+
+impl Drop for Shake128x4 {
+    fn drop(&mut self) {
+        for lane in 0..4 {
+            zeroize_u64(&mut self.st[lane]);
+            zeroize_bytes(&mut self.buf[lane]);
+        }
+    }
+}
+
+impl Shake128x4 {
+    /// Initialize four independent SHAKE128 streams with inputs shorter than `RATE128_BYTES` (168)
+    /// and finalize all four sponges in a single 4-way Keccak permutation.
+    pub fn new_absorbed_short(inputs: [&[u8]; 4]) -> Self {
+        let mut st = [[0u64; 25]; 4];
+        let mut buf = [[0u8; 2 * RATE128_BYTES]; 4];
+        for lane in 0..4 {
+            let inp = inputs[lane];
+            assert!(
+                inp.len() < RATE128_BYTES,
+                "Shake128x4::new_absorbed_short requires inputs < RATE128_BYTES (168)"
+            );
+            buf[lane][..inp.len()].copy_from_slice(inp);
+            buf[lane][inp.len()] ^= 0x1F;
+            buf[lane][RATE128_BYTES - 1] ^= 0x80;
+            for i in 0..RATE128_WORDS {
+                st[lane][i] ^=
+                    u64::from_le_bytes(buf[lane][i * 8..(i + 1) * 8].try_into().unwrap());
+            }
+        }
+        keccak_f1600x4(&mut st);
+        for lane in 0..4 {
+            for i in 0..RATE128_WORDS {
+                buf[lane][i * 8..(i + 1) * 8].copy_from_slice(&st[lane][i].to_le_bytes());
+            }
+        }
+        Self {
+            st,
+            buf,
+            head: [0; 4],
+            len: [RATE128_BYTES; 4],
+        }
+    }
+
+    #[inline]
+    fn refill_all(&mut self) {
+        for lane in 0..4 {
+            if self.head[lane] > 0 && self.len[lane] > 0 {
+                self.buf[lane].copy_within(self.head[lane]..self.head[lane] + self.len[lane], 0);
+            }
+            self.head[lane] = 0;
+        }
+        keccak_f1600x4(&mut self.st);
+        for lane in 0..4 {
+            let w = self.len[lane];
+            for i in 0..RATE128_WORDS {
+                self.buf[lane][w + i * 8..w + (i + 1) * 8]
+                    .copy_from_slice(&self.st[lane][i].to_le_bytes());
+            }
+            self.len[lane] += RATE128_BYTES;
+        }
+    }
+
+    #[inline]
+    fn squeeze_lane(&mut self, lane: usize, mut out: &mut [u8]) {
+        while !out.is_empty() {
+            if self.len[lane] == 0 {
+                keccak_f1600(&mut self.st[lane]);
+                for i in 0..RATE128_WORDS {
+                    self.buf[lane][i * 8..(i + 1) * 8]
+                        .copy_from_slice(&self.st[lane][i].to_le_bytes());
+                }
+                self.head[lane] = 0;
+                self.len[lane] = RATE128_BYTES;
+            }
+            let take = core::cmp::min(self.len[lane], out.len());
+            out[..take].copy_from_slice(&self.buf[lane][self.head[lane]..self.head[lane] + take]);
+            self.head[lane] += take;
+            self.len[lane] -= take;
+            out = &mut out[take..];
+        }
+    }
+
+    pub fn squeeze_4(&mut self, mut outs: [&mut [u8]; 4]) {
+        while outs.iter().all(|o| !o.is_empty()) {
+            let can_batch = self.len.iter().all(|&l| l <= RATE128_BYTES);
+            let need_refill = (0..4).any(|l| self.len[l] < outs[l].len());
+            if can_batch && need_refill {
+                self.refill_all();
+            } else {
+                for lane in 0..4 {
+                    if self.len[lane] == 0 {
+                        keccak_f1600(&mut self.st[lane]);
+                        for i in 0..RATE128_WORDS {
+                            self.buf[lane][i * 8..(i + 1) * 8]
+                                .copy_from_slice(&self.st[lane][i].to_le_bytes());
+                        }
+                        self.head[lane] = 0;
+                        self.len[lane] = RATE128_BYTES;
+                    }
+                }
+            }
+            for lane in 0..4 {
+                let take = core::cmp::min(self.len[lane], outs[lane].len());
+                outs[lane][..take]
+                    .copy_from_slice(&self.buf[lane][self.head[lane]..self.head[lane] + take]);
+                self.head[lane] += take;
+                self.len[lane] -= take;
+                let rest = core::mem::take(&mut outs[lane]);
+                outs[lane] = &mut rest[take..];
+            }
+        }
+        for (lane, out) in outs.into_iter().enumerate() {
+            if !out.is_empty() {
+                self.squeeze_lane(lane, out);
+            }
+        }
+    }
+
+    pub fn squeeze_fp_public_4(&mut self, outs: [&mut [Fp]; 4]) {
+        let target = outs[0].len();
+        debug_assert!(outs.iter().all(|o| o.len() == target));
+        let mut filled = [0usize; 4];
+        let mut c0 = [0u8; 256];
+        let mut c1 = [0u8; 256];
+        let mut c2 = [0u8; 256];
+        let mut c3 = [0u8; 256];
+
+        while filled.iter().all(|&f| f < target) {
+            let req = |f: usize| {
+                let need = target - f;
+                core::cmp::min(256, need + (need >> 4) + 16)
+            };
+            let r0 = req(filled[0]);
+            let r1 = req(filled[1]);
+            let r2 = req(filled[2]);
+            let r3 = req(filled[3]);
+            self.squeeze_4([&mut c0[..r0], &mut c1[..r1], &mut c2[..r2], &mut c3[..r3]]);
+            let chunks: [&[u8]; 4] = [&c0[..r0], &c1[..r1], &c2[..r2], &c3[..r3]];
+            for lane in 0..4 {
+                for &b in chunks[lane] {
+                    if b < 251 {
+                        outs[lane][filled[lane]] = Fp::new_checked(b);
+                        filled[lane] += 1;
+                        if filled[lane] == target {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        for lane in 0..4 {
+            while filled[lane] < target {
+                let need = target - filled[lane];
+                let r = core::cmp::min(256, need + (need >> 4) + 16);
+                self.squeeze_lane(lane, &mut c0[..r]);
+                for &b in &c0[..r] {
+                    if b < 251 {
+                        outs[lane][filled[lane]] = Fp::new_checked(b);
+                        filled[lane] += 1;
+                        if filled[lane] == target {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec;
 
     #[test]
     fn test_shake256_empty_nist_vector() {
@@ -1070,5 +1413,61 @@ mod tests {
         x2.squeeze_fp_public_both(&mut b0, &mut b1);
         assert_eq!(a0, b0);
         assert_eq!(a1, b1);
+    }
+
+    #[test]
+    fn test_shake128x4_bit_exact() {
+        let in0 = b"BipOV2-PUB\x010123456789abcdef0123456789abcdef\x00\x00\x00\x00";
+        let in1 = b"BipOV2-PUB\x010123456789abcdef0123456789abcdef\x01\x00\x00\x00";
+        let in2 = b"BipOV2-PUB\x010123456789abcdef0123456789abcdef\x02\x00\x00\x00";
+        let in3 = b"BipOV2-PUB\x010123456789abcdef0123456789abcdef\x03\x00\x00\x00";
+
+        let mut s = [Shake128::new(), Shake128::new(), Shake128::new(), Shake128::new()];
+        s[0].update(in0);
+        s[1].update(in1);
+        s[2].update(in2);
+        s[3].update(in3);
+
+        let mut x4 = Shake128x4::new_absorbed_short([in0, in1, in2, in3]);
+
+        // Raw multi-block squeeze parity
+        let mut r0 = vec![0u8; 700];
+        let mut r1 = vec![0u8; 700];
+        let mut r2 = vec![0u8; 700];
+        let mut r3 = vec![0u8; 700];
+        s[0].squeeze(&mut r0);
+        s[1].squeeze(&mut r1);
+        s[2].squeeze(&mut r2);
+        s[3].squeeze(&mut r3);
+
+        let mut p0 = vec![0u8; 700];
+        let mut p1 = vec![0u8; 700];
+        let mut p2 = vec![0u8; 700];
+        let mut p3 = vec![0u8; 700];
+        x4.squeeze_4([&mut p0, &mut p1, &mut p2, &mut p3]);
+        assert_eq!(r0, p0);
+        assert_eq!(r1, p1);
+        assert_eq!(r2, p2);
+        assert_eq!(r3, p3);
+
+        // F_251 public rejection sampling parity
+        let mut a0 = vec![Fp::ZERO; 92 * 92];
+        let mut a1 = vec![Fp::ZERO; 92 * 92];
+        let mut a2 = vec![Fp::ZERO; 92 * 92];
+        let mut a3 = vec![Fp::ZERO; 92 * 92];
+        s[0].squeeze_fp_public(&mut a0);
+        s[1].squeeze_fp_public(&mut a1);
+        s[2].squeeze_fp_public(&mut a2);
+        s[3].squeeze_fp_public(&mut a3);
+
+        let mut b0 = vec![Fp::ZERO; 92 * 92];
+        let mut b1 = vec![Fp::ZERO; 92 * 92];
+        let mut b2 = vec![Fp::ZERO; 92 * 92];
+        let mut b3 = vec![Fp::ZERO; 92 * 92];
+        x4.squeeze_fp_public_4([&mut b0, &mut b1, &mut b2, &mut b3]);
+        assert_eq!(a0, b0);
+        assert_eq!(a1, b1);
+        assert_eq!(a2, b2);
+        assert_eq!(a3, b3);
     }
 }

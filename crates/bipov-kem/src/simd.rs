@@ -279,7 +279,7 @@ mod neon {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", any(feature = "std", target_feature = "avx2")))]
 mod avx2 {
     use core::arch::x86_64::*;
     use crate::field::Fp;
@@ -481,9 +481,12 @@ pub fn dot_fp(a: &[Fp], b: &[Fp]) -> Fp {
     }
     #[cfg(target_arch = "x86_64")]
     {
+        #[cfg(feature = "std")]
         if std::arch::is_x86_feature_detected!("avx2") {
             return unsafe { avx2::dot_fp(a, b) };
         }
+        #[cfg(all(not(feature = "std"), target_feature = "avx2"))]
+        return unsafe { avx2::dot_fp(a, b) };
         dot_fp_scalar(a, b)
     }
     #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
@@ -500,7 +503,13 @@ pub fn axpy_u32(dst: &mut [u32], coeff: u8, src: &[Fp]) {
     }
     #[cfg(target_arch = "x86_64")]
     {
+        #[cfg(feature = "std")]
         if std::arch::is_x86_feature_detected!("avx2") {
+            unsafe { avx2::axpy_u32(dst, coeff, src) };
+            return;
+        }
+        #[cfg(all(not(feature = "std"), target_feature = "avx2"))]
+        {
             unsafe { avx2::axpy_u32(dst, coeff, src) };
             return;
         }
@@ -520,7 +529,13 @@ pub fn ct_row_elim(dst: &mut [Fp], factor: Fp, piv: &[Fp]) {
     }
     #[cfg(target_arch = "x86_64")]
     {
+        #[cfg(feature = "std")]
         if std::arch::is_x86_feature_detected!("avx2") {
+            unsafe { avx2::ct_row_elim(dst, factor, piv) };
+            return;
+        }
+        #[cfg(all(not(feature = "std"), target_feature = "avx2"))]
+        {
             unsafe { avx2::ct_row_elim(dst, factor, piv) };
             return;
         }
@@ -540,7 +555,13 @@ pub fn ct_elim_or_write(dst: &mut [Fp], eff_factor: Fp, piv: &[Fp], pm: u8) {
     }
     #[cfg(target_arch = "x86_64")]
     {
+        #[cfg(feature = "std")]
         if std::arch::is_x86_feature_detected!("avx2") {
+            unsafe { avx2::ct_elim_or_write(dst, eff_factor, piv, pm) };
+            return;
+        }
+        #[cfg(all(not(feature = "std"), target_feature = "avx2"))]
+        {
             unsafe { avx2::ct_elim_or_write(dst, eff_factor, piv, pm) };
             return;
         }
@@ -560,7 +581,13 @@ pub fn ct_cswap_slice(a: &mut [Fp], b: &mut [Fp], mask: u8) {
     }
     #[cfg(target_arch = "x86_64")]
     {
+        #[cfg(feature = "std")]
         if std::arch::is_x86_feature_detected!("avx2") {
+            unsafe { avx2::ct_cswap_slice(a, b, mask) };
+            return;
+        }
+        #[cfg(all(not(feature = "std"), target_feature = "avx2"))]
+        {
             unsafe { avx2::ct_cswap_slice(a, b, mask) };
             return;
         }
@@ -580,7 +607,13 @@ pub fn ct_select_into(dst: &mut [Fp], if_true: &[Fp], mask: u8) {
     }
     #[cfg(target_arch = "x86_64")]
     {
+        #[cfg(feature = "std")]
         if std::arch::is_x86_feature_detected!("avx2") {
+            unsafe { avx2::ct_select_into(dst, if_true, mask) };
+            return;
+        }
+        #[cfg(all(not(feature = "std"), target_feature = "avx2"))]
+        {
             unsafe { avx2::ct_select_into(dst, if_true, mask) };
             return;
         }

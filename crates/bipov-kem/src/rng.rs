@@ -18,9 +18,10 @@ impl fmt::Display for RngError {
     }
 }
 
-impl std::error::Error for RngError {}
+impl core::error::Error for RngError {}
 
 /// Fill `out` with cryptographically secure random bytes from the OS CSPRNG.
+#[cfg(feature = "std")]
 pub fn os_random_bytes(out: &mut [u8]) -> Result<(), RngError> {
     if out.is_empty() {
         return Ok(());
@@ -125,13 +126,14 @@ pub fn os_random_bytes(out: &mut [u8]) -> Result<(), RngError> {
 }
 
 /// Draw 32 cryptographically secure random bytes from the OS CSPRNG.
+#[cfg(feature = "std")]
 pub fn os_random_32() -> Result<[u8; 32], RngError> {
     let mut buf = [0u8; 32];
     os_random_bytes(&mut buf)?;
     Ok(buf)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "std"))]
 mod tests {
     use super::*;
 

@@ -1,15 +1,22 @@
 //! BipOV-PKE: IND-CCA2 Post-Quantum Public-Key Encryption for arbitrary-length
 //! messages via Cramer-Shoup KEM-DEM composition over BipOV-KEM + SHAKE256 AEAD.
 
+use alloc::vec;
+use alloc::vec::Vec;
+
 use crate::field::{ct_eq_bytes, zeroize_bytes};
 use crate::kem::{Ciphertext as KemCiphertext, PublicKey, SecretKey, decaps, encaps_deterministic};
-use crate::masked::{FaultError, MaskedSecretKey, decaps_masked_dfa, decaps_masked_os};
+#[cfg(feature = "std")]
+use crate::masked::decaps_masked_os;
+use crate::masked::{FaultError, MaskedSecretKey, decaps_masked_dfa};
 use crate::params::Params;
+#[cfg(feature = "std")]
 use crate::rng::{RngError, os_random_32};
 use crate::xof::{Shake256, shake256_32};
 
 /// Authenticated PKE ciphertext wrapping a BipOV-KEM ciphertext, encrypted payload,
 /// and a 256-bit authentication tag.
+#[must_use]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PkeCiphertext {
     pub kem_ct: KemCiphertext,
@@ -122,6 +129,7 @@ pub fn encrypt_deterministic(
 }
 
 /// Encrypt an arbitrary-length plaintext with associated data `aad` using OS CSPRNG entropy.
+#[cfg(feature = "std")]
 pub fn encrypt(
     pk: &PublicKey,
     plaintext: &[u8],
@@ -155,6 +163,7 @@ pub fn decrypt_masked_dfa(
 }
 
 /// First-order DPA-masked & 4-layer DFA-hardened PKE decryption using OS CSPRNG entropy.
+#[cfg(feature = "std")]
 pub fn decrypt_masked(
     msk: &mut MaskedSecretKey,
     ct: &PkeCiphertext,
