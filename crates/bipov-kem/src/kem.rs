@@ -98,20 +98,22 @@ pub struct Ciphertext {
 /// Optional pre-expanded Public Key storing all `K` unstructured matrices `M_0..M_{K-1}`
 /// in RAM (~1.6 MB on BipOV-KEM-128 v2) to eliminate 100% of XOF expansion during
 /// high-throughput server/daemon `encaps_expanded` and `decaps_expanded`.
+/// Internal fields are private to prevent key/matrix desynchronization.
 #[must_use]
 #[derive(Clone, Debug)]
 pub struct ExpandedPublicKey {
-    pub params: Params,
-    pub pk_hash: [u8; 32],
-    pub ms: Vec<Matrix>, // K matrices of size n x n
+    params: Params,
+    pk_hash: [u8; 32],
+    ms: Vec<Matrix>, // K matrices of size n x n
 }
 
 /// Optional pre-expanded Secret Key pairing `SecretKey` with its pre-expanded `M_0..M_{K-1}`
-/// matrices for zero-XOF constant-time `decaps_expanded`. Intentionally not `Clone`.
+/// matrices for zero-XOF constant-time `decaps_expanded`. Intentionally not `Clone`;
+/// internal fields are private so `sk` and `epk` cannot be desynchronized.
 #[must_use]
 pub struct ExpandedSecretKey {
-    pub sk: SecretKey,
-    pub epk: ExpandedPublicKey,
+    sk: SecretKey,
+    epk: ExpandedPublicKey,
 }
 
 impl fmt::Debug for ExpandedSecretKey {
@@ -408,6 +410,26 @@ impl ExpandedPublicKey {
             ms,
         }
     }
+
+    #[inline]
+    pub fn params(&self) -> Params {
+        self.params
+    }
+
+    #[inline]
+    pub fn pk_hash(&self) -> &[u8; 32] {
+        &self.pk_hash
+    }
+
+    #[inline]
+    pub fn ms_len(&self) -> usize {
+        self.ms.len()
+    }
+
+    #[inline]
+    pub(crate) fn ms_slice(&self) -> &[Matrix] {
+        &self.ms
+    }
 }
 
 impl ExpandedSecretKey {
@@ -418,6 +440,21 @@ impl ExpandedSecretKey {
             sk: sk.clone_internal(),
             epk,
         }
+    }
+
+    #[inline]
+    pub fn params(&self) -> Params {
+        self.sk.params
+    }
+
+    #[inline]
+    pub fn pk_hash(&self) -> &[u8; 32] {
+        &self.sk.pk_hash
+    }
+
+    #[inline]
+    pub fn sk(&self) -> &SecretKey {
+        &self.sk
     }
 }
 
@@ -534,14 +571,26 @@ pub fn keygen_deterministic(params: Params, seed: &[u8; 32]) -> (PublicKey, Secr
     let mut sr_t = s_r.transpose(); // o x v
 
     // Compute R_i = -((S_L^T * L_i + Q_i) * S_R + S_L^T * P_i) for i = 0..K
-    // Uses 2-way ARMv8.2-A SHA3 `expand_public_blocks_x2` + zero-transpose NEON axpy_u32.
+    // Uses 4-way SIMD `expand_public_blocks_x4` (AVX2 4-lane on x86_64, 2x ARMv8.2 SHA3 on aarch64).
     let mut r_blocks = vec![Fp::ZERO; params.k * o * o];
-    let mut l0 = vec![Fp::ZERO; v * v];
-    let mut p0 = vec![Fp::ZERO; v * o];
-    let mut q0 = vec![Fp::ZERO; o * v];
-    let mut l1 = vec![Fp::ZERO; v * v];
-    let mut p1 = vec![Fp::ZERO; v * o];
-    let mut q1 = vec![Fp::ZERO; o * v];
+    let mut l_b = [
+        vec![Fp::ZERO; v * v],
+        vec![Fp::ZERO; v * v],
+        vec![Fp::ZERO; v * v],
+        vec![Fp::ZERO; v * v],
+    ];
+    let mut p_b = [
+        vec![Fp::ZERO; v * o],
+        vec![Fp::ZERO; v * o],
+        vec![Fp::ZERO; v * o],
+        vec![Fp::ZERO; v * o],
+    ];
+    let mut q_b = [
+        vec![Fp::ZERO; o * v],
+        vec![Fp::ZERO; o * v],
+        vec![Fp::ZERO; o * v],
+        vec![Fp::ZERO; o * v],
+    ];
     let mut tmp_ov = vec![Fp::ZERO; o * v];
     let mut acc_v = vec![0u32; v];
     let mut acc_o = vec![0u32; o];
@@ -585,44 +634,43 @@ pub fn keygen_deterministic(params: Params, seed: &[u8; 32]) -> (PublicKey, Secr
     };
 
     let mut idx = 0;
-    while idx + 1 < params.k {
-        expand_public_blocks_x2(
-            params, &pk_seed, idx, idx + 1, &mut l0, &mut p0, &mut q0, &mut l1, &mut p1, &mut q1,
+    while idx + 3 < params.k {
+        expand_public_blocks_x4(
+            params,
+            &pk_seed,
+            [idx, idx + 1, idx + 2, idx + 3],
+            &mut l_b,
+            &mut p_b,
+            &mut q_b,
         );
-        process_one(
-            idx,
-            &l0,
-            &p0,
-            &q0,
-            &mut tmp_ov,
-            &mut acc_v,
-            &mut acc_o,
-            &mut r_blocks[idx * o * o..(idx + 1) * o * o],
-        );
-        process_one(
-            idx + 1,
-            &l1,
-            &p1,
-            &q1,
-            &mut tmp_ov,
-            &mut acc_v,
-            &mut acc_o,
-            &mut r_blocks[(idx + 1) * o * o..(idx + 2) * o * o],
-        );
-        idx += 2;
+        for lane in 0..4 {
+            let k_i = idx + lane;
+            process_one(
+                k_i,
+                &l_b[lane],
+                &p_b[lane],
+                &q_b[lane],
+                &mut tmp_ov,
+                &mut acc_v,
+                &mut acc_o,
+                &mut r_blocks[k_i * o * o..(k_i + 1) * o * o],
+            );
+        }
+        idx += 4;
     }
-    if idx < params.k {
-        expand_public_blocks(params, &pk_seed, idx, &mut l0, &mut p0, &mut q0);
+    while idx < params.k {
+        expand_public_blocks(params, &pk_seed, idx, &mut l_b[0], &mut p_b[0], &mut q_b[0]);
         process_one(
             idx,
-            &l0,
-            &p0,
-            &q0,
+            &l_b[0],
+            &p_b[0],
+            &q_b[0],
             &mut tmp_ov,
             &mut acc_v,
             &mut acc_o,
             &mut r_blocks[idx * o * o..(idx + 1) * o * o],
         );
+        idx += 1;
     }
 
     // Scrub transposed secret copies and accumulators from heap before returning
@@ -685,8 +733,8 @@ pub(crate) fn ct_derive_e_factors(
     (u, v)
 }
 
-/// Stream-compute `sum_{i=0}^{K-1} r[i] * M_i` over F_251 using 2-way hardware SHA3
-/// (`expand_public_blocks_x2`) + NEON `axpy_u32`.
+/// Stream-compute `sum_{i=0}^{K-1} r[i] * M_i` over F_251 using 4-way SIMD
+/// (`expand_public_blocks_x4`: AVX2 4-lane on x86_64, 2x ARMv8.2 SHA3 on aarch64) + SIMD `axpy_u32`.
 fn compute_linear_combination(pk: &PublicKey, r: &[Fp]) -> Matrix {
     let params = pk.params;
     let n = params.n;
@@ -695,12 +743,24 @@ fn compute_linear_combination(pk: &PublicKey, r: &[Fp]) -> Matrix {
     assert_eq!(r.len(), params.k);
 
     let mut acc = vec![0u32; n * n];
-    let mut l0 = vec![Fp::ZERO; v * v];
-    let mut p0 = vec![Fp::ZERO; v * o];
-    let mut q0 = vec![Fp::ZERO; o * v];
-    let mut l1 = vec![Fp::ZERO; v * v];
-    let mut p1 = vec![Fp::ZERO; v * o];
-    let mut q1 = vec![Fp::ZERO; o * v];
+    let mut l_b = [
+        vec![Fp::ZERO; v * v],
+        vec![Fp::ZERO; v * v],
+        vec![Fp::ZERO; v * v],
+        vec![Fp::ZERO; v * v],
+    ];
+    let mut p_b = [
+        vec![Fp::ZERO; v * o],
+        vec![Fp::ZERO; v * o],
+        vec![Fp::ZERO; v * o],
+        vec![Fp::ZERO; v * o],
+    ];
+    let mut q_b = [
+        vec![Fp::ZERO; o * v],
+        vec![Fp::ZERO; o * v],
+        vec![Fp::ZERO; o * v],
+        vec![Fp::ZERO; o * v],
+    ];
 
     let accum_one = |acc: &mut [u32], ri: u8, l_buf: &[Fp], p_buf: &[Fp], q_buf: &[Fp], r_blk: &[Fp]| {
         for row in 0..v {
@@ -716,17 +776,25 @@ fn compute_linear_combination(pk: &PublicKey, r: &[Fp]) -> Matrix {
     };
 
     let mut idx = 0;
-    while idx + 1 < params.k {
-        expand_public_blocks_x2(
-            params, &pk.pk_seed, idx, idx + 1, &mut l0, &mut p0, &mut q0, &mut l1, &mut p1, &mut q1,
+    while idx + 3 < params.k {
+        expand_public_blocks_x4(
+            params,
+            &pk.pk_seed,
+            [idx, idx + 1, idx + 2, idx + 3],
+            &mut l_b,
+            &mut p_b,
+            &mut q_b,
         );
-        accum_one(&mut acc, r[idx].value(), &l0, &p0, &q0, pk.r_block_slice(idx));
-        accum_one(&mut acc, r[idx + 1].value(), &l1, &p1, &q1, pk.r_block_slice(idx + 1));
-        idx += 2;
+        for lane in 0..4 {
+            let k_i = idx + lane;
+            accum_one(&mut acc, r[k_i].value(), &l_b[lane], &p_b[lane], &q_b[lane], pk.r_block_slice(k_i));
+        }
+        idx += 4;
     }
-    if idx < params.k {
-        expand_public_blocks(params, &pk.pk_seed, idx, &mut l0, &mut p0, &mut q0);
-        accum_one(&mut acc, r[idx].value(), &l0, &p0, &q0, pk.r_block_slice(idx));
+    while idx < params.k {
+        expand_public_blocks(params, &pk.pk_seed, idx, &mut l_b[0], &mut p_b[0], &mut q_b[0]);
+        accum_one(&mut acc, r[idx].value(), &l_b[0], &p_b[0], &q_b[0], pk.r_block_slice(idx));
+        idx += 1;
     }
 
     let data: Vec<Fp> = acc.iter().map(|&x| Fp::from_u32(x)).collect();
@@ -735,7 +803,7 @@ fn compute_linear_combination(pk: &PublicKey, r: &[Fp]) -> Matrix {
 }
 
 /// Fused single-pass computation of BOTH `sum_i r1[i] * M_i` and `sum_i r2[i] * M_i`
-/// using 2-way hardware SHA3 (`expand_public_blocks_x2`) + NEON `axpy_u32`.
+/// using 4-way SIMD (`expand_public_blocks_x4`) + SIMD `axpy_u32`.
 fn compute_two_linear_combinations(pk: &PublicKey, r1: &[Fp], r2: &[Fp]) -> (Matrix, Matrix) {
     let params = pk.params;
     let n = params.n;
@@ -746,12 +814,24 @@ fn compute_two_linear_combinations(pk: &PublicKey, r1: &[Fp], r2: &[Fp]) -> (Mat
 
     let mut acc1 = vec![0u32; n * n];
     let mut acc2 = vec![0u32; n * n];
-    let mut l0 = vec![Fp::ZERO; v * v];
-    let mut p0 = vec![Fp::ZERO; v * o];
-    let mut q0 = vec![Fp::ZERO; o * v];
-    let mut l1 = vec![Fp::ZERO; v * v];
-    let mut p1 = vec![Fp::ZERO; v * o];
-    let mut q1 = vec![Fp::ZERO; o * v];
+    let mut l_b = [
+        vec![Fp::ZERO; v * v],
+        vec![Fp::ZERO; v * v],
+        vec![Fp::ZERO; v * v],
+        vec![Fp::ZERO; v * v],
+    ];
+    let mut p_b = [
+        vec![Fp::ZERO; v * o],
+        vec![Fp::ZERO; v * o],
+        vec![Fp::ZERO; v * o],
+        vec![Fp::ZERO; v * o],
+    ];
+    let mut q_b = [
+        vec![Fp::ZERO; o * v],
+        vec![Fp::ZERO; o * v],
+        vec![Fp::ZERO; o * v],
+        vec![Fp::ZERO; o * v],
+    ];
 
     let accum_both = |acc1: &mut [u32],
                       acc2: &mut [u32],
@@ -784,44 +864,43 @@ fn compute_two_linear_combinations(pk: &PublicKey, r1: &[Fp], r2: &[Fp]) -> (Mat
     };
 
     let mut idx = 0;
-    while idx + 1 < params.k {
-        expand_public_blocks_x2(
-            params, &pk.pk_seed, idx, idx + 1, &mut l0, &mut p0, &mut q0, &mut l1, &mut p1, &mut q1,
+    while idx + 3 < params.k {
+        expand_public_blocks_x4(
+            params,
+            &pk.pk_seed,
+            [idx, idx + 1, idx + 2, idx + 3],
+            &mut l_b,
+            &mut p_b,
+            &mut q_b,
         );
-        accum_both(
-            &mut acc1,
-            &mut acc2,
-            r1[idx].value(),
-            r2[idx].value(),
-            &l0,
-            &p0,
-            &q0,
-            pk.r_block_slice(idx),
-        );
-        accum_both(
-            &mut acc1,
-            &mut acc2,
-            r1[idx + 1].value(),
-            r2[idx + 1].value(),
-            &l1,
-            &p1,
-            &q1,
-            pk.r_block_slice(idx + 1),
-        );
-        idx += 2;
+        for lane in 0..4 {
+            let k_i = idx + lane;
+            accum_both(
+                &mut acc1,
+                &mut acc2,
+                r1[k_i].value(),
+                r2[k_i].value(),
+                &l_b[lane],
+                &p_b[lane],
+                &q_b[lane],
+                pk.r_block_slice(k_i),
+            );
+        }
+        idx += 4;
     }
-    if idx < params.k {
-        expand_public_blocks(params, &pk.pk_seed, idx, &mut l0, &mut p0, &mut q0);
+    while idx < params.k {
+        expand_public_blocks(params, &pk.pk_seed, idx, &mut l_b[0], &mut p_b[0], &mut q_b[0]);
         accum_both(
             &mut acc1,
             &mut acc2,
             r1[idx].value(),
             r2[idx].value(),
-            &l0,
-            &p0,
-            &q0,
+            &l_b[0],
+            &p_b[0],
+            &q_b[0],
             pk.r_block_slice(idx),
         );
+        idx += 1;
     }
 
     let m1 = Matrix::from_vec(n, n, acc1.iter().map(|&x| Fp::from_u32(x)).collect());
@@ -870,6 +949,7 @@ pub fn encaps_deterministic(pk: &PublicKey, m: &[u8; 32]) -> (Ciphertext, [u8; 3
 /// (100% bit-exact to `encaps_deterministic(&pk, m)`).
 pub fn encaps_expanded_deterministic(epk: &ExpandedPublicKey, m: &[u8; 32]) -> (Ciphertext, [u8; 32]) {
     let params = epk.params;
+    assert_eq!(epk.ms.len(), params.k, "expanded public key matrix count mismatch");
     let n = params.n;
     let mut r = ct_derive_r_from_seed(params, &epk.pk_hash, m);
     let mut r_bytes: Vec<u8> = r.iter().map(|x| x.value()).collect();
@@ -1049,15 +1129,27 @@ pub fn decaps(sk: &SecretKey, ct: &Ciphertext) -> [u8; 32] {
         }
     }
 
-    // Step 3 (Fused XOF Pass 1): Build BOTH A_right and A_left in ONE 2-way SHA3 pass over idx=0..K
+    // Step 3 (Fused XOF Pass 1): Build BOTH A_right and A_left in ONE 4-way SIMD pass over idx=0..K
     let mut a_right = Matrix::zeros(t * n, params.k);
     let mut a_left = Matrix::zeros(t * n, params.k);
-    let mut l0 = vec![Fp::ZERO; v * v];
-    let mut p0 = vec![Fp::ZERO; v * o];
-    let mut q0 = vec![Fp::ZERO; o * v];
-    let mut l1 = vec![Fp::ZERO; v * v];
-    let mut p1 = vec![Fp::ZERO; v * o];
-    let mut q1 = vec![Fp::ZERO; o * v];
+    let mut l_b = [
+        vec![Fp::ZERO; v * v],
+        vec![Fp::ZERO; v * v],
+        vec![Fp::ZERO; v * v],
+        vec![Fp::ZERO; v * v],
+    ];
+    let mut p_b = [
+        vec![Fp::ZERO; v * o],
+        vec![Fp::ZERO; v * o],
+        vec![Fp::ZERO; v * o],
+        vec![Fp::ZERO; v * o],
+    ];
+    let mut q_b = [
+        vec![Fp::ZERO; o * v],
+        vec![Fp::ZERO; o * v],
+        vec![Fp::ZERO; o * v],
+        vec![Fp::ZERO; o * v],
+    ];
 
     let fill_col = |idx: usize,
                     l_buf: &[Fp],
@@ -1100,17 +1192,25 @@ pub fn decaps(sk: &SecretKey, ct: &Ciphertext) -> [u8; 32] {
     };
 
     let mut idx = 0;
-    while idx + 1 < params.k {
-        expand_public_blocks_x2(
-            params, &sk.pk.pk_seed, idx, idx + 1, &mut l0, &mut p0, &mut q0, &mut l1, &mut p1, &mut q1,
+    while idx + 3 < params.k {
+        expand_public_blocks_x4(
+            params,
+            &sk.pk.pk_seed,
+            [idx, idx + 1, idx + 2, idx + 3],
+            &mut l_b,
+            &mut p_b,
+            &mut q_b,
         );
-        fill_col(idx, &l0, &p0, &q0, sk.pk.r_block_slice(idx), &mut a_right, &mut a_left, &mut acc_n);
-        fill_col(idx + 1, &l1, &p1, &q1, sk.pk.r_block_slice(idx + 1), &mut a_right, &mut a_left, &mut acc_n);
-        idx += 2;
+        for lane in 0..4 {
+            let k_i = idx + lane;
+            fill_col(k_i, &l_b[lane], &p_b[lane], &q_b[lane], sk.pk.r_block_slice(k_i), &mut a_right, &mut a_left, &mut acc_n);
+        }
+        idx += 4;
     }
-    if idx < params.k {
-        expand_public_blocks(params, &sk.pk.pk_seed, idx, &mut l0, &mut p0, &mut q0);
-        fill_col(idx, &l0, &p0, &q0, sk.pk.r_block_slice(idx), &mut a_right, &mut a_left, &mut acc_n);
+    while idx < params.k {
+        expand_public_blocks(params, &sk.pk.pk_seed, idx, &mut l_b[0], &mut p_b[0], &mut q_b[0]);
+        fill_col(idx, &l_b[0], &p_b[0], &q_b[0], sk.pk.r_block_slice(idx), &mut a_right, &mut a_left, &mut acc_n);
+        idx += 1;
     }
 
     // Step 4: Branchless constant-time Gauss–Jordan solves for both branches
@@ -1178,6 +1278,7 @@ pub fn decaps(sk: &SecretKey, ct: &Ciphertext) -> [u8; 32] {
 pub fn decaps_expanded(esk: &ExpandedSecretKey, ct: &Ciphertext) -> [u8; 32] {
     let sk = &esk.sk;
     let params = sk.params;
+    assert_eq!(esk.epk.ms.len(), params.k, "expanded secret key matrix count mismatch");
     let n = params.n;
     let v = params.v();
     let o = params.o;

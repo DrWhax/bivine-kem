@@ -16,7 +16,7 @@ import BipOVProof.ConcreteGameHopping
 /-!
 # BipOVProof — Root Module
 
-Exports all 56 machine-checked theorems across 14 modules for standalone `BipOV-KEM v2` / `BipOV-PKE`
+Exports all 57 machine-checked theorems across 14 modules for standalone `BipOV-KEM v2` / `BipOV-PKE`
 and post-quantum Note 000067 (zero `sorry`, zero custom axioms):
   1. `MatrixAlg`: Bipartite KeyGen orthogonality & signal cancellation.
   2. `DualKernelRecovery`: Right/left-kernel exact recovery, uniqueness, FO equivalence.
@@ -34,7 +34,7 @@ and post-quantum Note 000067 (zero `sorry`, zero custom axioms):
  14. `ConcreteGameHopping`: Concrete finite-space probabilistic game-hopping (`FinDist N`): TV bound, pushforward data-processing equality, hybrid telescoping, & Shoup's bad-event difference lemma.
 -/
 
--- Complete axiom audit across all 56 theorems:
+-- Complete axiom audit across all 57 theorems:
 #print axioms BipOVProof.Mat.bipov_keygen_orthogonality
 #print axioms BipOVProof.Mat.bipov_projection_cancels_signal
 #print axioms BipOVProof.right_kernel_exact_recovery
@@ -91,3 +91,4 @@ and post-quantum Note 000067 (zero `sorry`, zero custom axioms):
 #print axioms BipOVProof.concrete_pmf_data_processing
 #print axioms BipOVProof.concrete_pmf_hybrid_telescope
 #print axioms BipOVProof.concrete_pmf_bad_event_difference_lemma
+#print axioms BipOVProof.isw_cross_wires_secret_independent

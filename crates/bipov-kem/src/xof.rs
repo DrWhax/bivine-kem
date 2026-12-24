@@ -526,6 +526,7 @@ unsafe fn keccak_f1600x4_avx2(s: &mut [[u64; 25]; 4]) {
         s[2][i] = tmp[2];
         s[3][i] = tmp[3];
     }
+    zeroize_u64(&mut tmp);
 }
 
 #[inline]
@@ -1469,5 +1470,26 @@ mod tests {
         assert_eq!(a1, b1);
         assert_eq!(a2, b2);
         assert_eq!(a3, b3);
+    }
+
+    #[cfg(all(target_arch = "x86_64", feature = "std"))]
+    #[test]
+    fn test_keccak_f1600x4_avx2_direct_parity() {
+        if !std::arch::is_x86_feature_detected!("avx2") {
+            return;
+        }
+        let mut s_avx = [[0u64; 25]; 4];
+        for lane in 0..4 {
+            for i in 0..25 {
+                s_avx[lane][i] = ((lane as u64 + 1) << 40) ^ ((i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            }
+        }
+        let mut s_ref = s_avx;
+        for lane in 0..4 {
+            keccak_f1600(&mut s_ref[lane]);
+        }
+        // SAFETY: `is_x86_feature_detected!("avx2")` checked above.
+        unsafe { keccak_f1600x4_avx2(&mut s_avx) };
+        assert_eq!(s_avx, s_ref, "AVX2 4-way Keccak diverged from scalar reference!");
     }
 }

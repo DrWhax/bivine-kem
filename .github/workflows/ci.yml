@@ -36,7 +36,7 @@ jobs:
         run: cargo run --release --example novel_attack_avenue5
 
   lean:
-    name: Lean 4 Proof (56 Theorems, Zero Sorry)
+    name: Lean 4 Proof (57 Theorems, Zero Sorry)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -44,7 +44,7 @@ jobs:
         run: |
           curl https://elan.lean-lang.org/elan-init.sh -sSf | sh -s -- -y --default-toolchain none
           echo "$HOME/.elan/bin" >> $GITHUB_PATH
-      - name: Build & axiom-audit all 56 theorems
+      - name: Build & axiom-audit all 57 theorems
         working-directory: lean
         run: lake build
 

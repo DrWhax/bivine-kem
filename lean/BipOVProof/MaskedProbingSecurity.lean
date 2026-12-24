@@ -1,5 +1,6 @@
 import BipOVProof.ProbDFR
 import BipOVProof.DualKernelRecovery
+import BipOVProof.ConcreteGameHopping
 
 /-!
 # BipOVProof.MaskedProbingSecurity
@@ -321,5 +322,156 @@ theorem bipov_v2_pure_matrix_fo_correctness {R : Type} [CommRing R] {K n : Nat}
   refine ⟨h_rec, ?_⟩
   subst h_rec
   exact ((fo_reencryption_equivalence M C (deriveE r_hat) r_hat r_hat rfl).mp rfl).symm
+
+/-! ## 4. Full-Wire Secret-Independence of ALL 4 ISW Cross-Product Wires (`a0*b0`, `a0*b1`, `a1*b0`, `a1*b1`) -/
+
+/-- Exact joint hit count of a 2-variable function `F : Fin q → Fin q → Fin q` over `(Fin q)^2`. -/
+def pairHitCount {q : Nat} (F : Fin q → Fin q → Fin q) (v : Fin q) : Nat :=
+  finSumNat (fun x : Fin q => hitCount (fun y : Fin q => F x y) v)
+
+private theorem finSumNat_const_mul_ite {q : Nat} (P : Fin q → Bool) (c : Nat) :
+    finSumNat (fun r : Fin q => if P r then c else 0) = finCount P * c := by
+  induction q with
+  | zero => simp [finSumNat, finCount]
+  | succ k ih =>
+      simp only [finSumNat, finCount]
+      rw [ih (fun i : Fin k => P i.castSucc)]
+      cases h : P (Fin.last k) with
+      | false => simp
+      | true => simp [Nat.add_mul]
+
+private theorem finSumNat_zero_loc : ∀ (n : Nat), finSumNat (fun _ : Fin n => 0) = 0
+  | 0 => rfl
+  | k + 1 => by simp [finSumNat, finSumNat_zero_loc k]
+
+private theorem finSumNat_pointwise_decomp {q : Nat} (g : Fin q → Nat) (y : Fin q) :
+    finSumNat (fun u : Fin q => if y = u then g u else 0) = g y := by
+  induction q with
+  | zero => exact Fin.elim0 y
+  | succ k ih =>
+      simp only [finSumNat]
+      by_cases hlast : y = Fin.last k
+      · subst hlast
+        have hzero :
+            finSumNat (fun u : Fin k => if Fin.last k = u.castSucc then g u.castSucc else 0) = 0 := by
+          have h0 :
+              (fun u : Fin k => if Fin.last k = u.castSucc then g u.castSucc else 0) =
+              (fun _ => 0) := by
+            funext u
+            have hne : Fin.last k ≠ u.castSucc := by
+              intro h; have := congrArg Fin.val h; simp [Fin.last] at this; omega
+            simp [hne]
+          rw [h0, finSumNat_zero_loc k]
+        rw [hzero]; simp
+      · have hlt : y.val < k := by
+          have := y.isLt
+          have hne : y.val ≠ k := fun h => hlast (Fin.ext h)
+          omega
+        let y' : Fin k := ⟨y.val, hlt⟩
+        have hcast : y = y'.castSucc := Fin.ext rfl
+        rw [hcast]
+        have hsub :
+            (fun u : Fin k => if y'.castSucc = u.castSucc then g u.castSucc else 0) =
+            (fun u : Fin k => if y' = u then g u.castSucc else 0) := by
+          funext u
+          have : (y'.castSucc = u.castSucc) ↔ (y' = u) := by simp [Fin.ext_iff]
+          simp [this]
+        rw [hsub, ih (fun u : Fin k => g u.castSucc) y']
+        have hne2 : y'.castSucc ≠ Fin.last k := fun h => hlast (hcast.trans h)
+        simp [hne2]
+
+private theorem finSumNat_swap_sq {q : Nat} (f : Fin q → Fin q → Nat) :
+    finSumNat (fun x : Fin q => finSumNat (fun y : Fin q => f x y)) =
+    finSumNat (fun y : Fin q => finSumNat (fun x : Fin q => f x y)) := by
+  have hadd : ∀ {n : Nat} (a b : Fin n → Nat),
+      finSumNat (fun i => a i + b i) = finSumNat a + finSumNat b := by
+    intro n a b
+    induction n with
+    | zero => rfl
+    | succ m ih =>
+        simp only [finSumNat]
+        rw [ih (fun i => a i.castSucc) (fun i => b i.castSucc)]
+        omega
+  have hzero : ∀ (n : Nat), finSumNat (fun _ : Fin n => 0) = 0 := by
+    intro n; induction n with
+    | zero => rfl
+    | succ m ih => simp [finSumNat, ih]
+  have gen : ∀ (N M : Nat) (F : Fin N → Fin M → Nat),
+      finSumNat (fun x : Fin N => finSumNat (fun y : Fin M => F x y)) =
+      finSumNat (fun y : Fin M => finSumNat (fun x : Fin N => F x y)) := by
+    intro N M
+    induction N with
+    | zero =>
+        intro F; simp only [finSumNat]; exact (hzero M).symm
+    | succ k ih =>
+        intro F; simp only [finSumNat]
+        rw [ih (fun x y => F x.castSucc y), ← hadd]
+  exact gen q q f
+
+/-- Exact sum invariance under negated modular shift `r ↦ (c - r) mod q`:
+    proved constructively from `hitCount_modSub hq c u = 1`! -/
+theorem finSumNat_modSub_inv {q : Nat} (hq : 0 < q) (c : Fin q) (g : Fin q → Nat) :
+    finSumNat (fun r : Fin q => g (modSub hq c r)) = finSumNat g := by
+  have h1 :
+      finSumNat (fun r : Fin q => g (modSub hq c r)) =
+      finSumNat (fun r : Fin q => finSumNat (fun u : Fin q => if modSub hq c r = u then g u else 0)) := by
+    congr 1; funext r
+    exact (finSumNat_pointwise_decomp g (modSub hq c r)).symm
+  rw [h1, finSumNat_swap_sq]
+  congr 1; funext u
+  have h2 :
+      (fun r : Fin q => if modSub hq c r = u then g u else 0) =
+      (fun r : Fin q => if decide (modSub hq c r = u) then g u else 0) := by
+    funext r; simp
+  rw [h2, finSumNat_const_mul_ite]
+  have hc : finCount (fun r : Fin q => decide (modSub hq c r = u)) = 1 :=
+    hitCount_modSub hq c u
+  rw [hc, Nat.one_mul]
+
+/--
+**Theorem 57 (`isw_cross_wires_secret_independent`):**
+Closes the full-wire 1-probing audit of the 2-share ISW multiplication gadget over `(Fin q)^2`:
+for ANY secrets `a, b : Fin q` and ANY observed wire value `v : Fin q`, with uniform masks
+`r_a, r_b ∈ Fin q` (`a0 = r_a`, `a1 = a - r_a`, `b0 = r_b`, `b1 = b - r_b`), ALL FOUR
+unmasked cross-product intermediate wires (`a0*b0`, `a0*b1`, `a1*b0`, `a1*b1`) have the
+**exact same joint `(r_a, r_b)` hit-count distribution** as the secret-free product `x * y`,
+100% independent of `(a, b)`!
+-/
+theorem isw_cross_wires_secret_independent {q : Nat} (hq : 0 < q) (a b v : Fin q) :
+    let base := pairHitCount (fun x y : Fin q => modMul hq x y) v
+    pairHitCount (fun ra rb : Fin q => modMul hq ra rb) v = base ∧
+    pairHitCount (fun ra rb : Fin q => modMul hq ra (modSub hq b rb)) v = base ∧
+    pairHitCount (fun ra rb : Fin q => modMul hq (modSub hq a ra) rb) v = base ∧
+    pairHitCount (fun ra rb : Fin q => modMul hq (modSub hq a ra) (modSub hq b rb)) v = base := by
+  intro base
+  have hInner : ∀ x : Fin q,
+      hitCount (fun rb : Fin q => modMul hq x (modSub hq b rb)) v =
+      hitCount (fun rb : Fin q => modMul hq x rb) v := by
+    intro x
+    unfold hitCount
+    have hL :
+        finCount (fun rb : Fin q => decide (modMul hq x (modSub hq b rb) = v)) =
+        finSumNat (fun rb : Fin q => if decide (modMul hq x (modSub hq b rb) = v) then 1 else 0) := by
+      rw [finSumNat_const_mul_ite, Nat.mul_one]
+    have hR :
+        finCount (fun rb : Fin q => decide (modMul hq x rb = v)) =
+        finSumNat (fun rb : Fin q => if decide (modMul hq x rb = v) then 1 else 0) := by
+      rw [finSumNat_const_mul_ite, Nat.mul_one]
+    rw [hL, hR]
+    exact finSumNat_modSub_inv hq b (fun y : Fin q => if decide (modMul hq x y = v) then 1 else 0)
+  refine ⟨rfl, ?_, ?_, ?_⟩
+  · unfold pairHitCount base
+    congr 1; funext ra
+    exact hInner ra
+  · unfold pairHitCount base
+    exact finSumNat_modSub_inv hq a (fun x : Fin q => hitCount (fun rb : Fin q => modMul hq x rb) v)
+  · unfold pairHitCount base
+    have hstep :
+        finSumNat (fun ra : Fin q => hitCount (fun rb : Fin q => modMul hq (modSub hq a ra) (modSub hq b rb)) v) =
+        finSumNat (fun ra : Fin q => hitCount (fun rb : Fin q => modMul hq (modSub hq a ra) rb) v) := by
+      congr 1; funext ra
+      exact hInner (modSub hq a ra)
+    rw [hstep]
+    exact finSumNat_modSub_inv hq a (fun x : Fin q => hitCount (fun rb : Fin q => modMul hq x rb) v)
 
 end BipOVProof

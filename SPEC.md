@@ -54,6 +54,12 @@ Every XOF call absorbs its ASCII domain tag verbatim (no length prefix, no NUL t
 | `"BipOV-STREAM"` | `SHAKE256` | `tag \|\| k_enc(32B)` | `\|plaintext\|`-byte XOR keystream |
 | `"BipOV-MAC"` | `SHAKE256` | `tag \|\| id(1B) \|\| pk_hash(32B) \|\| k_mac(32B) \|\| LE64(\|ct\|) \|\| ct \|\| LE64(\|aad\|) \|\| aad \|\| LE64(\|body\|) \|\| body` | 32-byte PKE MAC tag |
 | `"BipOV2-FAULT-REJ"` | `SHAKE256` | `tag \|\| id(1B) \|\| pk_hash(32B) \|\| entropy(32B) \|\| C_bytes(n^2 B)` | Fallback key for infallible masked wrapper on fault |
+| `"BipOV-MACA-COMMIT"` | `SHAKE256` | `tag \|\| pk_hash(32B) \|\| mac_a_l(4*v B) \|\| mac_a_r(4*v B)` | 32-byte `MaskedSecretKey.mac_a_commit` |
+| `"BipOV-SREJ-MAC"` | `SHAKE256` | `tag \|\| pk_hash(32B) \|\| s_rej(32B)` | 32-byte `MaskedSecretKey.s_rej_commit` |
+| `"BipOV-MASK-INIT"` | `SHAKE256` | `tag \|\| id(1B) \|\| mask_seed(32B)` | Initial additive/Boolean shares & MAC matrices |
+| `"BipOV-MASK-REFRESH"` | `SHAKE256` | `tag \|\| id(1B) \|\| refresh_seed(32B)` | Per-call share & MAC-tag re-randomization |
+| `"BipOV-MASK-DECAPS"` | `SHAKE256` | `tag \|\| id(1B) \|\| fresh_entropy(32B)` | Ephemeral `GL_o x GL_o` blinding & Freivalds vectors |
+| `"BipOV-ISW-MASK0"` / `"BipOV-ISW-MASK1"` | `SHAKE256` | `tag \|\| id(1B) \|\| fresh_entropy(32B) \|\| lane(0x00 or 0x01)` | 2-way buffered ISW gadget mask PRNG |
 
 ---
 
@@ -158,7 +164,7 @@ On deserialization, implementations **MUST** check `rank(mac_a_l) == 4`, `rank(m
 ### 6.4 `KEM.Decaps(sk, C)` (Constant-Time Oblivious Dual-Branch $\mathsf{FO}^{\not\perp}$)
 1. `ss_rej = SHAKE256("BipOV2-REJ" || id || pk_hash || s_rej || C_bytes, 32)`.
 2. Compute $Y = O_L^T C O_R = (S_L^T C_{\text{top}} + C_{\text{bot}}) \binom{S_R}{I_o} \in \mathbb{F}_{251}^{o \times o}$.
-3. **Branch 1 (Right Kernel):** Run constant-time fixed-schedule Gauss–Jordan to extract $t = 3$ right-kernel vectors $w_0, w_1, w_2 \in \ker(Y)$ (and flag `has1` indicating nullity $\ge 3$). Lift $x_j = \binom{S_R w_j}{w_j} \in O_R$, assemble the $(3n \times K)$ system $[M_i x_j] \cdot \hat{r}_1 = [C x_j]$, and solve in constant time for `(\hat{r}_1, solve_ok1)`.
+3. **Branch 1 (Right Kernel):** Run constant-time fixed-schedule Gauss–Jordan to extract $t = 3$ right-kernel vectors $w_0, w_1, w_2 \in \ker(Y)$ (with flag `has1`: `nullity >= 1` in unmasked `Decaps`, or `nullity >= t = 3` in masked DPA-hardened `Decaps` to close the chosen-ciphertext `nullity == 1` consistency oracle; both accept identically on all valid ciphertexts since $o - r_E \ge 8 \ge 3$ on all production tiers). Lift $x_j = \binom{S_R w_j}{w_j} \in O_R$, assemble the $(3n \times K)$ system $[M_i x_j] \cdot \hat{r}_1 = [C x_j]$, and solve in constant time for `(\hat{r}_1, solve_ok1)`.
 4. **Branch 2 (Left Kernel):** Unconditionally run the symmetric constant-time procedure on $Y^T$ for $z_0, z_1, z_2 \in \ker(Y^T)$ (`has2`), lift $y_j = \binom{S_L z_j}{z_j} \in O_L$, solve $[y_j^T M_i] \cdot \hat{r}_2 = [y_j^T C]$ for `(\hat{r}_2, solve_ok2)`.
 5. **Constant-Time FO Re-Encryption Check (Both Branches):** For $b \in \{1, 2\}$, compute $\hat{E}_b = C - \sum_i \hat{r}_b[i] M_i$, re-derive $(U'_b, V'_b)$ from `"BipOV2-E" || id || pk_hash || r_hat_b`, set `fo_ok_b = ct_eq(U'_b (V'_b)^T, E_hat_b)`, and `ok_b = has_b & solve_ok_b & fo_ok_b`.
 6. Constant-time select `r_sel = ct_select(r_hat_1, r_hat_2, ok_1)`, compute `ss_ok = SHAKE256("BipOV2-SS" || id || pk_hash || r_sel || C_bytes, 32)`, and return `ct_select(ss_ok, ss_rej, ok_1 | ok_2)`.

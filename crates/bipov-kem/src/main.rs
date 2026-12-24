@@ -12,7 +12,7 @@ use bipov_kem::kem::{
 };
 use bipov_kem::masked::{
     ExpandedMaskedSecretKey, MaskedSecretKey, decaps_masked, decaps_masked_dfa,
-    decaps_masked_expanded,
+    decaps_masked_expanded, decaps_masked_expanded_dfa,
 };
 use bipov_kem::params::Params;
 use bipov_kem::pke::{decrypt, encrypt_deterministic};
@@ -277,16 +277,91 @@ fn run_dudect_masked(params: Params, samples: usize) {
     );
 }
 
+fn run_dudect_masked_expanded(params: Params, samples: usize) {
+    let seed = shake256_32(b"dudect-expmask-key", &[&[params.id]]);
+    let (pk, sk) = keygen_deterministic(params, &seed);
+    let init_mask = shake256_32(b"dudect-expmask-init", &[&[params.id]]);
+    let mut emsk = ExpandedMaskedSecretKey::from_masked_secret_key(
+        MaskedSecretKey::from_secret_key(&sk, &init_mask),
+    );
+    let m = shake256_32(b"dudect-expmask-m", &[&[params.id]]);
+    let (ct_valid, ss_valid) = encaps_deterministic(&pk, &m);
+
+    let mut ct_invalid = Ciphertext {
+        c: ct_valid.c.clone(),
+    };
+    ct_invalid.c.data[0] += Fp::ONE;
+    let ent0 = shake256_32(b"dudect-expent", &[b"check0"]);
+    assert_eq!(decaps_masked_expanded_dfa(&mut emsk, &ct_valid, &ent0).unwrap(), ss_valid);
+    assert_ne!(decaps_masked_expanded_dfa(&mut emsk, &ct_invalid, &ent0).unwrap(), ss_valid);
+
+    let ent = shake256_32(b"dudect-expent", &[b"loop"]);
+    for _ in 0..10 {
+        let _ = black_box(decaps_masked_expanded_dfa(&mut emsk, &ct_valid, &ent));
+        let _ = black_box(decaps_masked_expanded_dfa(&mut emsk, &ct_invalid, &ent));
+    }
+
+    let mut t_valid = Vec::with_capacity(samples);
+    let mut t_invalid = Vec::with_capacity(samples);
+    let mut rng: u64 = 0xD1B5_4A32_D192_ED03;
+    for _ in 0..samples {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        if (rng & 1) == 0 {
+            let t0 = Instant::now();
+            let _ = black_box(decaps_masked_expanded_dfa(&mut emsk, &ct_valid, &ent));
+            t_valid.push(t0.elapsed().as_nanos() as f64);
+
+            let t1 = Instant::now();
+            let _ = black_box(decaps_masked_expanded_dfa(&mut emsk, &ct_invalid, &ent));
+            t_invalid.push(t1.elapsed().as_nanos() as f64);
+        } else {
+            let t1 = Instant::now();
+            let _ = black_box(decaps_masked_expanded_dfa(&mut emsk, &ct_invalid, &ent));
+            t_invalid.push(t1.elapsed().as_nanos() as f64);
+
+            let t0 = Instant::now();
+            let _ = black_box(decaps_masked_expanded_dfa(&mut emsk, &ct_valid, &ent));
+            t_valid.push(t0.elapsed().as_nanos() as f64);
+        }
+    }
+
+    t_valid.sort_by(|a, b| a.total_cmp(b));
+    t_invalid.sort_by(|a, b| a.total_cmp(b));
+    let trim = samples / 20;
+    let tv = &t_valid[trim..samples - trim];
+    let ti = &t_invalid[trim..samples - trim];
+
+    let mean_v: f64 = tv.iter().sum::<f64>() / tv.len() as f64;
+    let mean_i: f64 = ti.iter().sum::<f64>() / ti.len() as f64;
+    let var_v: f64 = tv.iter().map(|x| (x - mean_v).powi(2)).sum::<f64>() / (tv.len() - 1) as f64;
+    let var_i: f64 = ti.iter().map(|x| (x - mean_i).powi(2)).sum::<f64>() / (ti.len() - 1) as f64;
+    let t_stat = (mean_v - mean_i) / (var_v / tv.len() as f64 + var_i / ti.len() as f64).sqrt();
+
+    println!(
+        "dudect EXP-MASKED {:<8} (N={:4}x2, trimmed={:4}x2) | valid={:8.1} us | invalid={:8.1} us | delta={:+6.2} us | |t|={:.3} (threshold 4.5)",
+        params.name,
+        samples,
+        tv.len(),
+        mean_v / 1000.0,
+        mean_i / 1000.0,
+        (mean_v - mean_i) / 1000.0,
+        t_stat.abs(),
+    );
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.iter().any(|a| a == "--dudect") {
         println!("========================================================================================================================");
-        println!("BipOV-KEM High-Sample dudect Welch's t-Test (Unmasked CT Decaps + Full 2-Share DPA/DFA Masked Decaps)");
+        println!("BipOV-KEM High-Sample dudect Welch's t-Test (Unmasked + Full 2-Share DPA/DFA Masked + Pre-Expanded Masked Decaps)");
         println!("========================================================================================================================");
         run_dudect(Params::TOY, 5000);
         run_dudect(Params::BIPOV_128, 400);
         run_dudect_masked(Params::TOY, 1000);
         run_dudect_masked(Params::BIPOV_128, 100);
+        run_dudect_masked_expanded(Params::BIPOV_128, 100);
         return;
     }
 

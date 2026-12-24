@@ -19,11 +19,11 @@ probabilities are exact rationals `w(i) / D` and all bounds hold with exact inte
      For ANY chain of `k + 1` concrete finite distributions `H : Fin (k + 1) → FinDist N` and
      ANY distinguisher `A : Fin N → Bool`,
        `adv (H 0) (H k) A <= sum_{j=0}^{k-1} adv (H j) (H (j+1)) A`.
-  4. `concrete_pmf_bad_event_difference_lemma` (Theorem 56 — Shoup's Difference Lemma):
+  4. `concrete_pmf_bad_event_difference_lemma` (Theorem 56 — Sharp Shoup Difference Lemma):
      If two concrete finite distributions `P, Q : FinDist N` agree identically outside a bad
      event `Bad : Fin N → Bool` (`∀ x, Bad x = false → P.w x = Q.w x`), then for EVERY
      distinguisher `A : Fin N → Bool`:
-       `adv P Q A <= eventMass P Bad + eventMass Q Bad`.
+       `adv P Q A <= max (eventMass P Bad) (eventMass Q Bad)`.
 -/
 
 namespace BipOVProof
@@ -302,35 +302,46 @@ theorem concrete_pmf_hybrid_telescope {N : Nat} :
       omega
 
 /--
-**Theorem 56 (`concrete_pmf_bad_event_difference_lemma` — Shoup's Difference Lemma):**
+**Theorem 56 (`concrete_pmf_bad_event_difference_lemma` — Sharp Shoup Difference Lemma):**
 If two concrete finite distributions `P, Q : FinDist N` assign identical probabilities to
 every outcome outside a bad event `Bad : Fin N → Bool` (`∀ i, Bad i = false → P.w i = Q.w i`),
 then for EVERY distinguisher `A : Fin N → Bool`:
-  `concreteAdv P Q A ≤ eventMass P Bad + eventMass Q Bad`.
+  `concreteAdv P Q A ≤ max (eventMass P Bad) (eventMass Q Bad)`.
 -/
 theorem concrete_pmf_bad_event_difference_lemma {N : Nat}
     (P Q : FinDist N) (Bad : Fin N → Bool)
     (hAgree : ∀ i : Fin N, Bad i = false → P.w i = Q.w i)
     (A : Fin N → Bool) :
-    concreteAdv P Q A ≤ eventMass P Bad + eventMass Q Bad := by
-  unfold concreteAdv eventMass
-  rw [finSumInt_sub_cast]
-  have h1 := natAbs_finSumInt_le (fun i : Fin N =>
-    ((if A i then P.w i else 0 : Nat) : Int) - ((if A i then Q.w i else 0 : Nat) : Int))
-  rw [← finSumNat_add]
-  refine Nat.le_trans h1 (finSumNat_le_of_le _ _ ?_)
-  intro i
-  cases hb : Bad i with
-  | false =>
-      have heq := hAgree i hb
-      rw [heq]
-      simp
-  | true =>
-      simp only [↓reduceIte]
-      cases A i with
-      | false => simp
-      | true =>
-          simp only [↓reduceIte]
-          omega
+    concreteAdv P Q A ≤ max (eventMass P Bad) (eventMass Q Bad) := by
+  have hsplit : ∀ R : FinDist N,
+      eventMass R A =
+      eventMass R (fun i => A i && !Bad i) + eventMass R (fun i => A i && Bad i) := by
+    intro R
+    unfold eventMass
+    rw [← finSumNat_add]
+    congr 1; funext i
+    cases hA : A i <;> cases hB : Bad i <;> simp [hA, hB]
+  have hGoodEq :
+      eventMass P (fun i => A i && !Bad i) = eventMass Q (fun i => A i && !Bad i) := by
+    unfold eventMass
+    congr 1; funext i
+    cases hB : Bad i with
+    | true => simp [hB]
+    | false =>
+        have heq := hAgree i hB
+        simp [hB, heq]
+  have hLeBad : ∀ R : FinDist N, eventMass R (fun i => A i && Bad i) ≤ eventMass R Bad := by
+    intro R
+    unfold eventMass
+    refine finSumNat_le_of_le _ _ ?_
+    intro i
+    cases hA : A i <;> cases hB : Bad i <;> simp [hA, hB]
+  have hP := hsplit P
+  have hQ := hsplit Q
+  have hPbad := hLeBad P
+  have hQbad := hLeBad Q
+  unfold concreteAdv
+  rw [hP, hQ, hGoodEq]
+  omega
 
 end BipOVProof
