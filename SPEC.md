@@ -25,9 +25,11 @@ All production tiers satisfy $r = n / o = 3$, $v = n - o = 2o$, even $K \le v$ (
 | Parameter Set | `id` (`u8`) | $o$ | $n$ | $v$ | $K$ | $r_E$ | `pk_bytes` | `sk_bytes` | `masked_sk_bytes` | `ct_bytes` | DFR | Min PQ (Cons / Std) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | **`BipOV-Toy`** *(test only)* | `0x00` | 10 | 30 | 20 | 20 | 6 | 2,033 B | 2,466 B | 3,282 B | 900 B | $< 2^{-79.7}$ | 30.7 / 35.1 bits *(INSECURE)* |
-| **`BipOV-KEM-128`** (L1) | `0x01` | 46 | 138 | 92 | 88 | 38 | 186,241 B *(181.9 KB)* | 194,738 B | 204,770 B | 19,044 B *(18.6 KB)* | $< 2^{-143.5}$ | **133.1** / 139.5 bits |
-| **`BipOV-KEM-192`** (L3) | `0x03` | 68 | 204 | 136 | 132 | 58 | 610,401 B *(596.1 KB)* | 628,930 B | 649,698 B | 41,616 B *(40.6 KB)* | $< 2^{-175.4}$ | **193.7** / 200.8 bits |
-| **`BipOV-KEM-256`** (L5) | `0x05` | 90 | 270 | 180 | 180 | 79 | 1,458,033 B *(1,423.9 KB)* | 1,490,466 B | 1,525,842 B | 72,900 B *(71.2 KB)* | $< 2^{-191.3}$ | **260.3** / 267.8 bits |
+| **`BipOV-KEM-128`** (L1) | `0x01` | 46 | 138 | 92 | 88 | 38 | 186,241 B *(181.9 KB)* | 194,738 B | 204,770 B | 19,044 B *(18.6 KB)* | $< 2^{-143.5}$ | **132.5** / 139.0 bits |
+| **`BipOV-KEM-192`** (L3) | `0x03` | 68 | 204 | 136 | 132 | 58 | 610,401 B *(596.1 KB)* | 628,930 B | 649,698 B | 41,616 B *(40.6 KB)* | $< 2^{-175.4}$ | **193.1** / 200.2 bits |
+| **`BipOV-KEM-256`** (L5) | `0x05` | 90 | 270 | 180 | 180 | 79 | 1,458,033 B *(1,423.9 KB)* | 1,490,466 B | 1,525,842 B | 72,900 B *(71.2 KB)* | $< 2^{-191.3}$ | **259.7** / 267.2 bits |
+
+*Min PQ bounds reflect Double-KKM Support-Minors + Block-Lanczos ($2M$ SpMVs), the tightest known attack across 50 audited vectors.*
 
 Size formulas:
 - `pk_bytes = 1 + 32 + K * o * o`
@@ -168,6 +170,8 @@ On deserialization, implementations **MUST** check `rank(mac_a_l) == 4`, `rank(m
 4. **Branch 2 (Left Kernel):** Unconditionally run the symmetric constant-time procedure on $Y^T$ for $z_0, z_1, z_2 \in \ker(Y^T)$ (`has2`), lift $y_j = \binom{S_L z_j}{z_j} \in O_L$, solve $[y_j^T M_i] \cdot \hat{r}_2 = [y_j^T C]$ for `(\hat{r}_2, solve_ok2)`.
 5. **Constant-Time FO Re-Encryption Check (Both Branches):** For $b \in \{1, 2\}$, compute $\hat{E}_b = C - \sum_i \hat{r}_b[i] M_i$, re-derive $(U'_b, V'_b)$ from `"BipOV2-E" || id || pk_hash || r_hat_b`, set `fo_ok_b = ct_eq(U'_b (V'_b)^T, E_hat_b)`, and `ok_b = has_b & solve_ok_b & fo_ok_b`.
 6. Constant-time select `r_sel = ct_select(r_hat_1, r_hat_2, ok_1)`, compute `ss_ok = SHAKE256("BipOV2-SS" || id || pk_hash || r_sel || C_bytes, 32)`, and return `ct_select(ss_ok, ss_rej, ok_1 | ok_2)`.
+
+*Masked DPA/DFA implementation (`decaps_masked_dfa`):* Keeps all shares masked end-to-end without unmasking `s_rej`, `solve_ok`, `r_hat`, `U'`, `V'`, `E'`, `fo_ok`, `ok_b`, or `ss_ok` — using consistent dummy blending (`d_b = D_A * r_dummy`), 2-share-RHS Gauss–Jordan (`ct_solve_masked_rhs`), 64-way bitsliced mod-251 A2B (`+5` overflow), Boolean-masked `Keccak-f[1600]` (`MaskedShake256`), Goubin+Kogge-Stone `b2a_u64_mod251`, ISW `U'V'^T - E_hat`, and dual complementary `SecMux_32`. Bit-exact to unmasked `KEM.Decaps`.
 
 ### 6.5 `PKE.Encrypt_Derand(pk, plaintext, aad, m)` & `PKE.Decrypt(sk, pke_ct, aad)`
 - **Encrypt:** `(kem_ct, ss) = KEM.Encaps_Derand(pk, m)`; `(k_enc, k_mac) = SHAKE256("BipOV-DEM" || id || pk_hash || ss || LE64(|kem_ct|) || kem_ct, 64)`; `body = plaintext ⊕ SHAKE256("BipOV-STREAM" || k_enc, |plaintext|)`; `tag = SHAKE256("BipOV-MAC" || id || pk_hash || k_mac || LE64(|kem_ct|) || kem_ct || LE64(|aad|) || aad || LE64(|body|) || body, 32)`. Output `(kem_ct, tag, body)`.
