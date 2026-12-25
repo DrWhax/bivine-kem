@@ -496,6 +496,141 @@ fn build_sm_b2_csr(
     )
 }
 
+/// Build the Macaulay-optimal **Zero-Syzygy Revlex Partial-t** Support-Minors b=2 matrix!
+/// Uses ONLY the first `t_mults < K + 1` projective multipliers `{r_0 = 1, r_1, ..., r_{t-1}}`.
+/// Because `d = (K + 1) - t_mults` satisfies `d * (r_e + 2) >= n`, ALL degree-2 syzygies vanish
+/// identically (`syz = 0`), so:
+///   1) Columns shrink from `C(K+2, 2) * C(n', r_e)` to `(t*(K+1) - t*(t-1)/2) * C(n', r_e)`, AND
+///   2) NO row-mixing (`mix = 1` instead of `mix = 2`) is needed, halving `nnz/row`!
+fn build_sm_b2_revlex_csr(
+    params: Params,
+    ms: &[Vec<Fp>],
+    c_mat: &[Fp],
+    n_prime: usize,
+    t_mults: usize,
+    seed: u64,
+) -> (CsrMatrix, usize) {
+    let n = params.n;
+    let k = params.k;
+    let kh = k + 1;
+    let r_e = params.r_e;
+    assert!(t_mults >= 1 && t_mults <= kh);
+
+    let minors = combinations(n_prime, r_e);
+    let num_c = minors.len();
+    let subsets = combinations(n_prime, r_e + 1);
+    let n_sub = subsets.len();
+
+    // Active degree-2 r-monomials: pairs (a, b) with 0 <= a < t_mults and a <= b < kh
+    // Index: pair_idx(a, b) where a <= b and a < t_mults -> a*kh - a*(a-1)/2 + (b - a)
+    let n_pairs = t_mults * kh - t_mults * (t_mults - 1) / 2;
+    let ncols = n_pairs * num_c;
+    let total_rows = t_mults * n * n_sub;
+    assert!(
+        total_rows >= ncols - 1,
+        "Revlex b=2 underdetermined: {total_rows} < {}",
+        ncols - 1
+    );
+
+    let pair_idx = |x: usize, y: usize| -> usize {
+        let (a, b) = if x <= y { (x, y) } else { (y, x) };
+        debug_assert!(a < t_mults && b < kh);
+        a * kh - (a * (a.saturating_sub(1))) / 2 + (b - a)
+    };
+
+    let sub_maps: Vec<Vec<(usize, usize, bool)>> = subsets
+        .iter()
+        .map(|j_sub| {
+            let mut entries = Vec::with_capacity(r_e + 1);
+            let mut tmp = Vec::with_capacity(r_e);
+            for p in 0..=r_e {
+                tmp.clear();
+                for (q_idx, &col) in j_sub.iter().enumerate() {
+                    if q_idx != p {
+                        tmp.push(col);
+                    }
+                }
+                let m_id = find_subset_idx(&minors, &tmp);
+                entries.push((j_sub[p], m_id, p % 2 == 0));
+            }
+            entries
+        })
+        .collect();
+
+    let mut rng = seed ^ 0x9E37_79B9_7F4A_7C15u64;
+    let mut next_u64 = || -> u64 {
+        rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        rng
+    };
+
+    let mut row_ids: Vec<usize> = (0..total_rows).collect();
+    for i in (1..total_rows).rev() {
+        let j = (next_u64() as usize) % (i + 1);
+        row_ids.swap(i, j);
+    }
+
+    // Zero syzygies -> mix = 1 (raw rows directly, 2x sparser than full b=2!)
+    let mut row_ptr = Vec::with_capacity(ncols + 1);
+    row_ptr.push(0);
+    let mut entries = Vec::with_capacity(ncols * kh * (r_e + 1));
+    let mut diag = Vec::with_capacity(ncols);
+    let mut row_buf: Vec<(usize, Fp)> = Vec::with_capacity(kh * (r_e + 1));
+
+    let nrows_take = total_rows.min(ncols);
+    for &rid in &row_ids[..nrows_take] {
+        row_buf.clear();
+        let v_mult = rid / (n * n_sub);
+        let rem = rid % (n * n_sub);
+        let i = rem / n_sub;
+        let s_idx = rem % n_sub;
+        for &(col, m_id, pos) in &sub_maps[s_idx] {
+            let cv = c_mat[i * n + col];
+            let sc = if pos { cv } else { -cv };
+            if sc != Fp::ZERO {
+                row_buf.push((pair_idx(0, v_mult) * num_c + m_id, sc));
+            }
+            for m_k in 0..k {
+                let mv = ms[m_k][i * n + col];
+                let sm = if pos { -mv } else { mv };
+                if sm != Fp::ZERO {
+                    row_buf.push((pair_idx(m_k + 1, v_mult) * num_c + m_id, sm));
+                }
+            }
+        }
+        row_buf.sort_unstable_by_key(|&(c, _)| c);
+        let mut idx = 0;
+        while idx < row_buf.len() {
+            let col = row_buf[idx].0;
+            let mut sum = row_buf[idx].1;
+            idx += 1;
+            while idx < row_buf.len() && row_buf[idx].0 == col {
+                sum += row_buf[idx].1;
+                idx += 1;
+            }
+            if sum != Fp::ZERO {
+                entries.push(((col as u32) << 8) | (sum.value() as u32));
+            }
+        }
+        row_ptr.push(entries.len());
+        diag.push(((next_u64() % 250) + 1) as u8);
+    }
+    while row_ptr.len() <= ncols {
+        row_ptr.push(entries.len());
+        diag.push(1);
+    }
+
+    (
+        CsrMatrix {
+            nrows: ncols,
+            ncols,
+            row_ptr,
+            entries,
+            diag,
+        },
+        num_c,
+    )
+}
+
 fn main() {
     let solve_tier2 = std::env::args().any(|a| a == "--solve-tier2");
     let nthreads = thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
@@ -618,6 +753,49 @@ fn main() {
         (emp_ops_b2 / cons_est_b2).log2(),
         std_est_b2.log2(),
         (emp_ops_b2 / std_est_b2).log2()
+    );
+
+    // ------------------------------------------------------------------------
+    // PART 2B: Live Macaulay-Optimal Zero-Syzygy Revlex Partial-t b=2 Break!
+    //          EXACT SAME ciphertext (o=7, n=21, K=12, rE=5, n'=8) with t=6/13:
+    //          3,528 x 3,528 (1.44x fewer cols) AND mix=1 (2x sparser SpMV!)
+    // ------------------------------------------------------------------------
+    let t_brev = Instant::now();
+    let (csr_rev, num_c_rev) = build_sm_b2_revlex_csr(b2_p, &ms_b2, &ct_b2.c.data, 8, 6, 0xB206);
+    let brev_ms = t_brev.elapsed().as_secs_f64() * 1000.0;
+    let m_rev_dim = csr_rev.ncols;
+    let avg_nnz_rev = csr_rev.nnz() as f64 / m_rev_dim as f64;
+    println!(
+        "\n[Part 2B — LIVE Revlex Partial-t b=2 (t=6/13, ZERO syzygies, mix=1!)] CSR: {m_rev_dim} x {m_rev_dim}, nnz = {} (avg {avg_nnz_rev:.1}/row, {:.2} MB RAM) built in {brev_ms:.1} ms",
+        csr_rev.nnz(),
+        (csr_rev.nnz() * 4) as f64 / (1024.0 * 1024.0)
+    );
+    let t_srev = Instant::now();
+    let (ker_rev, deg_rev, k_rev_s, bm_rev_s, ev_rev_s) = solve_csr_wiedemann(&csr_rev, nthreads, 0xB207);
+    let rev_total_s = t_srev.elapsed().as_secs_f64();
+
+    let piv_rev = (0..num_c_rev).find(|&m_id| ker_rev[m_id] != 0).expect("zero revlex (0,0) block");
+    let inv_c0_rev = Fp::new_checked(ker_rev[piv_rev]).inv();
+    let r_rev_rec: Vec<u8> = (0..b2_p.k)
+        .map(|idx| (Fp::new_checked(ker_rev[(idx + 1) * num_c_rev + piv_rev]) * inv_c0_rev).value())
+        .collect();
+    let ss_rev_rec = shake256_32(
+        b"BipOV2-SS",
+        &[&[b2_p.id], &pk_b2.hash(), &r_rev_rec, &ct_b2.to_bytes()],
+    );
+    assert_eq!(ss_rev_rec, ss_b2_true, "Rust CSR Revlex b=2 shared-secret mismatch!");
+
+    let emp_ops_rev = (3.0 * m_rev_dim as f64) * (csr_rev.nnz() as f64) + (deg_rev as f64) * (deg_rev as f64);
+    println!(
+        "  SOLVED 3,528 x 3,528 Revlex b=2 via Rust Sparse Wiedemann in {rev_total_s:.2}s (Krylov {k_rev_s:.2}s, BM {bm_rev_s:.2}s, Eval {ev_rev_s:.2}s)!"
+    );
+    println!(
+        "  REAL-WORLD SPEEDUP vs Full b=2: {:.2}x faster wall-clock ({b2_total_s:.2}s -> {rev_total_s:.2}s) | {:.2}x fewer ops (2^{:.2} -> 2^{:.2}, {:+.2} bits!)",
+        b2_total_s / rev_total_s,
+        emp_ops_b2 / emp_ops_rev,
+        emp_ops_b2.log2(),
+        emp_ops_rev.log2(),
+        (emp_ops_rev / emp_ops_b2).log2()
     );
 
     // ------------------------------------------------------------------------
