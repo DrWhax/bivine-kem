@@ -118,8 +118,8 @@ status = OPEN (NIST Level-1 threshold)
 [BipOV-KEM-128]
 id = 1
 params = (q=251, o=46, n=138, K=88, rE=38)
-pq_security_bits = 135.1
-sm_bottleneck = b=2 (n'=59)
+pq_security_bits = 133.1
+sm_bottleneck = Double-KKM b=3 (n'_eff=55.86)
 wedge_key_bits = 185.1
 dfr = 2^-143
 pk_bytes = 186241
@@ -132,8 +132,8 @@ status = OPEN (Production v2 NIST Level 1)
 [BipOV-KEM-192]
 id = 3
 params = (q=251, o=68, n=204, K=132, rE=58)
-pq_security_bits = 197.5
-sm_bottleneck = b=3 (n'=87)
+pq_security_bits = 193.7
+sm_bottleneck = Double-KKM b=4 (n'_eff=83.93)
 wedge_key_bits = 236.6
 dfr = 2^-175
 pk_bytes = 610401
@@ -145,15 +145,15 @@ status = OPEN (Production v2 NIST Level 3)
 
 [BipOV-KEM-256]
 id = 5
-params = (q=251, o=90, n=270, K=180, rE=77)
-pq_security_bits = 260.2
-sm_bottleneck = b=3 (n'=118)
+params = (q=251, o=90, n=270, K=180, rE=79)
+pq_security_bits = 260.3
+sm_bottleneck = Double-KKM b=5 (n'_eff=114.44)
 wedge_key_bits = 284.9
-dfr = 2^-223
+dfr = 2^-191
 pk_bytes = 1458033
 ct_bytes = 72900
 pk_shake256 = 6d99bcc539d58d42017962cff027258060f9351fe22e11361b801bf1d06e9327
-ct_shake256 = 35fe469ec649c733a984b323c5ded1f8836408d886f48d31dd21796b551b77ee
-ss_commit = 3f14047807c39f09b57165485ad087fd782961cb7717c905484b5302eb3b52d7
-status = OPEN (Production v2 NIST Level 5)
+ct_shake256 = 8a9374161c0ebec3bee44a564939bad6203a6e65d07de3e0f60a54cbe49c3141
+ss_commit = 88325c942dbc98dcde78fb2f6b956ee739624eb7f28be4a47e1eaa31f51be8d6
+status = OPEN (Production v2 NIST Level 5, rE=79)
 

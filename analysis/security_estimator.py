@@ -181,9 +181,138 @@ def wedge_schur_cost(n: int, o: int, K: int, mode: str):
     return best, best_d
 
 
+def _exact_revlex_shadow(nm: int, d: int, kp: int) -> int:
+    if nm == 0:
+        return 0
+    if d == 0:
+        return kp
+    t = 0
+    while math.comb((t + 1) + d - 1, d) <= nm:
+        t += 1
+    rem = nm - math.comb(t + d - 1, d)
+    base_shadow = math.comb(t + d, d + 1) + (kp - t) * math.comb(t + d - 1, d)
+    if rem == 0:
+        return base_shadow
+    rem_lt = min(rem, math.comb(t + d - 2, d - 1))
+    overlap = _exact_revlex_shadow(rem_lt, d - 1, t) if rem_lt > 0 else 0
+    return base_shadow + _exact_revlex_shadow(rem, d - 1, kp) - overlap
+
+
+def _kkm_binom_decomp(n_j: int, k: int):
+    terms = []
+    rem = n_j
+    j = k
+    while rem > 0 and j >= 1:
+        lo, hi = j, j
+        while math.comb(hi, j) <= rem:
+            hi *= 2
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if math.comb(mid, j) <= rem:
+                lo = mid
+            else:
+                hi = mid - 1
+        if lo == j:
+            break  # clean cones only (a_j >= j + 1)
+        terms.append((lo, j))
+        rem -= math.comb(lo, j)
+        j -= 1
+    return terms
+
+
+def _kkm_fi(terms, i: int) -> int:
+    return sum(math.comb(a, j + i - 1) for a, j in terms if 0 <= j + i - 1 <= a)
+
+
+def _kkm_hb(terms, n: int, kp: int, b: int) -> int:
+    total = 0
+    for i in range(0, b + 1):
+        fi = _kkm_fi(terms, i)
+        if fi == 0:
+            break
+        term = fi * math.comb(n + i - 1, i) * math.comb(kp + b - i - 1, b - i)
+        total += term if (i % 2 == 0) else -term
+    return total
+
+
+def double_kkm_support_minors_cost(m_rows: int, n_cols: int, K: int, r: int, q: int, max_b: int = 8):
+    """
+    Double Kruskal-Katona + Macaulay (Double-KKM) Support-Minors:
+      - Clean Colex fractional-n' (Kruskal-Katona + Mayer-Vietoris Eagon-Northcott H_b^KKM <= 1)
+      - Zero-syzygy Macaulay Revlex fractional-b (globally minimal r-monomial shadow)
+    Returns (cons_bits, gemm_bits, std_bits, info).
+    """
+    kp = K + 1
+    best = (1e9, 1e9, 1e9, None)
+    for b in range(1, max_b + 1):
+        d_deg = b - 1
+        d_zero = (m_rows + (r + 2) - 1) // (r + 2)
+        t_safe = max(1, kp - d_zero)
+        nm_safe = math.comb(t_safe + d_deg - 1, d_deg) if b >= 2 else 1
+
+        first_np = None
+        for np in range(r + b, n_cols + 1):
+            if _kkm_hb([(np, r + 1)], m_rows, kp, b) <= 1:
+                first_np = np
+                break
+        if first_np is None:
+            continue
+
+        lo_j = math.comb(first_np - 1, r + 1)
+        hi_j = math.comb(first_np, r + 1)
+        lo, hi = lo_j, hi_j
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if _kkm_hb(_kkm_binom_decomp(mid, r + 1), m_rows, kp, b) <= 1:
+                hi = mid
+            else:
+                lo = mid + 1
+        nj_min = lo
+        cands_j = [nj_min, hi_j]
+        if hi_j > nj_min:
+            span = hi_j - nj_min
+            for frac in range(1, 16):
+                cands_j.append(nj_min + int(span * ((frac / 16.0) ** 2)))
+        cands_j = sorted(set(cands_j))
+        c_prev = math.comb(first_np - 1, r)
+        c_full = math.comb(first_np, r)
+
+        for nj in cands_j:
+            terms = _kkm_binom_decomp(nj, r + 1)
+            if _kkm_hb(terms, m_rows, kp, b) > 1:
+                continue
+            f0 = _kkm_fi(terms, 0)
+            f1 = _kkm_fi(terms, 1)
+            if b == 1:
+                m_best, t_used = kp * f0, kp
+            elif nm_safe * m_rows * f1 >= _exact_revlex_shadow(nm_safe, d_deg, kp) * f0 - 1:
+                l2, h2 = 1, nm_safe
+                while l2 < h2:
+                    m2 = (l2 + h2) // 2
+                    if m2 * m_rows * f1 >= _exact_revlex_shadow(m2, d_deg, kp) * f0 - 1:
+                        h2 = m2
+                    else:
+                        l2 = m2 + 1
+                m_best = _exact_revlex_shadow(l2, d_deg, kp) * f0
+                t_used = 1
+                while math.comb(t_used + d_deg - 1, d_deg) < l2:
+                    t_used += 1
+            else:
+                m_best, t_used = math.comb(kp + b - 1, b) * f0, kp
+            logm = math.log2(m_best)
+            c_cons = math.log2(3 * (r + 1)) + 2.0 * logm
+            c_gemm = math.log2(3 * (r + 1)) + 0.8074 * math.log2(kp) + 2.0 * logm
+            c_std = math.log2(3 * (r + 1) * kp) + 2.0 * logm
+            if c_cons < best[0]:
+                np_eff = (first_np - 1) + math.log(f0 / c_prev) / math.log(c_full / c_prev)
+                best = (c_cons, c_gemm, c_std, (b, round(np_eff, 2), t_used, kp, round(logm, 2)))
+    return best
+
+
 def analyze_param_set(ps: ParamSet):
     sm_c_cons, sm_c_std, sm_c_info = support_minors_cost(ps.n, ps.n, ps.K, ps.r_E, ps.q, quantum=False, max_delta=8)
     sm_q_cons, sm_q_std, sm_q_info = support_minors_cost(ps.n, ps.n, ps.K, ps.r_E, ps.q, quantum=True, max_delta=8)
+    kkm_cons, kkm_gemm, kkm_std, kkm_info = double_kkm_support_minors_cost(ps.n, ps.n, ps.K, ps.r_E, ps.q, max_b=8)
     # 2-Vector Rectangular MinRank [L(x_1) | L(x_2)] (n x 2K, rank v, 2v free vars)
     rect2_q, _, _ = support_minors_cost(ps.n, 2 * ps.K, 2 * ps.v, ps.v, ps.q, quantum=True, max_b=3)
     ker_c = kernel_attack_cost(ps.n, ps.K, ps.r_E, ps.q, quantum=False)
@@ -195,8 +324,8 @@ def analyze_param_set(ps: ParamSet):
     rect_mr_trivial = ps.K <= ps.v
     dual_safe = (ps.r_E + 1) * ps.K >= ps.n
 
-    min_c = min(sm_c_cons, ker_c, ks_c, ws_cost, rect2_q)
-    min_q = min(sm_q_cons, ker_q, ks_q, ws_cost, rect2_q)
+    min_c = min(sm_c_cons, kkm_cons, ker_c, ks_c, ws_cost, rect2_q)
+    min_q = min(sm_q_cons, kkm_cons, ker_q, ks_q, ws_cost, rect2_q)
 
     print(f"=== {ps.name} (NIST L{ps.nist_level}, mode={ps.mode}) ===")
     print(f"  Params: q={ps.q}, o={ps.o}, n={ps.n} (r={ps.n/ps.o:.2f}), v={ps.v}, K={ps.K}, r_E={ps.r_E}")
@@ -214,7 +343,8 @@ def analyze_param_set(ps: ParamSet):
     print(f"    Kernel Attack:           {ker_c:6.1f}b classical | {ker_q:6.1f}b quantum")
     print(f"    Support Minors (cons):   {sm_c_cons:6.1f}b classical | {sm_q_cons:6.1f}b quantum "
           f"(b={sm_q_info[0]}, a={sm_q_info[1]}, n'={sm_q_info[2]}, delta={sm_q_info[4]}, logM={sm_q_info[3]:.1f})")
-    print(f"    Support Minors (std):    {sm_c_std:6.1f}b classical | {sm_q_std:6.1f}b quantum")
+    print(f"    Double-KKM SM (tightest):{kkm_cons:6.1f}b cons | {kkm_gemm:6.1f}b GEMM | {kkm_std:6.1f}b std "
+          f"(b={kkm_info[0]}, n'_eff={kkm_info[1]}, t={kkm_info[2]}/{kkm_info[3]}, logM={kkm_info[4]})")
     print(f"    Bilinear Dual Attack:    {'BLOCKED ((r_E+1)K >= n)' if dual_safe else 'VULNERABLE!'}")
     print(f"  --> OVERALL CONSERVATIVE SECURITY: {min_c:.1f}b classical | {min_q:.1f}b post-quantum")
     print()
@@ -225,7 +355,7 @@ def main():
         ParamSet("BipOV-Toy (TEST ONLY)", 0, 251, 10, 30, 20, 6, "bipartite"),
         ParamSet("BipOV-KEM-128", 1, 251, 46, 138, 88, 38, "bipartite"),
         ParamSet("BipOV-KEM-192", 3, 251, 68, 204, 132, 58, "bipartite"),
-        ParamSet("BipOV-KEM-256", 5, 251, 90, 270, 180, 77, "bipartite"),
+        ParamSet("BipOV-KEM-256", 5, 251, 90, 270, 180, 79, "bipartite"),
         # Comparison against textbook alternating UOV with K=o
         ParamSet("AltOV-KEM-128 (comparison)", 1, 256, 96, 288, 96, 76, "alternating"),
     ]

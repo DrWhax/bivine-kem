@@ -659,7 +659,7 @@ fn right_nullspace_fp(rows: &[Vec<Fp>], n: usize) -> Vec<Vec<Fp>> {
                 let f = a[i][col];
                 for c in col..n {
                     let sub = f * a[r][c];
-                    a[i][c] = a[i][c] - sub;
+                    a[i][c] -= sub;
                 }
             }
         }

@@ -4,8 +4,8 @@
 //!   - Ratio r = n / o = 3 (completely eliminates Beullens' Intersection Attack),
 //!   - K <= v = n - o = 2o (keeps rectangular MinRank L(x) 100% trivial; even K for 2-way SHAKE128),
 //!   - Pure single-matrix ciphertext `ct = C ∈ F_251^{n x n}` (`ct_bytes = n * n`, zero `d` overhead),
-//!   - Dual-branch DFR <= 2^-143 (L1), 2^-175 (L3), 2^-223 (L5) — strictly tighter than ML-KEM,
-//!   - Conservative PQ security >= 135.1 / 197.5 / 260.2 bits (141.6 / 204.5 / 267.7 bits standard).
+//!   - Dual-branch DFR <= 2^-143 (L1), 2^-175 (L3), 2^-191 (L5) — strictly tighter than ML-KEM,
+//!   - Double-KKM PQ security >= 133.1 / 193.7 / 260.3 bits cons (139.5 / 200.8 / 267.8 bits std).
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Params {
@@ -30,8 +30,8 @@ impl Params {
         r_e: 6,
     };
 
-    /// NIST Security Level 1 (Compact v2: 181.9 KB PK, 18.6 KB CT, 135.1b cons / 141.6b std PQ,
-    /// DFR < 2^-143, Annih = 180.1b, KernQ = 169.7b, KS-Q = 203.2b, WedgeBip = 185.1b).
+    /// NIST Security Level 1 (Compact v2: 181.9 KB PK, 18.6 KB CT, 133.1b Double-KKM cons /
+    /// 139.5b std PQ, DFR < 2^-143, Annih = 180.1b, KernQ = 169.7b, KS-Q = 203.2b, WedgeBip = 185.1b).
     pub const BIPOV_128: Self = Self {
         name: "BipOV-KEM-128",
         id: 1,
@@ -41,8 +41,8 @@ impl Params {
         r_e: 38,
     };
 
-    /// NIST Security Level 3 (Compact v2: 596.1 KB PK, 40.6 KB CT, 197.5b cons / 204.5b std PQ,
-    /// DFR < 2^-175, Annih = 355.7b, KernQ = 251.0b, KS-Q = 292.5b, WedgeBip = 236.6b).
+    /// NIST Security Level 3 (Compact v2: 596.1 KB PK, 40.6 KB CT, 193.7b Double-KKM cons /
+    /// 200.8b std PQ, DFR < 2^-175, Annih = 355.7b, KernQ = 251.0b, KS-Q = 292.5b, WedgeBip = 236.6b).
     pub const BIPOV_192: Self = Self {
         name: "BipOV-KEM-192",
         id: 3,
@@ -52,15 +52,15 @@ impl Params {
         r_e: 58,
     };
 
-    /// NIST Security Level 5 (Compact v2: 1423.9 KB PK, 71.2 KB CT, 260.2b cons / 267.7b std PQ,
-    /// DFR < 2^-223, Annih = 575.6b, KernQ = 327.9b, KS-Q = 381.3b, WedgeBip = 284.9b).
+    /// NIST Security Level 5 (Compact v2 hardened r_E=79: 1423.9 KB PK, 71.2 KB CT, 260.3b Double-KKM
+    /// cons / 267.8b std PQ, DFR < 2^-191, KernQ = 335.9b, KS-Q = 381.3b, WedgeBip = 284.9b).
     pub const BIPOV_256: Self = Self {
         name: "BipOV-KEM-256",
         id: 5,
         o: 90,
         n: 270,
         k: 180,
-        r_e: 77,
+        r_e: 79,
     };
 
     /// Validate structural invariants of a parameter set to prevent underflow/overflow
