@@ -52,11 +52,13 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use crate::field::{
-    Fp, ZeroizingBytes, ct_eq_bytes, ct_nonzero_fp_from_u64, ct_select_32_mask, zeroize_bytes,
-    zeroize_fp, zeroize_u32,
+    Fp, SharedSecret, ZeroizingBytes, ct_eq_bytes, ct_nonzero_fp_from_u64, ct_select_32_mask,
+    zeroize_bytes, zeroize_fp, zeroize_u32,
 };
+#[cfg(feature = "parallel")]
+use crate::kem::{chunk_4aligned, effective_threads};
 #[cfg(feature = "std")]
-use crate::kem::{chunk_4aligned, effective_threads, keygen};
+use crate::kem::keygen;
 use crate::kem::{
     Ciphertext, ExpandedPublicKey, PublicKey, SecretKey, compute_two_linear_combinations,
     ct_derive_e_factors, expand_public_blocks, expand_public_blocks_x4,
@@ -924,7 +926,7 @@ pub fn keygen_masked(params: Params) -> Result<(PublicKey, MaskedSecretKey), Rng
 pub fn decaps_masked_os(
     msk: &mut MaskedSecretKey,
     ct: &Ciphertext,
-) -> Result<[u8; 32], FaultError> {
+) -> Result<SharedSecret, FaultError> {
     let mut ent = os_random_32().map_err(|_| FaultError::RngFailure)?;
     let res = decaps_masked_dfa(msk, ct, &ent);
     zeroize_bytes(&mut ent);
@@ -937,7 +939,7 @@ pub fn decaps_masked_os(
 pub fn decaps_masked_expanded_os(
     emsk: &mut ExpandedMaskedSecretKey,
     ct: &Ciphertext,
-) -> Result<[u8; 32], FaultError> {
+) -> Result<SharedSecret, FaultError> {
     let mut ent = os_random_32().map_err(|_| FaultError::RngFailure)?;
     let res = decaps_masked_expanded_dfa(emsk, ct, &ent);
     zeroize_bytes(&mut ent);
@@ -1175,7 +1177,7 @@ fn decaps_masked_dfa_inner(
     fresh_entropy: &[u8; 32],
     inject_proj_glitch: bool,
     inject_fo_skip_glitch: bool,
-) -> Result<[u8; 32], FaultError> {
+) -> Result<SharedSecret, FaultError> {
     let params = msk.params;
     let n = params.n;
     let v = params.v();
@@ -1211,7 +1213,7 @@ fn decaps_masked_dfa_inner(
         let mut next_refresh = rng.squeeze_32();
         msk.refresh_shares(&next_refresh);
         zeroize_bytes(&mut next_refresh);
-        let out = ss_rej;
+        let out = SharedSecret::new(ss_rej);
         zeroize_bytes(&mut ss_rej);
         return Ok(out);
     }
@@ -1582,7 +1584,7 @@ fn decaps_masked_dfa_inner(
             }
         };
 
-        #[cfg(feature = "std")]
+        #[cfg(feature = "parallel")]
         {
             let nthreads = effective_threads(params.k);
             if nthreads > 1 {
@@ -1616,7 +1618,7 @@ fn decaps_masked_dfa_inner(
             }
         }
 
-        #[cfg(not(feature = "std"))]
+        #[cfg(not(feature = "parallel"))]
         {
             let (st, cnt, mut cr0, mut cl0, mut cr1, mut cl1) = build_masked_cols(0, params.k);
             scatter_masked(st, cnt, &cr0, &cl0, &cr1, &cl1, &mut a_r0, &mut a_l0, &mut a_r1, &mut a_l1);
@@ -1851,16 +1853,16 @@ fn decaps_masked_dfa_inner(
     if sel_mismatch {
         return Err(FaultError::FinalizationFault);
     }
-    Ok(out_a)
+    Ok(SharedSecret::new(out_a))
 }
 
 /// First-order DPA-masked & 4-layer DFA-hardened decapsulation returning
-/// `Result<[u8; 32], FaultError>` (surfaces hardware/RAM/control-flow faults explicitly).
+/// `Result<SharedSecret, FaultError>` (surfaces hardware/RAM/control-flow faults explicitly).
 pub fn decaps_masked_dfa(
     msk: &mut MaskedSecretKey,
     ct: &Ciphertext,
     fresh_entropy: &[u8; 32],
-) -> Result<[u8; 32], FaultError> {
+) -> Result<SharedSecret, FaultError> {
     decaps_masked_dfa_inner(msk, None, ct, fresh_entropy, false, false)
 }
 
@@ -1870,7 +1872,7 @@ pub fn decaps_masked_expanded_dfa(
     emsk: &mut ExpandedMaskedSecretKey,
     ct: &Ciphertext,
     fresh_entropy: &[u8; 32],
-) -> Result<[u8; 32], FaultError> {
+) -> Result<SharedSecret, FaultError> {
     decaps_masked_dfa_inner(&mut emsk.msk, Some(emsk.epk.ms_slice()), ct, fresh_entropy, false, false)
 }
 
@@ -1880,15 +1882,15 @@ pub fn decaps_masked(
     msk: &mut MaskedSecretKey,
     ct: &Ciphertext,
     fresh_entropy: &[u8; 32],
-) -> [u8; 32] {
+) -> SharedSecret {
     match decaps_masked_dfa(msk, ct, fresh_entropy) {
         Ok(ss) => ss,
         Err(_) => {
             let c_bytes = ct.c.to_bytes();
-            shake256_32(
+            SharedSecret::new(shake256_32(
                 b"BipOV2-FAULT-REJ",
                 &[&[msk.params.id], &msk.pk_hash, fresh_entropy, &c_bytes],
-            )
+            ))
         }
     }
 }
@@ -1898,15 +1900,15 @@ pub fn decaps_masked_expanded(
     emsk: &mut ExpandedMaskedSecretKey,
     ct: &Ciphertext,
     fresh_entropy: &[u8; 32],
-) -> [u8; 32] {
+) -> SharedSecret {
     match decaps_masked_expanded_dfa(emsk, ct, fresh_entropy) {
         Ok(ss) => ss,
         Err(_) => {
             let c_bytes = ct.c.to_bytes();
-            shake256_32(
+            SharedSecret::new(shake256_32(
                 b"BipOV2-FAULT-REJ",
                 &[&[emsk.msk.params.id], &emsk.msk.pk_hash, fresh_entropy, &c_bytes],
-            )
+            ))
         }
     }
 }

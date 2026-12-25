@@ -648,4 +648,173 @@ theorem sni_sequential_compose_1sni {q : Nat}
   intro s0 s1 v
   exact hG2 (G1 s0 s1 rho1).1 (G1 s0 s1 rho1).2 v
 
+/-- Evaluate a sequential pipeline of 1-SNI gadgets `[G_0, ..., G_{k-1}]` using a tape of
+    independent per-stage randomness `rhos` and final stage mask `rho_last`. -/
+def run1SNIChain {q : Nat} :
+    List (Fin q → Fin q → Fin q → Fin q × Fin q) →
+    (Fin q → Fin q → Fin q → Fin q × Fin q) →
+    List (Fin q) →
+    Fin q → Fin q → Fin q → Fin q × Fin q
+  | [], G_last, _, s0, s1, rho_last => G_last s0 s1 rho_last
+  | G :: Gs, G_last, r :: rs, s0, s1, rho_last =>
+      let mid := G s0 s1 r
+      run1SNIChain Gs G_last rs mid.1 mid.2 rho_last
+  | _ :: _, G_last, [], s0, s1, rho_last => G_last s0 s1 rho_last
+
+/--
+**Theorem 71 (`fermat_chain_1sni_inductive`):**
+Inductive **Arbitrary-Depth 1-SNI Pipeline Security Theorem**:
+For ANY finite pipeline `prefix_gates ++ [G_last]` (e.g., the full 11-gate `a^249` / `a^250`
+Rivain–Prouff Fermat inversion chain and all `o` pivots of masked RREF in `masked.rs`), if
+the final stage `G_last` is 1-SNI (`IsOutput1SNI G_last`), then for EVERY choice of prior-stage
+randomness `rs`, the entire multi-stage pipeline output is 1-SNI (`hitCount = 1` over `rho_last`,
+0 input shares required to simulate)!
+-/
+theorem fermat_chain_1sni_inductive {q : Nat}
+    (prefix_gates : List (Fin q → Fin q → Fin q → Fin q × Fin q))
+    (G_last : Fin q → Fin q → Fin q → Fin q × Fin q)
+    (hLast : IsOutput1SNI G_last)
+    (rs : List (Fin q)) :
+    IsOutput1SNI (run1SNIChain prefix_gates G_last rs) := by
+  induction prefix_gates generalizing rs with
+  | nil =>
+      intro s0 s1 v
+      exact hLast s0 s1 v
+  | cons G Gs ih =>
+      cases rs with
+      | nil =>
+          intro s0 s1 v
+          exact hLast s0 s1 v
+      | cons r rs' =>
+          intro s0 s1 v
+          exact ih rs' (G s0 s1 r).1 (G s0 s1 r).2 v
+
+/--
+**Theorem 72 (`masked_dummy_blend_output_1sni`):**
+Proves BOTH exact algebraic reconstruction AND 1-SNI output security for Step 6B of
+`crates/bipov-kem/src/masked.rs` (dummy-blended secret row projection `has_ker * ap + (1 - has_ker) * d`):
+given ANY 2-share `has_ker = (hk0, hk1)`, ANY 2-share projected entry `ap = (ap0, ap1)`, and
+ANY fresh dummy entry `d : Fin q`, the two output shares
+  `s0(m) = ((hk0 * ap0 + m) + hk0 * ap1) + (1 - hk0) * d`
+  `s1(m) = ((hk1 * ap1 - m) + hk1 * ap0) + (0 - hk1) * d`
+satisfy:
+  1. **1-SNI output security:** BOTH `s0(m)` and `s1(m)` hit every `v : Fin q` identically once
+     over `m : Fin q` (`hitCount = 1`, 0 input shares needed to simulate!).
+  2. **Exact dummy-blending reconstruction:** `s0(m) + s1(m) = hk * ap + (1 - hk) * d (mod q)`!
+-/
+theorem masked_dummy_blend_output_1sni {q : Nat} (hq : 1 < q)
+    (hk0 hk1 ap0 ap1 d v : Fin q) :
+    let hq0 : 0 < q := Nat.lt_trans Nat.zero_lt_one hq
+    let one : Fin q := ⟨1, hq⟩
+    let zero : Fin q := ⟨0, hq0⟩
+    let nhk0 := modSub hq0 one hk0
+    let nhk1 := modSub hq0 zero hk1
+    let s0 := fun m : Fin q =>
+      modAdd hq0
+        (modAdd hq0 (modAdd hq0 (modMul hq0 hk0 ap0) m) (modMul hq0 hk0 ap1))
+        (modMul hq0 nhk0 d)
+    let s1 := fun m : Fin q =>
+      modAdd hq0
+        (modAdd hq0 (modSub hq0 (modMul hq0 hk1 ap1) m) (modMul hq0 hk1 ap0))
+        (modMul hq0 nhk1 d)
+    hitCount s0 v = 1 ∧
+    hitCount s1 v = 1 ∧
+    ∀ m : Fin q,
+      modAdd hq0 (s0 m) (s1 m) =
+      modAdd hq0
+        (modMul hq0 (modAdd hq0 hk0 hk1) (modAdd hq0 ap0 ap1))
+        (modMul hq0 (modSub hq0 one (modAdd hq0 hk0 hk1)) d) := by
+  intro hq0 one zero nhk0 nhk1 s0 s1
+  have hmodAdd_assoc : ∀ x y z : Fin q,
+      modAdd hq0 (modAdd hq0 x y) z = modAdd hq0 x (modAdd hq0 y z) := by
+    intro x y z; apply Fin.ext; simp only [modAdd]
+    rw [Nat.mod_add_mod, Nat.add_mod_mod, Nat.add_assoc]
+  have hmodAdd_comm : ∀ x y : Fin q, modAdd hq0 x y = modAdd hq0 y x := by
+    intro x y; apply Fin.ext; simp only [modAdd, Nat.add_comm]
+  have hs0_eq : s0 = fun m : Fin q =>
+      modAdd hq0
+        (modAdd hq0 (modAdd hq0 (modMul hq0 hk0 ap0) (modMul hq0 hk0 ap1)) (modMul hq0 nhk0 d))
+        m := by
+    funext m
+    show modAdd hq0 (modAdd hq0 (modAdd hq0 (modMul hq0 hk0 ap0) m) (modMul hq0 hk0 ap1)) (modMul hq0 nhk0 d) = _
+    rw [hmodAdd_assoc (modMul hq0 hk0 ap0) m (modMul hq0 hk0 ap1),
+        hmodAdd_comm m (modMul hq0 hk0 ap1),
+        ← hmodAdd_assoc (modMul hq0 hk0 ap0) (modMul hq0 hk0 ap1) m,
+        hmodAdd_assoc _ m (modMul hq0 nhk0 d),
+        hmodAdd_comm m (modMul hq0 nhk0 d),
+        ← hmodAdd_assoc]
+  have hs1_eq : s1 = fun m : Fin q =>
+      modSub hq0
+        (modAdd hq0 (modAdd hq0 (modMul hq0 hk1 ap1) (modMul hq0 hk1 ap0)) (modMul hq0 nhk1 d))
+        m := by
+    funext m
+    apply Fin.ext
+    simp only [s1, modAdd, modSub]
+    have hm := m.isLt
+    have hL :
+        ((((modMul hq0 hk1 ap1).val + q - m.val) % q + (modMul hq0 hk1 ap0).val) % q +
+          (modMul hq0 nhk1 d).val) % q =
+        (((modMul hq0 hk1 ap1).val + q - m.val) + (modMul hq0 hk1 ap0).val +
+          (modMul hq0 nhk1 d).val) % q := by
+      rw [Nat.mod_add_mod, Nat.add_assoc, Nat.mod_add_mod, ← Nat.add_assoc]
+    rw [hL]
+    let base := (modMul hq0 hk1 ap1).val + (modMul hq0 hk1 ap0).val + (modMul hq0 nhk1 d).val
+    have hbase :
+        (((modMul hq0 hk1 ap1).val + (modMul hq0 hk1 ap0).val) % q + (modMul hq0 nhk1 d).val) % q =
+        base % q := by
+      rw [Nat.mod_add_mod]
+    rw [hbase]
+    have hdiv : q * (base / q) + base % q = base := Nat.div_add_mod base q
+    have hbase_eq : base = (modMul hq0 hk1 ap1).val + (modMul hq0 hk1 ap0).val + (modMul hq0 nhk1 d).val := rfl
+    have hrew :
+        (modMul hq0 hk1 ap1).val + q - m.val + (modMul hq0 hk1 ap0).val + (modMul hq0 nhk1 d).val =
+        q * (base / q) + (base % q + q - m.val) := by
+      omega
+    rw [hrew, Nat.mul_add_mod]
+  refine ⟨?_, ?_, ?_⟩
+  · rw [hs0_eq]; exact hitCount_modAdd hq0 _ v
+  · rw [hs1_eq]; exact hitCount_modSub hq0 _ v
+  · intro m
+    have hmul := (isw_mul_first_order_probing_secure hq0 hk0 hk1 ap0 ap1 v).1 m
+    dsimp only at hmul
+    have hsum_nhk : modAdd hq0 nhk0 nhk1 = modSub hq0 one (modAdd hq0 hk0 hk1) := by
+      apply Fin.ext
+      simp only [nhk0, nhk1, one, zero, modAdd, modSub]
+      have h0 := hk0.isLt; have h1 := hk1.isLt
+      rw [← Nat.add_mod]
+      have hL : (1 + q - hk0.val) + (0 + q - hk1.val) = 1 + 2 * q - (hk0.val + hk1.val) := by omega
+      rw [hL]
+      have hdiv := Nat.div_add_mod (hk0.val + hk1.val) q
+      have hqle : (hk0.val + hk1.val) / q ≤ 1 := by
+        have hlt2 : hk0.val + hk1.val < q * 2 := by omega
+        have hlt_div : (hk0.val + hk1.val) / q < 2 := Nat.div_lt_of_lt_mul hlt2
+        omega
+      have hmul_sub : q * (1 - (hk0.val + hk1.val) / q) = q - q * ((hk0.val + hk1.val) / q) := by
+        rw [Nat.mul_sub_left_distrib, Nat.mul_one]
+      have hle_q : q * ((hk0.val + hk1.val) / q) ≤ q := by
+        have := Nat.mul_le_mul_left q hqle
+        simpa using this
+      have hmod_lt : (hk0.val + hk1.val) % q < q := Nat.mod_lt _ hq0
+      have hrew : 1 + 2 * q - (hk0.val + hk1.val) =
+          q * (1 - (hk0.val + hk1.val) / q) + (1 + q - (hk0.val + hk1.val) % q) := by
+        rw [hmul_sub]; omega
+      rw [hrew, Nat.mul_add_mod]
+    have hdist_d :
+        modAdd hq0 (modMul hq0 nhk0 d) (modMul hq0 nhk1 d) =
+        modMul hq0 (modAdd hq0 nhk0 nhk1) d := by
+      apply Fin.ext
+      simp only [modAdd, modMul]
+      rw [← Nat.add_mod, ← Nat.add_mul, Nat.mul_mod (nhk0.val + nhk1.val) d.val,
+          Nat.mod_eq_of_lt d.isLt]
+    have hadd4 : ∀ u w x y : Fin q,
+        modAdd hq0 (modAdd hq0 u w) (modAdd hq0 x y) =
+        modAdd hq0 (modAdd hq0 u x) (modAdd hq0 w y) := by
+      intro u w x y
+      apply Fin.ext
+      simp only [modAdd]
+      rw [← Nat.add_mod, ← Nat.add_mod]
+      congr 1; omega
+    dsimp only [s0, s1]
+    rw [hadd4, hmul, hdist_d, hsum_nhk]
+
 end BipOVProof

@@ -76,7 +76,7 @@ fn generate_kat_text() -> String {
             out.push_str(&format!("pk_shake256 = {}\n", to_hex(&pk_sha)));
             out.push_str(&format!("sk_shake256 = {}\n", to_hex(&sk_sha)));
             out.push_str(&format!("ct_shake256 = {}\n", to_hex(&ct_sha)));
-            out.push_str(&format!("ss = {}\n\n", to_hex(&ss_enc)));
+            out.push_str(&format!("ss = {}\n\n", to_hex(ss_enc.as_bytes())));
         }
     }
     out

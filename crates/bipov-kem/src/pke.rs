@@ -117,12 +117,12 @@ pub fn encrypt_deterministic(
     m: &[u8; 32],
 ) -> PkeCiphertext {
     let pk_hash = pk.hash();
-    let (kem_ct, mut ss) = encaps_deterministic(pk, m);
+    let (kem_ct, ss) = encaps_deterministic(pk, m);
     let kem_ct_bytes = kem_ct.to_bytes();
-    let (mut k_enc, mut k_mac) = derive_dem_keys(pk.params.id, &pk_hash, &ss, &kem_ct_bytes);
+    let (mut k_enc, mut k_mac) = derive_dem_keys(pk.params.id, &pk_hash, ss.as_bytes(), &kem_ct_bytes);
     let body = xor_keystream(&k_enc, plaintext);
     let tag = compute_tag(pk.params.id, &pk_hash, &k_mac, &kem_ct_bytes, aad, &body);
-    zeroize_bytes(&mut ss);
+    drop(ss);
     zeroize_bytes(&mut k_enc);
     zeroize_bytes(&mut k_mac);
     PkeCiphertext { kem_ct, body, tag }
@@ -143,10 +143,8 @@ pub fn encrypt(
 
 /// Decrypt an authenticated BipOV-PKE ciphertext. Returns `None` on any tampering.
 pub fn decrypt(sk: &SecretKey, ct: &PkeCiphertext, aad: &[u8]) -> Option<Vec<u8>> {
-    let mut ss = decaps(sk, &ct.kem_ct);
-    let res = decrypt_with_ss(sk.params.id, &sk.pk_hash, &ss, ct, aad);
-    zeroize_bytes(&mut ss);
-    res
+    let ss = decaps(sk, &ct.kem_ct);
+    decrypt_with_ss(sk.params.id, &sk.pk_hash, ss.as_bytes(), ct, aad)
 }
 
 /// First-order DPA-masked & 4-layer DFA-hardened PKE decryption (caller-supplied entropy).
@@ -156,10 +154,8 @@ pub fn decrypt_masked_dfa(
     aad: &[u8],
     fresh_entropy: &[u8; 32],
 ) -> Result<Option<Vec<u8>>, FaultError> {
-    let mut ss = decaps_masked_dfa(msk, &ct.kem_ct, fresh_entropy)?;
-    let res = decrypt_with_ss(msk.params.id, &msk.pk_hash, &ss, ct, aad);
-    zeroize_bytes(&mut ss);
-    Ok(res)
+    let ss = decaps_masked_dfa(msk, &ct.kem_ct, fresh_entropy)?;
+    Ok(decrypt_with_ss(msk.params.id, &msk.pk_hash, ss.as_bytes(), ct, aad))
 }
 
 /// First-order DPA-masked & 4-layer DFA-hardened PKE decryption using OS CSPRNG entropy.
@@ -169,10 +165,8 @@ pub fn decrypt_masked(
     ct: &PkeCiphertext,
     aad: &[u8],
 ) -> Result<Option<Vec<u8>>, FaultError> {
-    let mut ss = decaps_masked_os(msk, &ct.kem_ct)?;
-    let res = decrypt_with_ss(msk.params.id, &msk.pk_hash, &ss, ct, aad);
-    zeroize_bytes(&mut ss);
-    Ok(res)
+    let ss = decaps_masked_os(msk, &ct.kem_ct)?;
+    Ok(decrypt_with_ss(msk.params.id, &msk.pk_hash, ss.as_bytes(), ct, aad))
 }
 
 fn decrypt_with_ss(

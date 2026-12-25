@@ -294,7 +294,210 @@ fn hex_encode(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Reusable multi-threaded Sparse Wiedemann kernel finder on a square singular `CsrMatrix`.
+/// Retries fresh random `(u, w)` projections if `u`/`w` happens to annihilate the 0-eigenvalue
+/// (prob ~2/251 over F_251). Returns `(kernel_vec, deg, krylov_s, bm_s, eval_s)`.
+fn solve_csr_wiedemann(csr: &CsrMatrix, nthreads: usize, seed: u64) -> (Vec<u8>, usize, f64, f64, f64) {
+    let m = csr.ncols;
+    let mut rng = seed ^ 0xCAFE_BABE_1234_5678u64;
+    let mut next_u8 = || -> u8 {
+        rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1);
+        ((rng >> 32) % (Q as u64)) as u8
+    };
+
+    for attempt in 0..8 {
+        let u: Vec<u8> = (0..m).map(|_| next_u8()).collect();
+        let w: Vec<u8> = (0..m).map(|_| next_u8()).collect();
+
+        let mut seq = vec![0u8; 2 * m];
+        let mut cur = w.clone();
+        let mut next = vec![0u8; m];
+        let t_krylov = Instant::now();
+        for k in 0..(2 * m) {
+            let mut dot = 0u64;
+            for i in 0..m {
+                dot += (u[i] as u64) * (cur[i] as u64);
+            }
+            seq[k] = Fp::from_u64(dot).value();
+            if k + 1 < 2 * m {
+                csr.spmv_parallel(&cur, &mut next, nthreads);
+                core::mem::swap(&mut cur, &mut next);
+            }
+        }
+        let krylov_s = t_krylov.elapsed().as_secs_f64();
+
+        let t_bm = Instant::now();
+        let c_poly = berlekamp_massey(&seq);
+        let deg = c_poly.len() - 1;
+        let p_poly: Vec<u8> = (0..=deg).map(|j| c_poly[deg - j]).collect();
+        let bm_s = t_bm.elapsed().as_secs_f64();
+        if p_poly[0] != 0 {
+            if attempt == 7 {
+                panic!("Sparse Wiedemann failed after 8 attempts: deg={deg}, P[0]={}", p_poly[0]);
+            }
+            continue;
+        }
+
+        let t_eval = Instant::now();
+        let mut ker = vec![0u8; m];
+        cur.copy_from_slice(&w);
+        for j in 1..=deg {
+            let pj = p_poly[j] as u32;
+            if pj != 0 {
+                for i in 0..m {
+                    let acc = (ker[i] as u32) + pj * (cur[i] as u32);
+                    ker[i] = Fp::from_u32(acc).value();
+                }
+            }
+            if j < deg {
+                csr.spmv_parallel(&cur, &mut next, nthreads);
+                core::mem::swap(&mut cur, &mut next);
+            }
+        }
+        let eval_s = t_eval.elapsed().as_secs_f64();
+        if ker.iter().any(|&x| x != 0) {
+            return (ker, deg, krylov_s, bm_s, eval_s);
+        }
+    }
+    unreachable!()
+}
+
+/// Build the square `M_2 x M_2` sparse Support-Minors **degree-2 (`b = 2`)** CSR matrix over F_251,
+/// where `M_2 = C(K + 2, 2) * C(n', r_e)` (homogeneous variables `y_0 = 1` for `C`, `y_{k+1} = r_k`).
+fn build_sm_b2_csr(
+    params: Params,
+    ms: &[Vec<Fp>],
+    c_mat: &[Fp],
+    n_prime: usize,
+    seed: u64,
+) -> (CsrMatrix, usize) {
+    let n = params.n;
+    let k = params.k;
+    let r_e = params.r_e;
+    let kh = k + 1;
+
+    let minors = combinations(n_prime, r_e);
+    let subsets = combinations(n_prime, r_e + 1);
+    let num_c = minors.len();
+    let num_pairs = kh * (kh + 1) / 2;
+    let ncols = num_pairs * num_c;
+    let n_sub = subsets.len();
+    let total_rows = kh * n * n_sub;
+    assert!(
+        total_rows >= ncols - 1,
+        "b=2 underdetermined: total_rows={total_rows} < ncols-1={}",
+        ncols - 1
+    );
+
+    let pair_idx = |a: usize, b: usize| -> usize {
+        let (u, v) = if a <= b { (a, b) } else { (b, a) };
+        u * kh - u * (u.saturating_sub(1)) / 2 + (v - u)
+    };
+
+    let sub_maps: Vec<Vec<(usize, usize, bool)>> = subsets
+        .iter()
+        .map(|j_sub| {
+            let mut entries = Vec::with_capacity(r_e + 1);
+            let mut tmp = Vec::with_capacity(r_e);
+            for p in 0..=r_e {
+                tmp.clear();
+                for (q_idx, &col) in j_sub.iter().enumerate() {
+                    if q_idx != p {
+                        tmp.push(col);
+                    }
+                }
+                let m_id = find_subset_idx(&minors, &tmp);
+                entries.push((j_sub[p], m_id, p % 2 == 0));
+            }
+            entries
+        })
+        .collect();
+
+    let mut rng = seed ^ 0xD1B5_4A32_D192_ED03u64;
+    let mut next_u64 = || -> u64 {
+        rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        rng
+    };
+
+    let mut row_ids: Vec<usize> = (0..total_rows).collect();
+    for i in (1..total_rows).rev() {
+        let j = (next_u64() as usize) % (i + 1);
+        row_ids.swap(i, j);
+    }
+
+    // Notice b=2 has syzygies so picking `ncols` raw rows could include dependent syzygy rows!
+    // To preserve the exact full rank `ncols - 1` of the entire overdetermined system A with
+    // sparse rows, combine `mix = 2` independent raw rows into each square row `B[r] = c1*A[p1] + c2*A[p2]`
+    // (random sparse projection preserving full rank w.h.p. while keeping nnz/row <= 2*kh*(r_e+1)!).
+    let mut row_ptr = Vec::with_capacity(ncols + 1);
+    row_ptr.push(0);
+    let mut entries = Vec::with_capacity(ncols * kh * (r_e + 1) * 2);
+    let mut diag = Vec::with_capacity(ncols);
+    let mut row_buf: Vec<(usize, Fp)> = Vec::with_capacity(kh * (r_e + 1) * 2);
+
+    let add_raw_row = |rid: usize, scale: Fp, buf: &mut Vec<(usize, Fp)>| {
+        let v_mult = rid / (n * n_sub);
+        let rem = rid % (n * n_sub);
+        let i = rem / n_sub;
+        let s_idx = rem % n_sub;
+        for &(col, m_id, pos) in &sub_maps[s_idx] {
+            let cv = c_mat[i * n + col];
+            let sc = (if pos { cv } else { -cv }) * scale;
+            if sc != Fp::ZERO {
+                buf.push((pair_idx(0, v_mult) * num_c + m_id, sc));
+            }
+            for m_k in 0..k {
+                let mv = ms[m_k][i * n + col];
+                let sm = (if pos { -mv } else { mv }) * scale;
+                if sm != Fp::ZERO {
+                    buf.push((pair_idx(m_k + 1, v_mult) * num_c + m_id, sm));
+                }
+            }
+        }
+    };
+
+    for r in 0..ncols {
+        row_buf.clear();
+        // Mix 2 distinct raw rows (wrap around if total_rows < 2*ncols) so syzygy nullity is eliminated
+        let r1 = row_ids[r % total_rows];
+        let r2 = row_ids[(r + ncols) % total_rows];
+        let s1 = Fp::new_checked(((next_u64() % 250) + 1) as u8);
+        let s2 = Fp::new_checked(((next_u64() % 250) + 1) as u8);
+        add_raw_row(r1, s1, &mut row_buf);
+        add_raw_row(r2, s2, &mut row_buf);
+        row_buf.sort_unstable_by_key(|&(c, _)| c);
+        // Merge duplicate columns
+        let mut i = 0;
+        while i < row_buf.len() {
+            let col = row_buf[i].0;
+            let mut sum = row_buf[i].1;
+            i += 1;
+            while i < row_buf.len() && row_buf[i].0 == col {
+                sum += row_buf[i].1;
+                i += 1;
+            }
+            if sum != Fp::ZERO {
+                entries.push(((col as u32) << 8) | (sum.value() as u32));
+            }
+        }
+        row_ptr.push(entries.len());
+        diag.push(((next_u64() % 250) + 1) as u8);
+    }
+
+    (
+        CsrMatrix {
+            nrows: ncols,
+            ncols,
+            row_ptr,
+            entries,
+            diag,
+        },
+        num_c,
+    )
+}
+
 fn main() {
+    let solve_tier2 = std::env::args().any(|a| a == "--solve-tier2");
     let nthreads = thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
     println!("================================================================================");
     println!("BipOV-Challenge Multi-Threaded Sparse Wiedemann Solver & Tier-2 Calibration");
@@ -317,64 +520,13 @@ fn main() {
     let m31 = csr31.ncols;
     let avg_nnz31 = csr31.nnz() as f64 / m31 as f64;
     println!(
-        "[Tier 1: BipOV-Chal-31 (30.6 bits PQ)] CSR matrix: {m31} x {m31}, nnz = {} (avg {avg_nnz31:.1}/row, {:.2} MB RAM) built in {build_ms:.1} ms",
+        "[Part 1 — Tier 1: BipOV-Chal-31 (30.6 bits PQ)] b=1 CSR: {m31} x {m31}, nnz = {} (avg {avg_nnz31:.1}/row, {:.2} MB RAM) built in {build_ms:.1} ms",
         csr31.nnz(),
         (csr31.nnz() * 4) as f64 / (1024.0 * 1024.0)
     );
 
     let t_solve = Instant::now();
-    let mut rng = 0xCAFE_BABE_1234_5678u64;
-    let mut next_u8 = || -> u8 {
-        rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1);
-        ((rng >> 32) % (Q as u64)) as u8
-    };
-    let u: Vec<u8> = (0..m31).map(|_| next_u8()).collect();
-    let w: Vec<u8> = (0..m31).map(|_| next_u8()).collect();
-
-    // 1. Krylov sequence s_k = u^T B^k w for k = 0..2*M-1
-    let mut seq = vec![0u8; 2 * m31];
-    let mut cur = w.clone();
-    let mut next = vec![0u8; m31];
-    let t_krylov = Instant::now();
-    for k in 0..(2 * m31) {
-        let mut dot = 0u64;
-        for i in 0..m31 {
-            dot += (u[i] as u64) * (cur[i] as u64);
-        }
-        seq[k] = Fp::from_u64(dot).value();
-        if k + 1 < 2 * m31 {
-            csr31.spmv_parallel(&cur, &mut next, nthreads);
-            core::mem::swap(&mut cur, &mut next);
-        }
-    }
-    let krylov_s = t_krylov.elapsed().as_secs_f64();
-
-    // 2. Berlekamp–Massey
-    let t_bm = Instant::now();
-    let c_poly = berlekamp_massey(&seq);
-    let deg = c_poly.len() - 1;
-    let p_poly: Vec<u8> = (0..=deg).map(|j| c_poly[deg - j]).collect();
-    let bm_s = t_bm.elapsed().as_secs_f64();
-    assert_eq!(p_poly[0], 0, "Expected singular matrix (P[0] == 0)!");
-
-    // 3. Recover kernel vector v = sum_{j=1}^deg P[j] B^{j-1} w
-    let t_eval = Instant::now();
-    let mut ker = vec![0u8; m31];
-    cur.copy_from_slice(&w);
-    for j in 1..=deg {
-        let pj = p_poly[j] as u32;
-        if pj != 0 {
-            for i in 0..m31 {
-                let acc = (ker[i] as u32) + pj * (cur[i] as u32);
-                ker[i] = Fp::from_u32(acc).value();
-            }
-        }
-        if j < deg {
-            csr31.spmv_parallel(&cur, &mut next, nthreads);
-            core::mem::swap(&mut cur, &mut next);
-        }
-    }
-    let eval_s = t_eval.elapsed().as_secs_f64();
+    let (ker, deg, krylov_s, bm_s, eval_s) = solve_csr_wiedemann(&csr31, nthreads, 0x101);
     let total_s = t_solve.elapsed().as_secs_f64();
 
     // Extract secret vector r_0..r_{K-1} and recover exact 256-bit shared secret ss!
@@ -416,7 +568,61 @@ fn main() {
     );
 
     // ------------------------------------------------------------------------
-    // PART 2: Tier 2 (BipOV-Chal-37, 37.0 bits PQ) Exact Hardware Calibration
+    // PART 2: Large End-to-End Rust CSR Support-Minors b=2 Break (5,096 x 5,096!)
+    //         o=7, n=21, K=12, rE=5, n'=8 -> b=1 FAILS (A1=588 < M1=728), b=2 SUCCEEDS!
+    // ------------------------------------------------------------------------
+    let b2_p = Params { name: "BipOV-b2-5096", id: 199, o: 7, n: 21, k: 12, r_e: 5 };
+    let kg_b2 = shake256_32(b"BipOV-B2-KG", &[&[b2_p.id]]);
+    let m_b2 = shake256_32(b"BipOV-B2-MSG", &[&[b2_p.id]]);
+    let (pk_b2, _sk_b2) = keygen_deterministic(b2_p, &kg_b2);
+    let (ct_b2, ss_b2_true) = encaps_deterministic(&pk_b2, &m_b2);
+    let ms_b2 = expand_pk_full(b2_p, &pk_b2.pk_seed, &pk_b2.r_blocks);
+
+    let t_bb2 = Instant::now();
+    let (csr_b2, num_c_b2) = build_sm_b2_csr(b2_p, &ms_b2, &ct_b2.c.data, 8, 0xB200);
+    let bb2_ms = t_bb2.elapsed().as_secs_f64() * 1000.0;
+    let m_b2_dim = csr_b2.ncols;
+    let avg_nnz_b2 = csr_b2.nnz() as f64 / m_b2_dim as f64;
+    println!(
+        "\n[Part 2 — Rust CSR b=2 Break: o=7, n=21, K=12, rE=5, n'=8 (b=1 FAILS!)] CSR: {m_b2_dim} x {m_b2_dim}, nnz = {} (avg {avg_nnz_b2:.1}/row, {:.2} MB RAM) built in {bb2_ms:.1} ms",
+        csr_b2.nnz(),
+        (csr_b2.nnz() * 4) as f64 / (1024.0 * 1024.0)
+    );
+    let t_sb2 = Instant::now();
+    let (ker_b2, deg_b2, k_b2_s, bm_b2_s, ev_b2_s) = solve_csr_wiedemann(&csr_b2, nthreads, 0xB201);
+    let b2_total_s = t_sb2.elapsed().as_secs_f64();
+
+    // Extract r from homogeneous (0, 0) vs (0, k+1) blocks: pair_idx(0, 0) = 0, pair_idx(0, k+1) = k+1!
+    let piv_b2 = (0..num_c_b2).find(|&m_id| ker_b2[m_id] != 0).expect("zero b=2 (0,0) block");
+    let inv_c0_b2 = Fp::new_checked(ker_b2[piv_b2]).inv();
+    let r_b2_rec: Vec<u8> = (0..b2_p.k)
+        .map(|idx| (Fp::new_checked(ker_b2[(idx + 1) * num_c_b2 + piv_b2]) * inv_c0_b2).value())
+        .collect();
+    let ss_b2_rec = shake256_32(
+        b"BipOV2-SS",
+        &[&[b2_p.id], &pk_b2.hash(), &r_b2_rec, &ct_b2.to_bytes()],
+    );
+    assert_eq!(ss_b2_rec, ss_b2_true, "Rust CSR b=2 shared-secret mismatch!");
+
+    let emp_ops_b2 = (3.0 * m_b2_dim as f64) * (csr_b2.nnz() as f64) + (deg_b2 as f64) * (deg_b2 as f64);
+    let cons_est_b2 = 3.0 * (b2_p.r_e as f64 + 1.0) * (m_b2_dim as f64) * (m_b2_dim as f64);
+    let std_est_b2 = cons_est_b2 * (b2_p.k as f64);
+    println!(
+        "  SOLVED 5,096 x 5,096 b=2 Support-Minors via Rust Sparse Wiedemann in {b2_total_s:.2}s (Krylov {k_b2_s:.2}s, BM {bm_b2_s:.2}s, Eval {ev_b2_s:.2}s)!"
+    );
+    println!(
+        "  Empirical ops: 2^{:.2} ({:.2} Gops/s) | Est(cons) 2^{:.2} (+{:.2}b margin) | Est(std) 2^{:.2} ({:+.2}b)",
+        emp_ops_b2.log2(),
+        emp_ops_b2 / b2_total_s / 1e9,
+        cons_est_b2.log2(),
+        (emp_ops_b2 / cons_est_b2).log2(),
+        std_est_b2.log2(),
+        (emp_ops_b2 / std_est_b2).log2()
+    );
+
+    // ------------------------------------------------------------------------
+    // PART 3: Tier 2 (BipOV-Chal-37, 37.0 bits PQ) Exact Hardware Calibration
+    //         Both n'=14 (a=1 hybrid slice: 72,072^2) AND n'=15 (a=0 zero-guess: 160,875^2)
     // ------------------------------------------------------------------------
     let chal37 = Params { name: "BipOV-Chal-37", id: 102, o: 12, n: 36, k: 24, r_e: 8 };
     let kg37 = shake256_32(b"BipOV-CHALLENGE-v1-KEY", &[chal37.name.as_bytes(), &[chal37.id]]);
@@ -425,52 +631,98 @@ fn main() {
     let (ct37, _ss37) = encaps_deterministic(&pk37, &m37_seed);
     let ms37 = expand_pk_full(chal37, &pk37.pk_seed, &pk37.r_blocks);
 
-    // At n'=14, C(14,8)=3003, C(14,9)=2002 -> 72,072 eqs; setting 1 variable r_0 = 1 (homog)
-    // gives 72,072 cols (36 * 2002 = 72,072 equations!). Build with K_eff = 24 (drop M_0 via r_0=1
-    // or use full 75,075 x 72,072 -> let's calibrate exact 72,072 x 72,072 square SpMV!).
+    // 3A. n'=14, a=1 slice (72,072 x 72,072: exact K_hom = K when 1 var fixed)
     let t_b37 = Instant::now();
-    // Pass ms37[1..] (23 matrices + C => K_eff = 24 columns per minor -> 72,072 x 72,072 exact!)
     let mut p37_cal = chal37;
     p37_cal.k = chal37.k - 1;
-    let (csr37, _, _) = build_sm_b1_csr(p37_cal, &ms37[1..], &ct37.c.data, 14, 0x3737);
+    let (csr37_14, _, _) = build_sm_b1_csr(p37_cal, &ms37[1..], &ct37.c.data, 14, 0x3737);
     let b37_ms = t_b37.elapsed().as_secs_f64() * 1000.0;
-    let m37 = csr37.ncols;
-    let avg_nnz37 = csr37.nnz() as f64 / m37 as f64;
-    println!(
-        "\n[Tier 2: BipOV-Chal-37 (37.0 bits PQ)] CSR matrix: {m37} x {m37}, nnz = {} (avg {avg_nnz37:.1}/row, {:.1} MB RAM) built in {b37_ms:.1} ms",
-        csr37.nnz(),
-        (csr37.nnz() * 4) as f64 / (1024.0 * 1024.0)
-    );
-
+    let m37 = csr37_14.ncols;
     let sample_iters = 200usize;
     let mut x37: Vec<u8> = (0..m37).map(|i| (i % 251) as u8).collect();
     let mut y37 = vec![0u8; m37];
     let t_spmv = Instant::now();
     for _ in 0..sample_iters {
-        csr37.spmv_parallel(&x37, &mut y37, nthreads);
+        csr37_14.spmv_parallel(&x37, &mut y37, nthreads);
         core::mem::swap(&mut x37, &mut y37);
     }
     let spmv_s = t_spmv.elapsed().as_secs_f64();
-    let ms_per_spmv = (spmv_s / sample_iters as f64) * 1000.0;
-    let est_full_wied_s = (3.0 * m37 as f64) * (spmv_s / sample_iters as f64);
-    let emp_ops_37 = (3.0 * m37 as f64) * (csr37.nnz() as f64) + (m37 as f64) * (m37 as f64);
+    let est_14_s = (3.0 * m37 as f64) * (spmv_s / sample_iters as f64);
+    let emp_ops_37 = (3.0 * m37 as f64) * (csr37_14.nnz() as f64) + (m37 as f64) * (m37 as f64);
     let cons_est_37 = 3.0 * (chal37.r_e as f64 + 1.0) * (m37 as f64) * (m37 as f64);
     let std_est_37 = cons_est_37 * (chal37.k as f64);
-    let gops_37 = (sample_iters as f64 * csr37.nnz() as f64) / spmv_s / 1e9;
     println!(
-        "  Measured SpMV throughput ({sample_iters} iters, {nthreads} cores): {ms_per_spmv:.2} ms/SpMV ({gops_37:.2} Gops/s)"
+        "\n[Part 3A — Tier 2 n'=14 (a=1 slice)] CSR: {m37} x {m37}, nnz = {} ({:.1} MB) built in {b37_ms:.1} ms",
+        csr37_14.nnz(),
+        (csr37_14.nnz() * 4) as f64 / (1024.0 * 1024.0)
     );
     println!(
-        "  Calibrated full Tier-2 Sparse Wiedemann solve: ~{:.1}s (~{:.1} min) on this Apple Silicon host!",
-        est_full_wied_s,
-        est_full_wied_s / 60.0
-    );
-    println!(
-        "  Calibrated ops: 2^{:.2} | Est(cons) 2^{:.2} (+{:.2}b safety margin) | Est(std) 2^{:.2} ({:+.2}b)",
+        "  SpMV ({sample_iters} iters, {nthreads} cores): {:.2} ms/SpMV ({:.2} Gops/s) -> ~{:.1}s (~{:.1} min)/guess | ops 2^{:.2} (+{:.2}b over cons 2^{:.2}, {:+.2}b vs std 2^{:.2})",
+        (spmv_s / sample_iters as f64) * 1000.0,
+        (sample_iters as f64 * csr37_14.nnz() as f64) / spmv_s / 1e9,
+        est_14_s,
+        est_14_s / 60.0,
         emp_ops_37.log2(),
-        cons_est_37.log2(),
         (emp_ops_37 / cons_est_37).log2(),
+        cons_est_37.log2(),
+        (emp_ops_37 / std_est_37).log2(),
         std_est_37.log2(),
-        (emp_ops_37 / std_est_37).log2()
     );
+
+    // 3B. n'=15, a=0 zero-guessing exact full system (160,875 x 160,875, 180,180 raw eqs!)
+    let t_b37_15 = Instant::now();
+    let (csr37_15, num_c37_15, _) = build_sm_b1_csr(chal37, &ms37, &ct37.c.data, 15, 0x3715);
+    let b37_15_ms = t_b37_15.elapsed().as_secs_f64() * 1000.0;
+    let m37_15 = csr37_15.ncols;
+    let iters_15 = 80usize;
+    let mut x15: Vec<u8> = (0..m37_15).map(|i| (i % 251) as u8).collect();
+    let mut y15 = vec![0u8; m37_15];
+    let t_spmv15 = Instant::now();
+    for _ in 0..iters_15 {
+        csr37_15.spmv_parallel(&x15, &mut y15, nthreads);
+        core::mem::swap(&mut x15, &mut y15);
+    }
+    let spmv15_s = t_spmv15.elapsed().as_secs_f64();
+    let est_15_s = (3.0 * m37_15 as f64) * (spmv15_s / iters_15 as f64);
+    let emp_ops_15 = (3.0 * m37_15 as f64) * (csr37_15.nnz() as f64) + (m37_15 as f64) * (m37_15 as f64);
+    println!(
+        "[Part 3B — Tier 2 n'=15 (a=0 zero-guess exact)] CSR: {m37_15} x {m37_15}, nnz = {} ({:.1} MB) built in {b37_15_ms:.1} ms",
+        csr37_15.nnz(),
+        (csr37_15.nnz() * 4) as f64 / (1024.0 * 1024.0)
+    );
+    println!(
+        "  SpMV ({iters_15} iters, {nthreads} cores): {:.2} ms/SpMV ({:.2} Gops/s) -> ~{:.1}s (~{:.1} min) full 0-guess solve | ops 2^{:.2} (+{:.2}b over cons 2^{:.2})",
+        (spmv15_s / iters_15 as f64) * 1000.0,
+        (iters_15 as f64 * csr37_15.nnz() as f64) / spmv15_s / 1e9,
+        est_15_s,
+        est_15_s / 60.0,
+        emp_ops_15.log2(),
+        (emp_ops_15 / cons_est_37).log2(),
+        cons_est_37.log2(),
+    );
+
+    if solve_tier2 {
+        println!("\n[--solve-tier2 enabled] Running FULL 160,875 x 160,875 zero-guess Sparse Wiedemann on BipOV-Chal-37...");
+        let t_t2 = Instant::now();
+        let (ker2, _, k2s, bm2s, ev2s) = solve_csr_wiedemann(&csr37_15, nthreads, 0x3799);
+        let piv2 = (0..num_c37_15).find(|&m_id| ker2[m_id] != 0).expect("zero Tier-2 minor block");
+        let inv2 = Fp::new_checked(ker2[piv2]).inv();
+        let r2_rec: Vec<u8> = (0..chal37.k)
+            .map(|idx| (Fp::new_checked(ker2[(idx + 1) * num_c37_15 + piv2]) * inv2).value())
+            .collect();
+        let ss2_rec = shake256_32(
+            b"BipOV2-SS",
+            &[&[chal37.id], &pk37.hash(), &r2_rec, &ct37.to_bytes()],
+        );
+        let commit2 = shake256_32(
+            b"BipOV-CHAL-SS-COMMIT",
+            &[chal37.name.as_bytes(), &pk37.hash(), &ss2_rec],
+        );
+        assert_eq!(ss2_rec, _ss37, "Tier-2 shared-secret mismatch!");
+        println!(
+            "  SOLVED BipOV-Chal-37 in {:.1}s (Krylov {k2s:.1}s, BM {bm2s:.1}s, Eval {ev2s:.1}s) | commit = {}",
+            t_t2.elapsed().as_secs_f64(),
+            hex_encode(&commit2)
+        );
+    }
 }

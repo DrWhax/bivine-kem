@@ -5,9 +5,11 @@
 use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::field::{
-    Fp, ZeroizingBytes, ct_eq_bytes, ct_select_32_mask, zeroize_bytes, zeroize_fp, zeroize_u32,
+    Fp, SharedSecret, ZeroizingBytes, ct_eq_bytes, ct_select_32_mask, zeroize_bytes, zeroize_fp,
+    zeroize_u32,
 };
 use crate::linalg::Matrix;
 use crate::params::Params;
@@ -319,7 +321,7 @@ pub fn keygen(params: Params) -> Result<(PublicKey, SecretKey), RngError> {
 
 /// Randomized Encapsulation drawing a fresh 256-bit seed from the OS CSPRNG.
 #[cfg(feature = "std")]
-pub fn encaps(pk: &PublicKey) -> Result<(Ciphertext, [u8; 32]), RngError> {
+pub fn encaps(pk: &PublicKey) -> Result<(Ciphertext, SharedSecret), RngError> {
     let mut m = os_random_32()?;
     let out = encaps_deterministic(pk, &m);
     zeroize_bytes(&mut m);
@@ -410,7 +412,7 @@ impl ExpandedPublicKey {
             out
         };
 
-        #[cfg(feature = "std")]
+        #[cfg(feature = "parallel")]
         let ms = {
             let nthreads = effective_threads(params.k);
             if nthreads > 1 {
@@ -435,7 +437,7 @@ impl ExpandedPublicKey {
             }
         };
 
-        #[cfg(not(feature = "std"))]
+        #[cfg(not(feature = "parallel"))]
         let ms = expand_range(0, params.k);
 
         Self {
@@ -715,7 +717,7 @@ pub fn keygen_deterministic(params: Params, seed: &[u8; 32]) -> (PublicKey, Secr
         zeroize_u32(&mut acc_o);
     };
 
-    #[cfg(feature = "std")]
+    #[cfg(feature = "parallel")]
     {
         let nthreads = effective_threads(params.k);
         if nthreads > 1 {
@@ -736,7 +738,7 @@ pub fn keygen_deterministic(params: Params, seed: &[u8; 32]) -> (PublicKey, Secr
         }
     }
 
-    #[cfg(not(feature = "std"))]
+    #[cfg(not(feature = "parallel"))]
     {
         process_range(0, params.k, &mut r_blocks);
     }
@@ -798,26 +800,47 @@ pub(crate) fn ct_derive_e_factors(
     (u, v)
 }
 
+/// Runtime ceiling on worker threads spawned by `feature = "parallel"`.
+/// `0` = automatic (`std::thread::available_parallelism()`), `1` = force single-threaded
+/// (recommended inside multi-tenant servers handling concurrent requests), `N` = cap at `N`.
+static MAX_THREADS: AtomicUsize = AtomicUsize::new(0);
+
+/// Configure the maximum number of internal worker threads (`0` = automatic, `1` = single-threaded).
+/// Safe to call at startup in multi-tenant server deployments to avoid thread oversubscription.
+#[inline]
+pub fn set_max_threads(max: usize) {
+    MAX_THREADS.store(max, Ordering::Relaxed);
+}
+
+/// Read the current runtime worker-thread ceiling (`0` = automatic, `1` = single-threaded).
+#[inline]
+pub fn max_threads() -> usize {
+    MAX_THREADS.load(Ordering::Relaxed)
+}
+
 /// Effective worker thread count for zero-dependency `std::thread::scope` parallelism.
-/// Depends ONLY on public parameter `k` and host core count (never secrets); returns `1`
-/// for small parameter sets (`k < 64`).
-#[cfg(feature = "std")]
+/// Depends ONLY on public parameter `k`, runtime `max_threads()`, and host core count
+/// (never secrets); returns `1` for small parameter sets (`k < 64`).
+#[cfg(feature = "parallel")]
 #[inline]
 pub(crate) fn effective_threads(k: usize) -> usize {
-    if k >= 64 {
-        std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(1)
-            .min(k / 16)
-            .max(1)
-    } else {
-        1
+    if k < 64 {
+        return 1;
     }
+    let cap = MAX_THREADS.load(Ordering::Relaxed);
+    if cap == 1 {
+        return 1;
+    }
+    let avail = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
+    let capped = if cap == 0 { avail } else { avail.min(cap) };
+    capped.min(k / 16).max(1)
 }
 
 /// Compute a 4-aligned per-worker chunk size `>= ceil(k / nthreads)` without hardware division
 /// so the entire compiled library remains 100% free of `div`/`idiv`/`udiv`/`sdiv`.
-#[cfg(feature = "std")]
+#[cfg(feature = "parallel")]
 #[inline]
 pub(crate) fn chunk_4aligned(k: usize, nthreads: usize) -> usize {
     let mut c = 4usize;
@@ -895,7 +918,7 @@ fn compute_linear_combination(pk: &PublicKey, r: &[Fp]) -> Matrix {
         acc
     };
 
-    #[cfg(feature = "std")]
+    #[cfg(feature = "parallel")]
     let mut acc = {
         let nthreads = effective_threads(params.k);
         if nthreads > 1 {
@@ -924,7 +947,7 @@ fn compute_linear_combination(pk: &PublicKey, r: &[Fp]) -> Matrix {
         }
     };
 
-    #[cfg(not(feature = "std"))]
+    #[cfg(not(feature = "parallel"))]
     let mut acc = accum_range(0, params.k);
 
     let data: Vec<Fp> = acc.iter().map(|&x| Fp::from_u32(x)).collect();
@@ -1037,7 +1060,7 @@ pub(crate) fn compute_two_linear_combinations(pk: &PublicKey, r1: &[Fp], r2: &[F
         (acc1, acc2)
     };
 
-    #[cfg(feature = "std")]
+    #[cfg(feature = "parallel")]
     let (mut acc1, mut acc2) = {
         let nthreads = effective_threads(params.k);
         if nthreads > 1 {
@@ -1069,7 +1092,7 @@ pub(crate) fn compute_two_linear_combinations(pk: &PublicKey, r1: &[Fp], r2: &[F
         }
     };
 
-    #[cfg(not(feature = "std"))]
+    #[cfg(not(feature = "parallel"))]
     let (mut acc1, mut acc2) = accum_range(0, params.k);
 
     let m1 = Matrix::from_vec(n, n, acc1.iter().map(|&x| Fp::from_u32(x)).collect());
@@ -1081,7 +1104,7 @@ pub(crate) fn compute_two_linear_combinations(pk: &PublicKey, r1: &[Fp], r2: &[F
 
 /// Deterministic Encapsulation from a 32-byte random seed `m` (derives `r ∈ F_251^K`,
 /// derives `E = U*V^T` directly from `r`, outputs pure single-matrix `ct = C`).
-pub fn encaps_deterministic(pk: &PublicKey, m: &[u8; 32]) -> (Ciphertext, [u8; 32]) {
+pub fn encaps_deterministic(pk: &PublicKey, m: &[u8; 32]) -> (Ciphertext, SharedSecret) {
     let params = pk.params;
     assert!(params.validate(), "invalid BipOV-KEM parameter set");
     assert_eq!(
@@ -1102,7 +1125,10 @@ pub fn encaps_deterministic(pk: &PublicKey, m: &[u8; 32]) -> (Ciphertext, [u8; 3
     }
     let c = Matrix::from_vec(params.n, params.n, c_data);
     let c_bytes = c.to_bytes();
-    let ss = shake256_32(b"BipOV2-SS", &[&[params.id], &pk_hash, &r_bytes, &c_bytes]);
+    let ss = SharedSecret::new(shake256_32(
+        b"BipOV2-SS",
+        &[&[params.id], &pk_hash, &r_bytes, &c_bytes],
+    ));
 
     zeroize_fp(&mut r);
     zeroize_bytes(&mut r_bytes);
@@ -1116,7 +1142,7 @@ pub fn encaps_deterministic(pk: &PublicKey, m: &[u8; 32]) -> (Ciphertext, [u8; 3
 
 /// Zero-XOF deterministic encapsulation using a pre-expanded `ExpandedPublicKey`
 /// (100% bit-exact to `encaps_deterministic(&pk, m)`).
-pub fn encaps_expanded_deterministic(epk: &ExpandedPublicKey, m: &[u8; 32]) -> (Ciphertext, [u8; 32]) {
+pub fn encaps_expanded_deterministic(epk: &ExpandedPublicKey, m: &[u8; 32]) -> (Ciphertext, SharedSecret) {
     let params = epk.params;
     assert_eq!(epk.ms.len(), params.k, "expanded public key matrix count mismatch");
     let n = params.n;
@@ -1135,7 +1161,10 @@ pub fn encaps_expanded_deterministic(epk: &ExpandedPublicKey, m: &[u8; 32]) -> (
     }
     let c = Matrix::from_vec(n, n, c_data);
     let c_bytes = c.to_bytes();
-    let ss = shake256_32(b"BipOV2-SS", &[&[params.id], &epk.pk_hash, &r_bytes, &c_bytes]);
+    let ss = SharedSecret::new(shake256_32(
+        b"BipOV2-SS",
+        &[&[params.id], &epk.pk_hash, &r_bytes, &c_bytes],
+    ));
 
     zeroize_fp(&mut r);
     zeroize_bytes(&mut r_bytes);
@@ -1149,7 +1178,7 @@ pub fn encaps_expanded_deterministic(epk: &ExpandedPublicKey, m: &[u8; 32]) -> (
 
 /// Zero-XOF randomized encapsulation using a pre-expanded `ExpandedPublicKey` + OS CSPRNG.
 #[cfg(feature = "std")]
-pub fn encaps_expanded(epk: &ExpandedPublicKey) -> Result<(Ciphertext, [u8; 32]), RngError> {
+pub fn encaps_expanded(epk: &ExpandedPublicKey) -> Result<(Ciphertext, SharedSecret), RngError> {
     let mut m = os_random_32()?;
     let out = encaps_expanded_deterministic(epk, &m);
     zeroize_bytes(&mut m);
@@ -1204,7 +1233,7 @@ fn ct_verify_candidate_with_sum(
 ///
 /// This cuts public-key XOF expansion work in half (2 passes instead of 4) while
 /// preserving 100% oblivious constant-time execution (zero early return, zero timing leak).
-pub fn decaps(sk: &SecretKey, ct: &Ciphertext) -> [u8; 32] {
+pub fn decaps(sk: &SecretKey, ct: &Ciphertext) -> SharedSecret {
     let params = sk.params;
     let n = params.n;
     let v = params.v();
@@ -1218,7 +1247,7 @@ pub fn decaps(sk: &SecretKey, ct: &Ciphertext) -> [u8; 32] {
     );
 
     if ct.c.rows != n || ct.c.cols != n || ct.c.data.len() != n * n {
-        let out = ss_rej;
+        let out = SharedSecret::new(ss_rej);
         zeroize_bytes(&mut ss_rej);
         return out;
     }
@@ -1425,7 +1454,7 @@ pub fn decaps(sk: &SecretKey, ct: &Ciphertext) -> [u8; 32] {
         }
     };
 
-    #[cfg(feature = "std")]
+    #[cfg(feature = "parallel")]
     {
         let nthreads = effective_threads(params.k);
         if nthreads > 1 {
@@ -1454,7 +1483,7 @@ pub fn decaps(sk: &SecretKey, ct: &Ciphertext) -> [u8; 32] {
         }
     }
 
-    #[cfg(not(feature = "std"))]
+    #[cfg(not(feature = "parallel"))]
     {
         let (st, cnt, mut cr, mut cl) = build_cols_range(0, params.k);
         scatter_cols(st, cnt, &cr, &cl, &mut a_right, &mut a_left);
@@ -1486,7 +1515,7 @@ pub fn decaps(sk: &SecretKey, ct: &Ciphertext) -> [u8; 32] {
         b"BipOV2-SS",
         &[&[params.id], &sk.pk_hash, &r_sel_bytes, &c_bytes],
     );
-    let out = ct_select_32_mask(&ss_ok, &ss_rej, any_ok_mask);
+    let out = SharedSecret::new(ct_select_32_mask(&ss_ok, &ss_rej, any_ok_mask));
 
     // Zeroize all decapsulation scratch buffers (including transposed secret copies!)
     sl_t.zeroize();
@@ -1524,7 +1553,7 @@ pub fn decaps(sk: &SecretKey, ct: &Ciphertext) -> [u8; 32] {
 
 /// Zero-XOF constant-time decapsulation using a pre-expanded `ExpandedSecretKey`
 /// (100% bit-exact to `decaps(&esk.sk, ct)`, ~4-6x faster for server/daemon deployments!).
-pub fn decaps_expanded(esk: &ExpandedSecretKey, ct: &Ciphertext) -> [u8; 32] {
+pub fn decaps_expanded(esk: &ExpandedSecretKey, ct: &Ciphertext) -> SharedSecret {
     let sk = &esk.sk;
     let params = sk.params;
     assert_eq!(esk.epk.ms.len(), params.k, "expanded secret key matrix count mismatch");
@@ -1540,7 +1569,7 @@ pub fn decaps_expanded(esk: &ExpandedSecretKey, ct: &Ciphertext) -> [u8; 32] {
     );
 
     if ct.c.rows != n || ct.c.cols != n || ct.c.data.len() != n * n {
-        let out = ss_rej;
+        let out = SharedSecret::new(ss_rej);
         zeroize_bytes(&mut ss_rej);
         return out;
     }
@@ -1667,7 +1696,7 @@ pub fn decaps_expanded(esk: &ExpandedSecretKey, ct: &Ciphertext) -> [u8; 32] {
         b"BipOV2-SS",
         &[&[params.id], &sk.pk_hash, &r_sel_bytes, &c_bytes],
     );
-    let out = ct_select_32_mask(&ss_ok, &ss_rej, any_ok_mask);
+    let out = SharedSecret::new(ct_select_32_mask(&ss_ok, &ss_rej, any_ok_mask));
 
     sl_t.zeroize();
     sr_t.zeroize();

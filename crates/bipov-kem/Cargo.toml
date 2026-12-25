@@ -6,8 +6,9 @@ description = "Unstructured post-quantum KEM and PKE from Bipartite Oil-and-Vine
 license = "MIT OR Apache-2.0"
 
 [features]
-default = ["std"]
+default = ["std", "parallel"]
 std = []
+parallel = ["std"]
 
 [profile.release]
 opt-level = 3

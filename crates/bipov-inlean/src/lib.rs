@@ -125,6 +125,30 @@ def foCtSelectByte (real rej okMask : UInt8) : UInt8 :=
   let selB := rej ^^^ ((real ^^^ rej) &&& okMask)
   selA &&& selB ||| (selA &&& (~~~selB))
 
+/-- Constant-time row-elimination inner kernel `dst - factor * piv (mod 251)`
+    matching `bipov_kem::simd::ct_row_elim`. -/
+@[export ct_row_elim_step_verified]
+def ctRowElimStep (dst factor piv : UInt8) : UInt8 :=
+  fpSub dst (fpMul factor piv)
+
+/-- Branchless one-hot Gauss–Jordan pivot-selection step matching `bipov_kem::linalg::Matrix`.
+    Given `found ∈ {0, 255}`, current `piv`, and row candidate `cand`, returns `(newFound, newPiv)`. -/
+@[export onehot_pivot_update_verified]
+def onehotPivotUpdate (found piv cand : UInt8) : UInt8 × UInt8 :=
+  let isNz := ctNonzeroMask cand
+  let take := (~~~found) &&& isNz
+  (found ||| take, ctSelect cand piv take)
+
+/-- Step-6B dummy-blended 2-share projection `has_ker * ap + (1 - has_ker) * d`
+    matching `crates/bipov-kem/src/masked.rs` & `Lean Theorem 72`. -/
+@[export isw_dummy_blend_verified]
+def iswDummyBlend (hk0 hk1 ap0 ap1 d m : UInt8) : UInt8 × UInt8 :=
+  let nhk0 := fpSub 1 hk0
+  let nhk1 := fpSub 0 hk1
+  let s0 := fpAdd (fpAdd (fpAdd (fpMul hk0 ap0) m) (fpMul hk0 ap1)) (fpMul nhk0 d)
+  let s1 := fpAdd (fpAdd (fpSub (fpMul hk1 ap1) m) (fpMul hk1 ap0)) (fpMul nhk1 d)
+  (s0, s1)
+
 -- ============================================================================
 -- Machine-Checked Compile-Time Proofs (Checked by Lean 4.36.0 Kernel!)
 -- ============================================================================
@@ -551,4 +575,139 @@ theorem foCtSelectByte_sound (real rej : UInt8) :
       rw [this, BitVec.getElem_zero]
     rw [h0]
     cases real.toBitVec[i] <;> cases rej.toBitVec[i] <;> rfl
+
+theorem ctRowElimStep_exact (dst factor piv : UInt8)
+    (hd : dst.toNat < 251) (hf : factor.toNat < 251) (hp : piv.toNat < 251) :
+    (ctRowElimStep dst factor piv).toNat =
+      (dst.toNat + 251 - (factor.toNat * piv.toNat) % 251) % 251 ∧
+    (piv ≠ 0 → ctRowElimStep dst (fpMul dst (fpInv piv)) piv = 0) := by
+  have hm := fpMul_exact factor piv hf hp
+  have hm_lt : (fpMul factor piv).toNat < 251 := by rw [hm]; exact Nat.mod_lt _ (by omega)
+  constructor
+  · unfold ctRowElimStep
+    rw [fpSub_exact dst (fpMul factor piv) hd hm_lt, hm]
+  · intro hpne
+    unfold ctRowElimStep
+    have hinv := (fpInv_exact piv hp).2 hpne
+    have hinv_nat : (fpMul piv (fpInv piv)).toNat = 1 := by rw [hinv]; rfl
+    have hinv_lt : (fpInv piv).toNat < 251 := by
+      have h1 := fpInv_eq_natInvChain piv hp
+      rw [h1]; unfold natInvChain; exact Nat.mod_lt _ (by omega)
+    have hf1 : (fpMul dst (fpInv piv)).toNat = (dst.toNat * (fpInv piv).toNat) % 251 :=
+      fpMul_exact dst (fpInv piv) hd hinv_lt
+    have hf1_lt : (fpMul dst (fpInv piv)).toNat < 251 := by rw [hf1]; exact Nat.mod_lt _ (by omega)
+    have hfp : (fpMul (fpMul dst (fpInv piv)) piv).toNat = dst.toNat := by
+      rw [fpMul_exact _ piv hf1_lt hp, hf1, Nat.mod_mul_mod, Nat.mul_assoc]
+      have hcomm : (fpInv piv).toNat * piv.toNat = piv.toNat * (fpInv piv).toNat := Nat.mul_comm _ _
+      rw [hcomm, Nat.mul_mod, ← fpMul_exact piv (fpInv piv) hp hinv_lt, hinv_nat]
+      have h1 : (dst.toNat % 251 * (1 % 251)) % 251 = dst.toNat := by
+        simp [Nat.mod_eq_of_lt hd]
+      exact h1
+    have hfp_lt : (fpMul (fpMul dst (fpInv piv)) piv).toNat < 251 := by rw [hfp]; exact hd
+    have hsub : (fpSub dst (fpMul (fpMul dst (fpInv piv)) piv)).toNat = 0 := by
+      rw [fpSub_exact dst _ hd hfp_lt, hfp]
+      have : dst.toNat + 251 - dst.toNat = 251 := by omega
+      rw [this]
+    apply UInt8.eq_of_toBitVec_eq; apply BitVec.eq_of_toNat_eq; exact hsub
+
+theorem onehotPivotUpdate_sound (piv cand : UInt8) :
+    onehotPivotUpdate 255 piv cand = (255, piv) ∧
+    (cand = 0 → onehotPivotUpdate 0 piv cand = (0, piv)) ∧
+    (cand ≠ 0 → onehotPivotUpdate 0 piv cand = (255, cand)) := by
+  refine ⟨?_, ?_, ?_⟩
+  · unfold onehotPivotUpdate
+    dsimp only
+    have hnot : (~~~(255 : UInt8)) = 0 := by decide
+    have hand : (0 : UInt8) &&& ctNonzeroMask cand = 0 := by
+      apply UInt8.eq_of_toBitVec_eq; apply BitVec.eq_of_getElem_eq; intro i hi
+      simp only [UInt8.toBitVec_and, BitVec.getElem_and]
+      have h0 : (0 : UInt8).toBitVec[i] = false := by
+        have : (0 : UInt8).toBitVec = 0#8 := rfl
+        rw [this, BitVec.getElem_zero]
+      rw [h0]; rfl
+    have hor : (255 : UInt8) ||| (0 : UInt8) = 255 := by decide
+    rw [hnot, hand, hor, ctSelect_false cand piv]
+  · intro hc0; subst hc0
+    unfold onehotPivotUpdate
+    dsimp only
+    rw [(ctNonzeroMask_exact 0).1 rfl]
+    have h1 : (~~~(0 : UInt8)) &&& (0 : UInt8) = 0 := by decide
+    have h2 : (0 : UInt8) ||| (0 : UInt8) = 0 := by decide
+    rw [h1, h2, ctSelect_false 0 piv]
+  · intro hcne
+    unfold onehotPivotUpdate
+    dsimp only
+    rw [(ctNonzeroMask_exact cand).2 hcne]
+    have h1 : (~~~(0 : UInt8)) &&& (255 : UInt8) = 255 := by decide
+    have h2 : (0 : UInt8) ||| (255 : UInt8) = 255 := by decide
+    rw [h1, h2, ctSelect_true cand piv]
+
+theorem iswDummyBlend_exact (hk0 hk1 ap0 ap1 d m : UInt8)
+    (hhk0 : hk0.toNat < 251) (hhk1 : hk1.toNat < 251)
+    (hap0 : ap0.toNat < 251) (hap1 : ap1.toNat < 251)
+    (hd : d.toNat < 251) (hm : m.toNat < 251) :
+    let out := iswDummyBlend hk0 hk1 ap0 ap1 d m
+    (out.1.toNat + out.2.toNat) % 251 =
+    (((hk0.toNat + hk1.toNat) * (ap0.toNat + ap1.toNat)) % 251 +
+     ((1 + 251 - (hk0.toNat + hk1.toNat) % 251) * d.toNat) % 251) % 251 := by
+  unfold iswDummyBlend
+  dsimp only
+  have h1lt : (1 : UInt8).toNat < 251 := by decide
+  have h0lt : (0 : UInt8).toNat < 251 := by decide
+  have hnhk0 : (fpSub 1 hk0).toNat = (1 + 251 - hk0.toNat) % 251 := fpSub_exact 1 hk0 h1lt hhk0
+  have hnhk1 : (fpSub 0 hk1).toNat = (0 + 251 - hk1.toNat) % 251 := fpSub_exact 0 hk1 h0lt hhk1
+  have hnhk0_lt : (fpSub 1 hk0).toNat < 251 := by rw [hnhk0]; exact Nat.mod_lt _ (by omega)
+  have hnhk1_lt : (fpSub 0 hk1).toNat < 251 := by rw [hnhk1]; exact Nat.mod_lt _ (by omega)
+  have hm00 : (fpMul hk0 ap0).toNat = (hk0.toNat * ap0.toNat) % 251 := fpMul_exact hk0 ap0 hhk0 hap0
+  have hm01 : (fpMul hk0 ap1).toNat = (hk0.toNat * ap1.toNat) % 251 := fpMul_exact hk0 ap1 hhk0 hap1
+  have hm11 : (fpMul hk1 ap1).toNat = (hk1.toNat * ap1.toNat) % 251 := fpMul_exact hk1 ap1 hhk1 hap1
+  have hm10 : (fpMul hk1 ap0).toNat = (hk1.toNat * ap0.toNat) % 251 := fpMul_exact hk1 ap0 hhk1 hap0
+  have hmd0 : (fpMul (fpSub 1 hk0) d).toNat = ((fpSub 1 hk0).toNat * d.toNat) % 251 := fpMul_exact _ d hnhk0_lt hd
+  have hmd1 : (fpMul (fpSub 0 hk1) d).toNat = ((fpSub 0 hk1).toNat * d.toNat) % 251 := fpMul_exact _ d hnhk1_lt hd
+  have hlt00 : (fpMul hk0 ap0).toNat < 251 := by rw [hm00]; exact Nat.mod_lt _ (by omega)
+  have hlt01 : (fpMul hk0 ap1).toNat < 251 := by rw [hm01]; exact Nat.mod_lt _ (by omega)
+  have hlt11 : (fpMul hk1 ap1).toNat < 251 := by rw [hm11]; exact Nat.mod_lt _ (by omega)
+  have hlt10 : (fpMul hk1 ap0).toNat < 251 := by rw [hm10]; exact Nat.mod_lt _ (by omega)
+  have hltd0 : (fpMul (fpSub 1 hk0) d).toNat < 251 := by rw [hmd0]; exact Nat.mod_lt _ (by omega)
+  have hltd1 : (fpMul (fpSub 0 hk1) d).toNat < 251 := by rw [hmd1]; exact Nat.mod_lt _ (by omega)
+  have h0a : (fpAdd (fpMul hk0 ap0) m).toNat = ((fpMul hk0 ap0).toNat + m.toNat) % 251 := fpAdd_exact _ m hlt00 hm
+  have h1a : (fpSub (fpMul hk1 ap1) m).toNat = ((fpMul hk1 ap1).toNat + 251 - m.toNat) % 251 := fpSub_exact _ m hlt11 hm
+  have h0a_lt : (fpAdd (fpMul hk0 ap0) m).toNat < 251 := by rw [h0a]; exact Nat.mod_lt _ (by omega)
+  have h1a_lt : (fpSub (fpMul hk1 ap1) m).toNat < 251 := by rw [h1a]; exact Nat.mod_lt _ (by omega)
+  have h0b : (fpAdd (fpAdd (fpMul hk0 ap0) m) (fpMul hk0 ap1)).toNat =
+      ((fpAdd (fpMul hk0 ap0) m).toNat + (fpMul hk0 ap1).toNat) % 251 := fpAdd_exact _ _ h0a_lt hlt01
+  have h1b : (fpAdd (fpSub (fpMul hk1 ap1) m) (fpMul hk1 ap0)).toNat =
+      ((fpSub (fpMul hk1 ap1) m).toNat + (fpMul hk1 ap0).toNat) % 251 := fpAdd_exact _ _ h1a_lt hlt10
+  have h0b_lt : (fpAdd (fpAdd (fpMul hk0 ap0) m) (fpMul hk0 ap1)).toNat < 251 := by rw [h0b]; exact Nat.mod_lt _ (by omega)
+  have h1b_lt : (fpAdd (fpSub (fpMul hk1 ap1) m) (fpMul hk1 ap0)).toNat < 251 := by rw [h1b]; exact Nat.mod_lt _ (by omega)
+  rw [fpAdd_exact _ _ h0b_lt hltd0, fpAdd_exact _ _ h1b_lt hltd1]
+  rw [← Nat.add_mod]
+  have hrearr :
+      ((fpAdd (fpAdd (fpMul hk0 ap0) m) (fpMul hk0 ap1)).toNat + (fpMul (fpSub 1 hk0) d).toNat) +
+      ((fpAdd (fpSub (fpMul hk1 ap1) m) (fpMul hk1 ap0)).toNat + (fpMul (fpSub 0 hk1) d).toNat) =
+      ((fpAdd (fpAdd (fpMul hk0 ap0) m) (fpMul hk0 ap1)).toNat +
+       (fpAdd (fpSub (fpMul hk1 ap1) m) (fpMul hk1 ap0)).toNat) +
+      ((fpMul (fpSub 1 hk0) d).toNat + (fpMul (fpSub 0 hk1) d).toNat) := by omega
+  rw [hrearr, Nat.add_mod]
+  have hpart1 :
+      ((fpAdd (fpAdd (fpMul hk0 ap0) m) (fpMul hk0 ap1)).toNat +
+       (fpAdd (fpSub (fpMul hk1 ap1) m) (fpMul hk1 ap0)).toNat) % 251 =
+      ((hk0.toNat + hk1.toNat) * (ap0.toNat + ap1.toNat)) % 251 := by
+    rw [h0b, h1b, h0a, h1a, hm00, hm01, hm11, hm10]
+    exact isw_mod251_alg hk0.toNat hk1.toNat ap0.toNat ap1.toNat m.toNat hm
+  have hpart2 :
+      ((fpMul (fpSub 1 hk0) d).toNat + (fpMul (fpSub 0 hk1) d).toNat) % 251 =
+      ((1 + 251 - (hk0.toNat + hk1.toNat) % 251) * d.toNat) % 251 := by
+    rw [hmd0, hmd1, hnhk0, hnhk1, ← Nat.add_mod, ← Nat.add_mul, Nat.mul_mod]
+    have hsum_nhk :
+        ((1 + 251 - hk0.toNat) % 251 + (0 + 251 - hk1.toNat) % 251) % 251 =
+        (1 + 251 - (hk0.toNat + hk1.toNat) % 251) % 251 := by
+      rw [← Nat.add_mod]
+      have hdiv := Nat.div_add_mod (hk0.toNat + hk1.toNat) 251
+      have hqle : (hk0.toNat + hk1.toNat) / 251 ≤ 1 := by omega
+      have hrew : (1 + 251 - hk0.toNat) + (0 + 251 - hk1.toNat) =
+          251 * (1 - (hk0.toNat + hk1.toNat) / 251) + (1 + 251 - (hk0.toNat + hk1.toNat) % 251) := by omega
+      rw [hrew, Nat.mul_add_mod]
+    rw [hsum_nhk, ← Nat.mul_mod]
+  rw [hpart1, hpart2]
 "#);

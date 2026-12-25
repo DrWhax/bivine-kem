@@ -904,4 +904,192 @@ theorem quantum_o2h_measurement_advantage {N : Nat}
     rw [h1, h2]
   exact hrew ▸ hstep
 
+/-! ## 6. Sharp Factor-2 Ambainis–Hamburg–Unruh Measurement O2H Bound (Weighted AM–GM on `M, ¬M`) -/
+
+private theorem projNormSq_add_compl {N : Nat} (M : Fin N → Bool) (ψ : QState N) :
+    projNormSq M ψ + projNormSq (fun i => !M i) ψ = qNormSq ψ := by
+  unfold projNormSq qNormSq qProj
+  rw [← finSumNat_add_q]
+  congr 1; funext i
+  cases h : M i <;> simp [h, cZero, cNormSq]
+
+private theorem quantum_measurement_diff_proj_bound {N : Nat} (M : Fin N → Bool) (ψ φ : QState N) :
+    qNatDist (projNormSq M ψ) (projNormSq M φ) * qNatDist (projNormSq M ψ) (projNormSq M φ) ≤
+    projNormSq M (qSub ψ φ) * (2 * projNormSq M ψ + 2 * projNormSq M φ) := by
+  let u : QState N := qProj M (qSub ψ φ)
+  let v : QState N := qProj M (qAdd ψ φ)
+  have hdiff :
+      ((projNormSq M ψ : Int) - (projNormSq M φ : Int)) =
+      qSumInt (fun i : Fin N => (u i).1 * (v i).1 + (u i).2 * (v i).2) := by
+    unfold projNormSq qNormSq
+    rw [qSumInt_ofNat, qSumInt_ofNat, ← qSumInt_sub]
+    congr 1; funext i
+    dsimp [u, v, qProj, qSub, qAdd, cSub, cAdd, cNormSq, cZero]
+    cases M i with
+    | false => simp
+    | true =>
+        simp only [↓reduceIte]
+        push_cast
+        rw [int_sq_natAbs, int_sq_natAbs, int_sq_natAbs, int_sq_natAbs]
+        have h1 : (ψ i).1 * (ψ i).1 - (φ i).1 * (φ i).1 =
+            ((ψ i).1 - (φ i).1) * ((ψ i).1 + (φ i).1) := by
+          rw [Int.sub_mul, Int.mul_add, Int.mul_add, Int.mul_comm (φ i).1 (ψ i).1]; omega
+        have h2 : (ψ i).2 * (ψ i).2 - (φ i).2 * (φ i).2 =
+            ((ψ i).2 - (φ i).2) * ((ψ i).2 + (φ i).2) := by
+          rw [Int.sub_mul, Int.mul_add, Int.mul_add, Int.mul_comm (φ i).2 (ψ i).2]; omega
+        omega
+  have hcs := qstate_cauchy_schwarz u v
+  rw [← hdiff] at hcs
+  have hdist_sq :
+      ((qNatDist (projNormSq M ψ) (projNormSq M φ) * qNatDist (projNormSq M ψ) (projNormSq M φ) : Nat) : Int) =
+      ((projNormSq M ψ : Int) - (projNormSq M φ : Int)) *
+      ((projNormSq M ψ : Int) - (projNormSq M φ : Int)) := by
+    unfold qNatDist
+    by_cases hle : projNormSq M φ ≤ projNormSq M ψ
+    · have hsub : ((projNormSq M ψ - projNormSq M φ : Nat) : Int) =
+          (projNormSq M ψ : Int) - (projNormSq M φ : Int) := Int.ofNat_sub hle
+      have h0 : projNormSq M φ - projNormSq M ψ = 0 := Nat.sub_eq_zero_of_le hle
+      rw [h0, Nat.add_zero]
+      push_cast; rw [hsub]
+    · have hlt : projNormSq M ψ ≤ projNormSq M φ := by omega
+      have hsub : ((projNormSq M φ - projNormSq M ψ : Nat) : Int) =
+          (projNormSq M φ : Int) - (projNormSq M ψ : Int) := Int.ofNat_sub hlt
+      have h0 : projNormSq M ψ - projNormSq M φ = 0 := Nat.sub_eq_zero_of_le hlt
+      rw [h0, Nat.zero_add]
+      push_cast; rw [hsub]
+      have hneg : ((projNormSq M φ : Int) - (projNormSq M ψ : Int)) =
+          -((projNormSq M ψ : Int) - (projNormSq M φ : Int)) := by omega
+      rw [hneg, Int.neg_mul_neg]
+  have hnat_cs :
+      qNatDist (projNormSq M ψ) (projNormSq M φ) * qNatDist (projNormSq M ψ) (projNormSq M φ) ≤
+      projNormSq M (qSub ψ φ) * projNormSq M (qAdd ψ φ) := by
+    have : (((qNatDist (projNormSq M ψ) (projNormSq M φ) * qNatDist (projNormSq M ψ) (projNormSq M φ) : Nat)) : Int) ≤
+        (((projNormSq M (qSub ψ φ) * projNormSq M (qAdd ψ φ) : Nat)) : Int) := by
+      rw [hdist_sq]; push_cast; exact hcs
+    omega
+  have hv_le : projNormSq M (qAdd ψ φ) ≤ 2 * projNormSq M ψ + 2 * projNormSq M φ := by
+    have h1 : projNormSq M (qAdd ψ φ) = qNormSq (qAdd (qProj M ψ) (qProj M φ)) := by
+      unfold projNormSq qNormSq qProj qAdd
+      congr 1; funext i
+      cases h : M i <;> simp [h, cAdd, cZero]
+    rw [h1]
+    exact qNormSq_add_le (qProj M ψ) (qProj M φ)
+  exact Nat.le_trans hnat_cs (Nat.mul_le_mul_left _ hv_le)
+
+/--
+**Theorem 68 (`quantum_measurement_diff_sharp` — Sharp Trace-Distance Continuity):**
+For ANY two equal-norm quantum states `ψ, φ : QState N` (`qNormSq ψ = S`, `qNormSq φ = S`)
+and ANY computational-basis measurement predicate `M : Fin N → Bool`, weighted Cauchy–Schwarz
+on `M` and `¬M` plus AM–GM proves the **sharp factor-1** inequality:
+  `qNatDist (projNormSq M ψ) (projNormSq M φ)^2 ≤ S * qNormSq (qSub ψ φ)`.
+(Dividing by `S^2` gives `|Pr[M(ψ)] - Pr[M(φ)]| ≤ ‖|ψ⟩ - |φ⟩‖`, 4× tighter than the naive bound!)
+-/
+theorem quantum_measurement_diff_sharp {N : Nat} (M : Fin N → Bool) (ψ φ : QState N) (S : Nat)
+    (hψ : qNormSq ψ = S) (hφ : qNormSq φ = S) :
+    qNatDist (projNormSq M ψ) (projNormSq M φ) * qNatDist (projNormSq M ψ) (projNormSq M φ) ≤
+    S * qNormSq (qSub ψ φ) := by
+  let a := projNormSq M ψ
+  let b := projNormSq M φ
+  let c := projNormSq (fun i => !M i) ψ
+  let d := projNormSq (fun i => !M i) φ
+  let X := projNormSq M (qSub ψ φ)
+  let Y := projNormSq (fun i => !M i) (qSub ψ φ)
+  have hac : a + c = S := (projNormSq_add_compl M ψ).trans hψ
+  have hbd : b + d = S := (projNormSq_add_compl M φ).trans hφ
+  have hXY : X + Y = qNormSq (qSub ψ φ) := projNormSq_add_compl M (qSub ψ φ)
+  have hdist_eq : qNatDist c d = qNatDist a b := by
+    unfold qNatDist; omega
+  have hM := quantum_measurement_diff_proj_bound M ψ φ
+  have hcM := quantum_measurement_diff_proj_bound (fun i => !M i) ψ φ
+  rw [hdist_eq] at hcM
+  change qNatDist a b * qNatDist a b ≤ X * (2 * a + 2 * b) at hM
+  change qNatDist a b * qNatDist a b ≤ Y * (2 * c + 2 * d) at hcM
+  by_cases hS0 : S = 0
+  · have ha0 : a = 0 := by omega
+    have hb0 : b = 0 := by omega
+    change qNatDist a b * qNatDist a b ≤ S * qNormSq (qSub ψ φ)
+    rw [ha0, hb0]; simp [qNatDist]
+  · have hSpos : 0 < 2 * S := by omega
+    have h1 : (c + d) * (qNatDist a b * qNatDist a b) ≤ (c + d) * (X * (2 * a + 2 * b)) :=
+      Nat.mul_le_mul_left (c + d) hM
+    have h2 : (a + b) * (qNatDist a b * qNatDist a b) ≤ (a + b) * (Y * (2 * c + 2 * d)) :=
+      Nat.mul_le_mul_left (a + b) hcM
+    have hsum :
+        ((a + b) + (c + d)) * (qNatDist a b * qNatDist a b) ≤
+        2 * ((a + b) * (c + d)) * (X + Y) := by
+      have hL : ((a + b) + (c + d)) * (qNatDist a b * qNatDist a b) =
+          (c + d) * (qNatDist a b * qNatDist a b) + (a + b) * (qNatDist a b * qNatDist a b) := by
+        rw [Nat.add_mul, Nat.add_comm]
+      have hR1 : (c + d) * (X * (2 * a + 2 * b)) = 2 * ((a + b) * (c + d)) * X := by
+        have h2ab : 2 * a + 2 * b = 2 * (a + b) := by omega
+        rw [h2ab, Nat.mul_comm X (2 * (a + b)), ← Nat.mul_assoc (c + d) (2 * (a + b)) X,
+            ← Nat.mul_assoc (c + d) 2 (a + b), Nat.mul_comm (c + d) 2,
+            Nat.mul_assoc 2 (c + d) (a + b), Nat.mul_comm (c + d) (a + b)]
+      have hR2 : (a + b) * (Y * (2 * c + 2 * d)) = 2 * ((a + b) * (c + d)) * Y := by
+        have h2cd : 2 * c + 2 * d = 2 * (c + d) := by omega
+        rw [h2cd, Nat.mul_comm Y (2 * (c + d)), ← Nat.mul_assoc (a + b) (2 * (c + d)) Y,
+            ← Nat.mul_assoc (a + b) 2 (c + d), Nat.mul_comm (a + b) 2, Nat.mul_assoc 2 (a + b) (c + d)]
+      have hR : (c + d) * (X * (2 * a + 2 * b)) + (a + b) * (Y * (2 * c + 2 * d)) =
+          2 * ((a + b) * (c + d)) * (X + Y) := by
+        rw [hR1, hR2, ← Nat.mul_add]
+      rw [hL, ← hR]
+      exact Nat.add_le_add h1 h2
+    have h2S : (a + b) + (c + d) = 2 * S := by omega
+    -- Exact AM-GM: (a + b) * (c + d) ≤ S * S because ((a + b) - S)^2 ≥ 0
+    have hamgm : (a + b) * (c + d) ≤ S * S := by
+      have hInt : (((a + b) * (c + d) : Nat) : Int) ≤ ((S * S : Nat) : Int) := by
+        have hnn := int_sq_nonneg (((a + b : Nat) : Int) - (S : Int))
+        have hcd : ((c + d : Nat) : Int) = 2 * (S : Int) - ((a + b : Nat) : Int) := by omega
+        rw [Int.natCast_mul, Int.natCast_mul, hcd]
+        rw [Int.mul_sub]
+        rw [Int.sub_mul, Int.mul_sub, Int.mul_sub] at hnn
+        have hc1 : ((a + b : Nat) : Int) * (2 * (S : Int)) = 2 * (((a + b : Nat) : Int) * (S : Int)) := by
+          rw [← Int.mul_assoc, Int.mul_comm ((a + b : Nat) : Int) 2, Int.mul_assoc]
+        have hc2 : (S : Int) * ((a + b : Nat) : Int) = ((a + b : Nat) : Int) * (S : Int) :=
+          Int.mul_comm _ _
+        omega
+      omega
+    have hbound :
+        2 * S * (qNatDist a b * qNatDist a b) ≤ 2 * S * (S * qNormSq (qSub ψ φ)) := by
+      rw [← h2S, ← hXY]
+      have hstep := Nat.mul_le_mul_right (X + Y) (Nat.mul_le_mul_left 2 hamgm)
+      have hrew : 2 * (S * S) * (X + Y) = ((a + b) + (c + d)) * (S * (X + Y)) := by
+        rw [h2S, ← Nat.mul_assoc 2 S S, Nat.mul_assoc (2 * S) S (X + Y)]
+      exact Nat.le_trans hsum (hrew ▸ hstep)
+    exact Nat.le_of_mul_le_mul_left hbound hSpos
+
+/--
+**Theorem 69 (`quantum_o2h_measurement_advantage_sharp` — Exact Factor-2 AHU QROM O2H):**
+Tightens Theorem 63 by **4×** to the **exact Ambainis–Hamburg–Unruh (CRYPTO 2019) constant `2`**:
+  `(qNatDist (projNormSq M ψ_H^(q)) (projNormSq M ψ_G^(q)))^2
+    ≤ 4 * q * qNormSq ψ₀ * ∑_{j < q} projNormSq S (ψ_H^(j))`.
+Dividing by `(qNormSq ψ₀)^2` and taking square roots yields the exact sharp bound:
+  `|Pr[A^H = 1] - Pr[A^G = 1]| ≤ 2 * √(q * ∑_{j < q} Pr[Find_j])`!
+-/
+theorem quantum_o2h_measurement_advantage_sharp {N : Nat}
+    (U : Nat → QUnitary N)
+    (permH invH permG invG : Fin N → Fin N)
+    (hLH : ∀ i, invH (permH i) = i) (hRH : ∀ j, permH (invH j) = j)
+    (hLG : ∀ i, invG (permG i) = i) (hRG : ∀ j, permG (invG j) = j)
+    (S M : Fin N → Bool)
+    (hAgree : ∀ i, S i = false → permH i = permG i)
+    (hInvH : ∀ i, S (permH i) = S i)
+    (hInvG : ∀ i, S (permG i) = S i)
+    (ψ₀ : QState N) (q : Nat) :
+    let O_H := oracleUnitary permH invH hLH hRH
+    let O_G := oracleUnitary permG invG hLG hRG
+    let Δ := qNatDist (projNormSq M (qRun U O_H ψ₀ q)) (projNormSq M (qRun U O_G ψ₀ q))
+    Δ * Δ ≤ 4 * q * qNormSq ψ₀ * finSumNat (fun j : Fin q => projNormSq S (qRun U O_H ψ₀ j.val)) := by
+  intro O_H O_G Δ
+  have hmeas := quantum_measurement_diff_sharp M (qRun U O_H ψ₀ q) (qRun U O_G ψ₀ q) (qNormSq ψ₀)
+    (qRun_norm_preserving U O_H ψ₀ q) (qRun_norm_preserving U O_G ψ₀ q)
+  have ho2h := quantum_o2h_first_principles U permH invH permG invG hLH hRH hLG hRG S hAgree hInvH hInvG ψ₀ q
+  have hmul := Nat.mul_le_mul_left (qNormSq ψ₀) ho2h
+  have hstep := Nat.le_trans hmeas hmul
+  have hrew :
+      qNormSq ψ₀ * (4 * q * finSumNat (fun j : Fin q => projNormSq S (qRun U O_H ψ₀ j.val))) =
+      4 * q * qNormSq ψ₀ * finSumNat (fun j : Fin q => projNormSq S (qRun U O_H ψ₀ j.val)) := by
+    rw [← Nat.mul_assoc, Nat.mul_comm (qNormSq ψ₀) (4 * q)]
+  exact hrew ▸ hstep
+
 end BipOVProof

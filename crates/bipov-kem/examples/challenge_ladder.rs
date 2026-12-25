@@ -159,9 +159,9 @@ fn derive_challenge(tier: &ChallengeTier) -> (PublicKey, Vec<u8>, [u8; 32], [u8;
     let ct_bytes = ct.to_bytes();
     let ss_commit = shake256_32(
         b"BipOV-CHAL-SS-COMMIT",
-        &[p.name.as_bytes(), &pk.hash(), &ss_enc],
+        &[p.name.as_bytes(), &pk.hash(), ss_enc.as_bytes()],
     );
-    (pk, ct_bytes, ss_enc, ss_commit)
+    (pk, ct_bytes, *ss_enc.as_bytes(), ss_commit)
 }
 
 /// Publicly verify a candidate BipSS secret subspace pair `(O_L, O_R)` (each `n x o`, rank `o`)

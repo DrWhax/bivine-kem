@@ -150,8 +150,8 @@ fn run_dudect(params: Params, samples: usize) {
 
     // Warmup
     for _ in 0..20 {
-        black_box(decaps(&sk, &ct_valid));
-        black_box(decaps(&sk, &ct_invalid));
+        let _ = black_box(decaps(&sk, &ct_valid));
+        let _ = black_box(decaps(&sk, &ct_invalid));
     }
 
     let mut t_valid = Vec::with_capacity(samples);
@@ -163,19 +163,19 @@ fn run_dudect(params: Params, samples: usize) {
         rng ^= rng << 17;
         if (rng & 1) == 0 {
             let t0 = Instant::now();
-            black_box(decaps(&sk, &ct_valid));
+            let _ = black_box(decaps(&sk, &ct_valid));
             t_valid.push(t0.elapsed().as_nanos() as f64);
 
             let t1 = Instant::now();
-            black_box(decaps(&sk, &ct_invalid));
+            let _ = black_box(decaps(&sk, &ct_invalid));
             t_invalid.push(t1.elapsed().as_nanos() as f64);
         } else {
             let t1 = Instant::now();
-            black_box(decaps(&sk, &ct_invalid));
+            let _ = black_box(decaps(&sk, &ct_invalid));
             t_invalid.push(t1.elapsed().as_nanos() as f64);
 
             let t0 = Instant::now();
-            black_box(decaps(&sk, &ct_valid));
+            let _ = black_box(decaps(&sk, &ct_valid));
             t_valid.push(t0.elapsed().as_nanos() as f64);
         }
     }

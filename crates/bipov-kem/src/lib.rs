@@ -19,3 +19,6 @@ pub mod pke;
 pub mod rng;
 pub mod simd;
 pub mod xof;
+
+pub use field::{SharedSecret, ZeroizingBytes};
+pub use kem::{max_threads, set_max_threads};

@@ -6,12 +6,14 @@
 
 use bipov_inlean::{
     barrett_u16_verified, barrett_u32_verified, barrett_u64_fold_verified,
-    ct_nonzero_mask_verified, ct_select_verified, fo_ct_select_byte_verified, fp_add_verified,
-    fp_inv_verified, fp_mul_verified, fp_sub_verified, isw_mul_verified, isw_refresh_verified,
-    isw_rref_row_update_verified, params_validate_verified,
+    ct_nonzero_mask_verified, ct_row_elim_step_verified, ct_select_verified,
+    fo_ct_select_byte_verified, fp_add_verified, fp_inv_verified, fp_mul_verified,
+    fp_sub_verified, isw_dummy_blend_verified, isw_mul_verified, isw_refresh_verified,
+    isw_rref_row_update_verified, onehot_pivot_update_verified, params_validate_verified,
 };
 use bipov_kem::field::Fp;
 use bipov_kem::params::Params;
+use bipov_kem::simd::ct_row_elim;
 
 #[test]
 fn test_exhaustive_f251_add_sub_mul_equivalence() {
@@ -161,6 +163,54 @@ fn test_extended_inlean_primitives_equivalence() {
         let rhs = (Fp::new_checked(r0) + Fp::new_checked(r1))
             - (Fp::new_checked(f0) + Fp::new_checked(f1))
                 * (Fp::new_checked(p0) + Fp::new_checked(p1));
+        assert_eq!(lhs, rhs);
+    }
+
+    // 5. Matrix/RREF row-elimination step equivalence against SIMD `bipov_kem::simd::ct_row_elim`
+    let mut dst_vec = vec![Fp::ZERO; 64];
+    let mut piv_vec = vec![Fp::ZERO; 64];
+    for _ in 0..200 {
+        let factor = next_fp();
+        for i in 0..64 {
+            dst_vec[i] = Fp::new_checked(next_fp());
+            piv_vec[i] = Fp::new_checked(next_fp());
+        }
+        let expected: Vec<u8> = dst_vec
+            .iter()
+            .zip(&piv_vec)
+            .map(|(d, p)| ct_row_elim_step_verified(d.value(), factor, p.value()))
+            .collect();
+        ct_row_elim(&mut dst_vec, Fp::new_checked(factor), &piv_vec);
+        for i in 0..64 {
+            assert_eq!(dst_vec[i].value(), expected[i]);
+        }
+    }
+
+    // 6. Exhaustive onehot_pivot_update_verified
+    for piv in [0u8, 1, 42, 250] {
+        for cand in 0u8..251 {
+            assert_eq!(onehot_pivot_update_verified(0xFF, piv, cand), (0xFF, piv));
+            if cand == 0 {
+                assert_eq!(onehot_pivot_update_verified(0x00, piv, cand), (0x00, piv));
+            } else {
+                assert_eq!(onehot_pivot_update_verified(0x00, piv, cand), (0xFF, cand));
+            }
+        }
+    }
+
+    // 7. 50,000 random tests of Step-6B `isw_dummy_blend_verified`
+    for _ in 0..50_000 {
+        let hk0 = next_fp();
+        let hk1 = next_fp();
+        let ap0 = next_fp();
+        let ap1 = next_fp();
+        let d = next_fp();
+        let m = next_fp();
+        let (s0, s1) = isw_dummy_blend_verified(hk0, hk1, ap0, ap1, d, m);
+        let lhs = Fp::new_checked(s0) + Fp::new_checked(s1);
+        let hk = Fp::new_checked(hk0) + Fp::new_checked(hk1);
+        let ap = Fp::new_checked(ap0) + Fp::new_checked(ap1);
+        let rhs = hk * ap + (Fp::ONE - hk) * Fp::new_checked(d);
         assert_eq!(lhs, rhs);
     }
 }

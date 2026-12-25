@@ -342,6 +342,67 @@ impl Drop for ZeroizingBytes {
     }
 }
 
+/// 256-bit KEM shared secret wrapped for automatic volatile zeroization on `Drop`,
+/// constant-time equality (`ct_eq_bytes`), redacted `Debug`, and `#[must_use]` safety.
+///
+/// Intentionally non-`Copy` and non-`Clone` to prevent accidental unzeroized copies.
+#[must_use = "BipOV-KEM shared secrets must be used or explicitly dropped"]
+pub struct SharedSecret([u8; 32]);
+
+impl SharedSecret {
+    #[inline]
+    pub const fn new(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    #[inline]
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+impl AsRef<[u8]> for SharedSecret {
+    #[inline]
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl PartialEq for SharedSecret {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        ct_eq_bytes(&self.0, &other.0)
+    }
+}
+
+impl Eq for SharedSecret {}
+
+impl PartialEq<[u8; 32]> for SharedSecret {
+    #[inline]
+    fn eq(&self, other: &[u8; 32]) -> bool {
+        ct_eq_bytes(&self.0, other)
+    }
+}
+
+impl PartialEq<SharedSecret> for [u8; 32] {
+    #[inline]
+    fn eq(&self, other: &SharedSecret) -> bool {
+        ct_eq_bytes(self, &other.0)
+    }
+}
+
+impl core::fmt::Debug for SharedSecret {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("SharedSecret([REDACTED])")
+    }
+}
+
+impl Drop for SharedSecret {
+    fn drop(&mut self) {
+        zeroize_bytes(&mut self.0);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

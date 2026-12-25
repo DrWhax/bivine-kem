@@ -578,3 +578,34 @@ fn test_expanded_keys_bit_exact_to_streaming() {
         assert_eq!(rej_stream, rej_exp_mask, "ExpandedMaskedSecretKey implicit rejection diverged!");
     }
 }
+
+#[test]
+fn test_shared_secret_hygiene_and_thread_cap() {
+    use bipov_kem::kem::{max_threads, set_max_threads};
+
+    let seed = [0x9Au8; 32];
+    let m = [0xBCu8; 32];
+
+    // Single-threaded mode via runtime cap must match multi-threaded auto mode bit-for-bit!
+    set_max_threads(1);
+    assert_eq!(max_threads(), 1);
+    let (pk1, sk1) = keygen_deterministic(Params::BIPOV_128, &seed);
+    let (ct1, ss1) = encaps_deterministic(&pk1, &m);
+    let ss1_dec = decaps(&sk1, &ct1);
+    assert_eq!(ss1, ss1_dec);
+
+    // Verify SharedSecret redacts Debug output (never leaks hex/bytes to logs)
+    let dbg_str = format!("{ss1:?}");
+    assert_eq!(dbg_str, "SharedSecret([REDACTED])");
+
+    // Restore automatic multi-core parallelism and verify exact bit equality
+    set_max_threads(0);
+    assert_eq!(max_threads(), 0);
+    let (pk_auto, sk_auto) = keygen_deterministic(Params::BIPOV_128, &seed);
+    let (ct_auto, ss_auto) = encaps_deterministic(&pk_auto, &m);
+    let ss_auto_dec = decaps(&sk_auto, &ct_auto);
+    assert_eq!(pk1, pk_auto);
+    assert_eq!(ct1, ct_auto);
+    assert_eq!(ss1, ss_auto);
+    assert_eq!(ss1_dec, ss_auto_dec);
+}
