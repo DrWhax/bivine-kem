@@ -5,8 +5,10 @@
 //! These tests exhaustively confirm bit-exact identity against the production `bipov-kem` crate.
 
 use bipov_inlean::{
-    barrett_u16_verified, barrett_u32_verified, ct_select_verified, fp_add_verified,
-    fp_inv_verified, fp_mul_verified, fp_sub_verified, isw_mul_verified, params_validate_verified,
+    barrett_u16_verified, barrett_u32_verified, barrett_u64_fold_verified,
+    ct_nonzero_mask_verified, ct_select_verified, fo_ct_select_byte_verified, fp_add_verified,
+    fp_inv_verified, fp_mul_verified, fp_sub_verified, isw_mul_verified, isw_refresh_verified,
+    isw_rref_row_update_verified, params_validate_verified,
 };
 use bipov_kem::field::Fp;
 use bipov_kem::params::Params;
@@ -89,5 +91,76 @@ fn test_isw_mul_verified_and_params_validate_equivalence() {
             params_validate_verified(p.o as u64, p.n as u64, p.k as u64, p.r_e as u64),
             p.validate()
         );
+    }
+}
+
+#[test]
+fn test_extended_inlean_primitives_equivalence() {
+    // 1. Exhaustive ct_nonzero_mask over ALL 251 canonical F_251 values
+    for a in 0u8..251 {
+        assert_eq!(
+            ct_nonzero_mask_verified(a),
+            Fp::new_checked(a).ct_is_nonzero_mask()
+        );
+    }
+
+    // 2. Full-u64 Barrett fold across edge cases + 100,000 random u64s
+    for x in [
+        0u64,
+        1,
+        250,
+        251,
+        252,
+        (1u64 << 32) - 1,
+        1u64 << 32,
+        (1u64 << 56) - 1,
+        u64::MAX - 251,
+        u64::MAX - 1,
+        u64::MAX,
+    ] {
+        assert_eq!(barrett_u64_fold_verified(x), Fp::from_u64(x).value());
+    }
+    let mut rng = 0x517C_C1B7_2722_0A95u64;
+    for _ in 0..100_000 {
+        rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        assert_eq!(barrett_u64_fold_verified(rng), Fp::from_u64(rng).value());
+    }
+
+    // 3. Exhaustive fo_ct_select_byte
+    for a in 0u8..=255 {
+        for b in [0u8, 1, 127, 250, 255] {
+            assert_eq!(fo_ct_select_byte_verified(a, b, 0xFF), a);
+            assert_eq!(fo_ct_select_byte_verified(a, b, 0x00), b);
+        }
+    }
+
+    // 4. 50,000 random tests of isw_refresh + isw_rref_row_update against exact F_251 algebra
+    let mut next_fp = || -> u8 {
+        rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1);
+        ((rng >> 32) % 251) as u8
+    };
+    for _ in 0..50_000 {
+        let s0 = next_fp();
+        let s1 = next_fp();
+        let rho = next_fp();
+        let (ns0, ns1) = isw_refresh_verified(s0, s1, rho);
+        assert_eq!(
+            Fp::new_checked(ns0) + Fp::new_checked(ns1),
+            Fp::new_checked(s0) + Fp::new_checked(s1)
+        );
+
+        let r0 = next_fp();
+        let r1 = next_fp();
+        let f0 = next_fp();
+        let f1 = next_fp();
+        let p0 = next_fp();
+        let p1 = next_fp();
+        let r = next_fp();
+        let (out0, out1) = isw_rref_row_update_verified(r0, r1, f0, f1, p0, p1, rho, r);
+        let lhs = Fp::new_checked(out0) + Fp::new_checked(out1);
+        let rhs = (Fp::new_checked(r0) + Fp::new_checked(r1))
+            - (Fp::new_checked(f0) + Fp::new_checked(f1))
+                * (Fp::new_checked(p0) + Fp::new_checked(p1));
+        assert_eq!(lhs, rhs);
     }
 }

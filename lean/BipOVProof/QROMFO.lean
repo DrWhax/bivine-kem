@@ -1,4 +1,5 @@
 import BipOVProof.SecurityComposition
+import BipOVProof.QuantumO2H
 
 /-!
 # BipOVProof.QROMFO
@@ -68,5 +69,54 @@ theorem qrom_o2h_ow_bound_composition
     (hO2H : o2h * o2h ≤ 4 * (q * q) * adv_ow) :
     o2h * o2h ≤ 4 * (q * q) * (adv_bipss + adv_minrank + eps_guess) :=
   Nat.le_trans hO2H (Nat.mul_le_mul_left (4 * (q * q)) hOW)
+
+/--
+**Theorem 64 (`qrom_fo_ind_cca2_from_first_principles_o2h`):**
+Wires the **first-principles quantum O2H measurement-advantage theorem**
+(`quantum_o2h_measurement_advantage` over `ℤ[i]^N`) directly into the 4-hop QROM `FO^{⊥/}`
+IND-CCA2 game chain for `BipOV-KEM` — eliminating the abstract O2H hypothesis:
+given any concrete `q`-query quantum FO adversary alternating unitaries `U_0..U_{q-1}` with
+reprogrammed vs real QROM oracles `O_H, O_G` agreeing outside the bad challenge-preimage set `S`,
+whose `G2_inj → G3_o2h` distinguishing advantage equals the concrete measurement difference
+`Δ = natDist (projNormSq M ψ_H^(q)) (projNormSq M ψ_G^(q))`, and whose total query weight on `S`
+is bounded by `BipOV-KEM`'s OW-CPA hardness `adv_bipss + adv_minrank + eps_guess`:
+  1. `G.adv A G0_real G4_ideal ≤ dfr_bound + inj_bound + Δ + ideal_bound`, AND
+  2. `Δ * Δ ≤ 16 * q * qNormSq ψ₀ * (adv_bipss + adv_minrank + eps_guess)` (proved directly
+     from `quantum_o2h_measurement_advantage`, zero assumed O2H axiom!).
+-/
+theorem qrom_fo_ind_cca2_from_first_principles_o2h
+    (G : GameSpace) {Obs : Type} (ch : QROMFOChain G Obs) (A : G.Adv Obs)
+    {N : Nat}
+    (U : Nat → QUnitary N)
+    (permH invH permG invG : Fin N → Fin N)
+    (hLH : ∀ i, invH (permH i) = i) (hRH : ∀ j, permH (invH j) = j)
+    (hLG : ∀ i, invG (permG i) = i) (hRG : ∀ j, permG (invG j) = j)
+    (S M : Fin N → Bool)
+    (hAgree : ∀ i, S i = false → permH i = permG i)
+    (hInvH : ∀ i, S (permH i) = S i)
+    (hInvG : ∀ i, S (permG i) = S i)
+    (ψ₀ : QState N) (q : Nat)
+    (dfr_bound inj_bound ideal_bound adv_bipss adv_minrank eps_guess : Nat)
+    (hDFR : G.adv A ch.G0_real ch.G1_noDFR ≤ dfr_bound)
+    (hInj : G.adv A ch.G1_noDFR ch.G2_inj ≤ inj_bound)
+    (hId  : G.adv A ch.G3_o2h ch.G4_ideal ≤ ideal_bound)
+    (hO2H_real :
+      G.adv A ch.G2_inj ch.G3_o2h ≤
+      qNatDist
+        (projNormSq M (qRun U (oracleUnitary permH invH hLH hRH) ψ₀ q))
+        (projNormSq M (qRun U (oracleUnitary permG invG hLG hRG) ψ₀ q)))
+    (hFind_OW :
+      finSumNat (fun j : Fin q => projNormSq S (qRun U (oracleUnitary permH invH hLH hRH) ψ₀ j.val)) ≤
+      adv_bipss + adv_minrank + eps_guess) :
+    let Δ := qNatDist
+      (projNormSq M (qRun U (oracleUnitary permH invH hLH hRH) ψ₀ q))
+      (projNormSq M (qRun U (oracleUnitary permG invG hLG hRG) ψ₀ q))
+    G.adv A ch.G0_real ch.G4_ideal ≤ dfr_bound + inj_bound + Δ + ideal_bound ∧
+    Δ * Δ ≤ 16 * q * qNormSq ψ₀ * (adv_bipss + adv_minrank + eps_guess) := by
+  intro Δ
+  refine ⟨qrom_fo_ind_cca2_composition G ch A dfr_bound inj_bound Δ ideal_bound hDFR hInj hO2H_real hId, ?_⟩
+  have hmeas := quantum_o2h_measurement_advantage U permH invH permG invG hLH hRH hLG hRG S M
+    hAgree hInvH hInvG ψ₀ q
+  exact Nat.le_trans hmeas (Nat.mul_le_mul_left (16 * q * qNormSq ψ₀) hFind_OW)
 
 end BipOVProof

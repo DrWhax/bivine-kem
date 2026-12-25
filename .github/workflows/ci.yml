@@ -34,7 +34,7 @@ jobs:
       - name: Run Avenue 5 Plucker/Bilateral audit
         working-directory: crates/bipov-kem
         run: cargo run --release --example novel_attack_avenue5
-      - name: Verify offline inlean Rust-Lean equivalence crate
+      - name: Verify offline inlean Rust-Lean equivalence crate (14 primitives)
         working-directory: crates/bipov-inlean
         env:
           INLEAN_OFFLINE: "1"
@@ -43,7 +43,7 @@ jobs:
           cargo test --release
 
   lean:
-    name: Lean 4 Proof (61 Theorems, Zero Sorry)
+    name: Lean 4 Proof (67 Theorems, Zero Sorry)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -51,7 +51,7 @@ jobs:
         run: |
           curl https://elan.lean-lang.org/elan-init.sh -sSf | sh -s -- -y --default-toolchain none
           echo "$HOME/.elan/bin" >> $GITHUB_PATH
-      - name: Build & axiom-audit all 61 theorems
+      - name: Build & axiom-audit all 67 theorems
         working-directory: lean
         run: lake build
 
@@ -77,5 +77,6 @@ jobs:
           python3 f16_vs_f251_eval.py
           python3 joint_subspace_minrank_audit.py
           python3 fullrank_s2d_r3.py
+          python3 support_minors_b2_solver.py
           python3 mosaic_tightening.py
           python3 differential_test.py

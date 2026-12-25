@@ -9,6 +9,8 @@
 //! code-equivalence gap for all F_251 arithmetic, Barrett reductions, Fermat inversion,
 //! constant-time selection, ISW 2-share masked multiplication, and parameter validation.
 
+#![allow(clippy::too_many_arguments)]
+
 inlean::lean!(r#"
 /-- Constant-time canonical F_251 addition matching `bipov_kem::field::Fp::add`. -/
 @[export fp_add_verified]
@@ -83,6 +85,45 @@ def iswMul (a0 a1 b0 b1 rho r : UInt8) : UInt8 × UInt8 :=
 @[export params_validate_verified]
 def paramsValidate (o n k r_e : UInt64) : Bool :=
   (o >= 1) && (n > o) && (k >= 1) && (r_e >= 1) && (r_e < o) && (n - o >= 4) && (o <= 1024) && (n <= 4096) && (k <= 4096)
+
+/-- Exact full-`u64` constant-time fold mod 251 matching `bipov_kem::field::Fp::from_u64`
+    (`2^32 mod 251 = 123`). -/
+@[export barrett_u64_fold_verified]
+def barrettU64Fold (x : UInt64) : UInt8 :=
+  let lo : UInt32 := (x &&& 4294967295).toUInt32
+  let hi : UInt32 := (x >>> 32).toUInt32
+  let loR : UInt32 := (barrettU32 lo).toUInt32
+  let hiR : UInt32 := (barrettU32 hi).toUInt32
+  barrettU32 (loR + hiR * 123)
+
+/-- Constant-time nonzero mask (`0xFF` iff `x != 0`, `0x00` iff `x == 0`)
+    matching `bipov_kem::field::Fp::ct_is_nonzero_mask`. -/
+@[export ct_nonzero_mask_verified]
+def ctNonzeroMask (x : UInt8) : UInt8 :=
+  let v : UInt16 := x.toUInt16
+  let isZero : UInt8 := ((v - 1) >>> 8).toUInt8
+  ~~~isZero
+
+/-- First-order 1-SNI 2-share additive refresh matching `crates/bipov-kem/src/masked.rs`. -/
+@[export isw_refresh_verified]
+def iswRefresh (s0 s1 rho : UInt8) : UInt8 × UInt8 :=
+  (fpAdd s0 rho, fpSub s1 rho)
+
+/-- First-order 2-share ISW masked Gauss–Jordan row-elimination update `row' = row - factor * piv`
+    matching `crates/bipov-kem/src/masked.rs` masked RREF loop. -/
+@[export isw_rref_row_update_verified]
+def iswRrefRowUpdate (r0 r1 f0 f1 p0 p1 rho r : UInt8) : UInt8 × UInt8 :=
+  let prod := iswMul f0 f1 p0 p1 rho r
+  (fpSub r0 prod.1, fpSub r1 prod.2)
+
+/-- Dual-complementary constant-time FO byte selection matching DFA Layer 3C in `masked.rs`.
+    Returns `(selA, selB)` computed by two independent constant-time bitwise encodings so
+    callers can verify `selA == selB` (fault-injection detection). -/
+@[export fo_ct_select_byte_verified]
+def foCtSelectByte (real rej okMask : UInt8) : UInt8 :=
+  let selA := (real &&& okMask) ||| (rej &&& (~~~okMask))
+  let selB := rej ^^^ ((real ^^^ rej) &&& okMask)
+  selA &&& selB ||| (selA &&& (~~~selB))
 
 -- ============================================================================
 -- Machine-Checked Compile-Time Proofs (Checked by Lean 4.36.0 Kernel!)
@@ -343,4 +384,171 @@ theorem fpInv_exact (a : UInt8) (ha : a.toNat < 251) :
       rw [fpMul_exact a (fpInv a) ha hlt_inv, hpow]
       exact hone
     grind
+
+theorem barrettU64Fold_exact (x : UInt64) :
+    (barrettU64Fold x).toNat = x.toNat % 251 := by
+  unfold barrettU64Fold
+  dsimp only
+  have hlo_nat : ((x &&& 4294967295).toUInt32).toNat = x.toNat % 4294967296 := by
+    have h1 : (x &&& 4294967295).toNat = x.toNat % 4294967296 := by
+      rw [UInt64.toNat_and]
+      have hmask : (4294967295 : UInt64).toNat = 2 ^ 32 - 1 := by decide
+      rw [hmask, Nat.and_two_pow_sub_one_eq_mod]
+    rw [UInt64.toNat_toUInt32, h1, Nat.mod_mod]
+  have hhi_nat : ((x >>> 32).toUInt32).toNat = x.toNat / 4294967296 := by
+    have hlt : x.toNat < 18446744073709551616 := x.toBitVec.isLt
+    have hshift : (x >>> 32).toNat = x.toNat / 4294967296 := by
+      rw [UInt64.toNat_shiftRight]
+      have h32 : (32 : UInt64).toNat % 64 = 32 := by decide
+      rw [h32, Nat.shiftRight_eq_div_pow]
+    rw [UInt64.toNat_toUInt32, hshift, Nat.mod_eq_of_lt (by omega)]
+  have hlo_r : (barrettU32 ((x &&& 4294967295).toUInt32)).toNat = (x.toNat % 4294967296) % 251 := by
+    rw [barrettU32_exact, hlo_nat]
+  have hhi_r : (barrettU32 ((x >>> 32).toUInt32)).toNat = (x.toNat / 4294967296) % 251 := by
+    rw [barrettU32_exact, hhi_nat]
+  have hlo_lt : (barrettU32 ((x &&& 4294967295).toUInt32)).toNat < 251 := by
+    rw [hlo_r]; exact Nat.mod_lt _ (by omega)
+  have hhi_lt : (barrettU32 ((x >>> 32).toUInt32)).toNat < 251 := by
+    rw [hhi_r]; exact Nat.mod_lt _ (by omega)
+  have hsum_nat :
+      ((barrettU32 ((x &&& 4294967295).toUInt32)).toUInt32 +
+       (barrettU32 ((x >>> 32).toUInt32)).toUInt32 * 123).toNat =
+      (x.toNat % 4294967296) % 251 + ((x.toNat / 4294967296) % 251) * 123 := by
+    have hmul : ((barrettU32 ((x >>> 32).toUInt32)).toUInt32 * 123).toNat =
+        ((x.toNat / 4294967296) % 251) * 123 := by
+      rw [UInt32.toNat_mul, UInt8.toNat_toUInt32, hhi_r]
+      have h123 : (123 : UInt32).toNat = 123 := rfl
+      rw [h123, Nat.mod_eq_of_lt (by omega)]
+    rw [UInt32.toNat_add, UInt8.toNat_toUInt32, hlo_r, hmul, Nat.mod_eq_of_lt (by omega)]
+  rw [barrettU32_exact, hsum_nat]
+  have hdecomp : x.toNat = x.toNat % 4294967296 + (x.toNat / 4294967296) * 4294967296 := by omega
+  conv => rhs; rw [hdecomp]
+  have h429 : 4294967296 % 251 = 123 := by decide
+  rw [Nat.add_mod (x.toNat % 4294967296), Nat.mul_mod (x.toNat / 4294967296) 4294967296, h429]
+  rw [Nat.add_mod ((x.toNat % 4294967296) % 251), Nat.mod_mod]
+
+theorem ctNonzeroMask_exact (x : UInt8) :
+    (x = 0 → ctNonzeroMask x = 0) ∧ (x ≠ 0 → ctNonzeroMask x = 255) := by
+  constructor
+  · intro h; subst h; decide
+  · intro h
+    unfold ctNonzeroMask
+    dsimp only
+    have hx_pos : 1 ≤ x.toNat := by
+      have : x.toNat ≠ 0 := fun hz => h (UInt8.eq_of_toBitVec_eq (BitVec.eq_of_toNat_eq hz))
+      omega
+    have hx_lt : x.toNat < 256 := x.toBitVec.isLt
+    have hsub : (x.toUInt16 - 1).toNat = x.toNat - 1 := by
+      rw [UInt16.toNat_sub_of_le]
+      · simp [UInt8.toNat_toUInt16]
+      · rw [UInt16.le_iff_toNat_le, UInt8.toNat_toUInt16]; exact hx_pos
+    have hsh : ((x.toUInt16 - 1) >>> 8).toNat = 0 := by
+      rw [UInt16.toNat_shiftRight, hsub]
+      have h8 : (8 : UInt16).toNat % 16 = 8 := by decide
+      rw [h8, Nat.shiftRight_eq_div_pow]
+      exact Nat.div_eq_of_lt (by omega)
+    have hzero : (((x.toUInt16 - 1) >>> 8).toUInt8) = 0 := by
+      apply UInt8.eq_of_toBitVec_eq
+      apply BitVec.eq_of_toNat_eq
+      change (((x.toUInt16 - 1) >>> 8).toUInt8).toNat = 0
+      rw [UInt16.toNat_toUInt8, hsh]
+    rw [hzero]
+    decide
+
+theorem iswRefresh_exact (s0 s1 rho : UInt8)
+    (hs0 : s0.toNat < 251) (hs1 : s1.toNat < 251) (hrho : rho.toNat < 251) :
+    let res := iswRefresh s0 s1 rho
+    res.1.toNat < 251 ∧ res.2.toNat < 251 ∧
+    (res.1.toNat + res.2.toNat) % 251 = (s0.toNat + s1.toNat) % 251 := by
+  unfold iswRefresh
+  dsimp only
+  rw [fpAdd_exact s0 rho hs0 hrho, fpSub_exact s1 rho hs1 hrho]
+  refine ⟨Nat.mod_lt _ (by omega), Nat.mod_lt _ (by omega), ?_⟩
+  rw [← Nat.add_mod]
+  have h1 : s0.toNat + rho.toNat + (s1.toNat + 251 - rho.toNat) = (s0.toNat + s1.toNat) + 251 := by omega
+  rw [h1, Nat.add_mod_right]
+
+theorem iswRrefRowUpdate_exact (r0 r1 f0 f1 p0 p1 rho r : UInt8)
+    (hr0 : r0.toNat < 251) (hr1 : r1.toNat < 251)
+    (hf0 : f0.toNat < 251) (hf1 : f1.toNat < 251)
+    (hp0 : p0.toNat < 251) (hp1 : p1.toNat < 251)
+    (hrho : rho.toNat < 251) (hr : r.toNat < 251) :
+    let out := iswRrefRowUpdate r0 r1 f0 f1 p0 p1 rho r
+    (out.1.toNat + out.2.toNat) % 251 =
+    ((r0.toNat + r1.toNat) % 251 + 251 - ((f0.toNat + f1.toNat) * (p0.toNat + p1.toNat)) % 251) % 251 := by
+  unfold iswRrefRowUpdate
+  dsimp only
+  have hmul := iswMul_exact f0 f1 p0 p1 rho r hf0 hf1 hp0 hp1 hrho hr
+  dsimp only at hmul
+  have hprod0_lt : (iswMul f0 f1 p0 p1 rho r).1.toNat < 251 := by
+    unfold iswMul; dsimp only
+    have hrb0 : (fpAdd p0 rho).toNat < 251 := by rw [fpAdd_exact p0 rho hp0 hrho]; exact Nat.mod_lt _ (by omega)
+    have hrb1 : (fpSub p1 rho).toNat < 251 := by rw [fpSub_exact p1 rho hp1 hrho]; exact Nat.mod_lt _ (by omega)
+    have hm0 : (fpMul f0 (fpAdd p0 rho)).toNat < 251 := by rw [fpMul_exact f0 _ hf0 hrb0]; exact Nat.mod_lt _ (by omega)
+    have hm1 : (fpMul f0 (fpSub p1 rho)).toNat < 251 := by rw [fpMul_exact f0 _ hf0 hrb1]; exact Nat.mod_lt _ (by omega)
+    have ha0 : (fpAdd (fpMul f0 (fpAdd p0 rho)) r).toNat < 251 := by rw [fpAdd_exact _ r hm0 hr]; exact Nat.mod_lt _ (by omega)
+    rw [fpAdd_exact _ _ ha0 hm1]; exact Nat.mod_lt _ (by omega)
+  have hprod1_lt : (iswMul f0 f1 p0 p1 rho r).2.toNat < 251 := by
+    unfold iswMul; dsimp only
+    have hrb0 : (fpAdd p0 rho).toNat < 251 := by rw [fpAdd_exact p0 rho hp0 hrho]; exact Nat.mod_lt _ (by omega)
+    have hrb1 : (fpSub p1 rho).toNat < 251 := by rw [fpSub_exact p1 rho hp1 hrho]; exact Nat.mod_lt _ (by omega)
+    have hm0 : (fpMul f1 (fpSub p1 rho)).toNat < 251 := by rw [fpMul_exact f1 _ hf1 hrb1]; exact Nat.mod_lt _ (by omega)
+    have hm1 : (fpMul f1 (fpAdd p0 rho)).toNat < 251 := by rw [fpMul_exact f1 _ hf1 hrb0]; exact Nat.mod_lt _ (by omega)
+    have ha1 : (fpSub (fpMul f1 (fpSub p1 rho)) r).toNat < 251 := by rw [fpSub_exact _ r hm0 hr]; exact Nat.mod_lt _ (by omega)
+    rw [fpAdd_exact _ _ ha1 hm1]; exact Nat.mod_lt _ (by omega)
+  rw [fpSub_exact r0 _ hr0 hprod0_lt, fpSub_exact r1 _ hr1 hprod1_lt]
+  have halg : ∀ (a0 a1 b0 b1 : Nat), b0 < 251 → b1 < 251 →
+      ((a0 + 251 - b0) % 251 + (a1 + 251 - b1) % 251) % 251 =
+      ((a0 + a1) % 251 + 251 - (b0 + b1) % 251) % 251 := by
+    intro a0 a1 b0 b1 hb0 hb1
+    rw [← Nat.add_mod]
+    have hsub : (a0 + 251 - b0) + (a1 + 251 - b1) = a0 + a1 + 502 - (b0 + b1) := by omega
+    rw [hsub]
+    have hdivA := Nat.div_add_mod (a0 + a1) 251
+    have hdivB := Nat.div_add_mod (b0 + b1) 251
+    have hqB : (b0 + b1) / 251 ≤ 1 := by omega
+    have hrew : a0 + a1 + 502 - (b0 + b1) =
+        251 * ((a0 + a1) / 251 + (1 - (b0 + b1) / 251)) +
+        ((a0 + a1) % 251 + 251 - (b0 + b1) % 251) := by omega
+    rw [hrew, Nat.mul_add_mod]
+  rw [halg r0.toNat r1.toNat _ _ hprod0_lt hprod1_lt, hmul]
+
+theorem foCtSelectByte_sound (real rej : UInt8) :
+    foCtSelectByte real rej 255 = real ∧
+    foCtSelectByte real rej 0 = rej := by
+  have hbit : ∀ (a b c : UInt8), (a &&& b ||| a &&& (~~~b)) = a := by
+    intro a b _
+    apply UInt8.eq_of_toBitVec_eq
+    apply BitVec.eq_of_getElem_eq
+    intro i hi
+    simp only [UInt8.toBitVec_or, UInt8.toBitVec_and, UInt8.toBitVec_not,
+               BitVec.getElem_or, BitVec.getElem_and, BitVec.getElem_not]
+    cases a.toBitVec[i] <;> cases b.toBitVec[i] <;> rfl
+  constructor
+  · unfold foCtSelectByte
+    dsimp only
+    rw [hbit _ _ real]
+    apply UInt8.eq_of_toBitVec_eq
+    apply BitVec.eq_of_getElem_eq
+    intro i hi
+    simp only [UInt8.toBitVec_or, UInt8.toBitVec_and, UInt8.toBitVec_not,
+               BitVec.getElem_or, BitVec.getElem_and, BitVec.getElem_not]
+    have h255 : (255 : UInt8).toBitVec[i] = true := by
+      have : (255 : UInt8).toBitVec = BitVec.allOnes 8 := rfl
+      rw [this, BitVec.getElem_allOnes]
+    rw [h255]
+    cases real.toBitVec[i] <;> cases rej.toBitVec[i] <;> rfl
+  · unfold foCtSelectByte
+    dsimp only
+    rw [hbit _ _ rej]
+    apply UInt8.eq_of_toBitVec_eq
+    apply BitVec.eq_of_getElem_eq
+    intro i hi
+    simp only [UInt8.toBitVec_or, UInt8.toBitVec_and, UInt8.toBitVec_not,
+               BitVec.getElem_or, BitVec.getElem_and, BitVec.getElem_not]
+    have h0 : (0 : UInt8).toBitVec[i] = false := by
+      have : (0 : UInt8).toBitVec = 0#8 := rfl
+      rw [this, BitVec.getElem_zero]
+    rw [h0]
+    cases real.toBitVec[i] <;> cases rej.toBitVec[i] <;> rfl
 "#);

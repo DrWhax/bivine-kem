@@ -532,4 +532,376 @@ theorem quantum_o2h_first_principles {N : Nat}
     rw [← Nat.mul_assoc, Nat.mul_comm q 4]
   exact Nat.le_trans hcs (hcomm ▸ hmul)
 
+/-! ## 5. Exact Integer Cauchy–Schwarz & First-Principles Measurement-Probability O2H Bridge -/
+
+/-- Exact unsigned distance `|a - b| : Nat`. -/
+def qNatDist (a b : Nat) : Nat := (a - b) + (b - a)
+
+/-- Exact signed sum over `Fin N` in `Int`. -/
+private def qSumInt : {N : Nat} → (Fin N → Int) → Int
+  | 0, _ => 0
+  | k + 1, f => qSumInt (fun i : Fin k => f i.castSucc) + f (Fin.last k)
+
+private theorem qSumInt_add {N : Nat} (f g : Fin N → Int) :
+    qSumInt (fun i => f i + g i) = qSumInt f + qSumInt g := by
+  induction N with
+  | zero => rfl
+  | succ k ih =>
+      simp only [qSumInt]
+      rw [ih (fun i => f i.castSucc) (fun i => g i.castSucc)]
+      omega
+
+private theorem qSumInt_sub {N : Nat} (f g : Fin N → Int) :
+    qSumInt (fun i => f i - g i) = qSumInt f - qSumInt g := by
+  induction N with
+  | zero => rfl
+  | succ k ih =>
+      simp only [qSumInt]
+      rw [ih (fun i => f i.castSucc) (fun i => g i.castSucc)]
+      omega
+
+private theorem qSumInt_mul_left {N : Nat} (c : Int) (f : Fin N → Int) :
+    qSumInt (fun i => c * f i) = c * qSumInt f := by
+  induction N with
+  | zero => simp [qSumInt]
+  | succ k ih =>
+      simp only [qSumInt]
+      rw [ih (fun i => f i.castSucc), Int.mul_add]
+
+private theorem qSumInt_mul_right {N : Nat} (f : Fin N → Int) (c : Int) :
+    qSumInt (fun i => f i * c) = qSumInt f * c := by
+  induction N with
+  | zero => simp [qSumInt]
+  | succ k ih =>
+      simp only [qSumInt]
+      rw [ih (fun i => f i.castSucc), Int.add_mul]
+
+private theorem qSumInt_nonneg {N : Nat} (f : Fin N → Int) (hf : ∀ i, 0 ≤ f i) :
+    0 ≤ qSumInt f := by
+  induction N with
+  | zero => exact Int.le_refl 0
+  | succ k ih =>
+      simp only [qSumInt]
+      have h1 := ih (fun i => f i.castSucc) (fun i => hf i.castSucc)
+      have h2 := hf (Fin.last k)
+      omega
+
+private theorem qSumInt_ofNat {N : Nat} (f : Fin N → Nat) :
+    (finSumNat f : Int) = qSumInt (fun i => (f i : Int)) := by
+  induction N with
+  | zero => rfl
+  | succ k ih =>
+      simp only [finSumNat, qSumInt, Int.natCast_add]
+      rw [ih (fun i => f i.castSucc)]
+
+/-- Exact 1D Lagrange Identity & Cauchy–Schwarz over `Fin N → Int`:
+    `(∑ a_i b_i)^2 ≤ (∑ a_i^2) * (∑ b_i^2)`. -/
+private theorem int_cauchy_schwarz {N : Nat} (a b : Fin N → Int) :
+    qSumInt (fun i => a i * b i) * qSumInt (fun i => a i * b i) ≤
+    qSumInt (fun i => a i * a i) * qSumInt (fun i => b i * b i) := by
+  have hlag :
+      qSumInt (fun i => qSumInt (fun j =>
+        (a i * b j - a j * b i) * (a i * b j - a j * b i))) =
+      2 * (qSumInt (fun i => a i * a i) * qSumInt (fun j => b j * b j) -
+           qSumInt (fun i => a i * b i) * qSumInt (fun j => a j * b j)) := by
+    have hterm : ∀ i j : Fin N,
+        (a i * b j - a j * b i) * (a i * b j - a j * b i) =
+        (a i * a i) * (b j * b j) + (a j * a j) * (b i * b i) - 2 * ((a i * b i) * (a j * b j)) := by
+      intro i j
+      have h1 : (a i * b j) * (a i * b j) = (a i * a i) * (b j * b j) := by
+        rw [Int.mul_assoc, ← Int.mul_assoc (b j) (a i) (b j), Int.mul_comm (b j) (a i),
+            Int.mul_assoc (a i) (b j) (b j), ← Int.mul_assoc]
+      have h2 : (a j * b i) * (a j * b i) = (a j * a j) * (b i * b i) := by
+        rw [Int.mul_assoc, ← Int.mul_assoc (b i) (a j) (b i), Int.mul_comm (b i) (a j),
+            Int.mul_assoc (a j) (b i) (b i), ← Int.mul_assoc]
+      have h3 : (a i * b j) * (a j * b i) = (a i * b i) * (a j * b j) := by
+        rw [Int.mul_assoc (a i) (b j), Int.mul_comm (b j) (a j * b i),
+            Int.mul_assoc (a j) (b i) (b j), Int.mul_comm (a j) (b i * b j),
+            Int.mul_assoc (b i) (b j) (a j), Int.mul_comm (b j) (a j),
+            ← Int.mul_assoc (a i) (b i)]
+      have h4 : (a j * b i) * (a i * b j) = (a i * b i) * (a j * b j) := by
+        rw [Int.mul_comm, h3]
+      rw [Int.sub_mul, Int.mul_sub, Int.mul_sub, h1, h2, h3, h4]
+      omega
+    have hinner : ∀ i : Fin N,
+        qSumInt (fun j => (a i * b j - a j * b i) * (a i * b j - a j * b i)) =
+        (a i * a i) * qSumInt (fun j => b j * b j) +
+        qSumInt (fun j => a j * a j) * (b i * b i) -
+        2 * ((a i * b i) * qSumInt (fun j => a j * b j)) := by
+      intro i
+      have heq :
+          (fun j => (a i * b j - a j * b i) * (a i * b j - a j * b i)) =
+          (fun j => ((a i * a i) * (b j * b j) + (a j * a j) * (b i * b i)) -
+                    2 * ((a i * b i) * (a j * b j))) := by
+        funext j; exact hterm i j
+      rw [heq, qSumInt_sub, qSumInt_add, qSumInt_mul_left, qSumInt_mul_right,
+          qSumInt_mul_left, qSumInt_mul_left]
+    have houter :
+        (fun i => qSumInt (fun j => (a i * b j - a j * b i) * (a i * b j - a j * b i))) =
+        (fun i => ((a i * a i) * qSumInt (fun j => b j * b j) +
+                   qSumInt (fun j => a j * a j) * (b i * b i)) -
+                  2 * ((a i * b i) * qSumInt (fun j => a j * b j))) := by
+      funext i; exact hinner i
+    rw [houter, qSumInt_sub, qSumInt_add, qSumInt_mul_right, qSumInt_mul_left,
+        qSumInt_mul_left, qSumInt_mul_right]
+    omega
+  have hnn : 0 ≤ qSumInt (fun i => qSumInt (fun j =>
+      (a i * b j - a j * b i) * (a i * b j - a j * b i))) := by
+    apply qSumInt_nonneg; intro i
+    apply qSumInt_nonneg; intro j
+    exact int_sq_nonneg _
+  rw [hlag] at hnn
+  omega
+
+/-- Exact Cauchy–Schwarz for `QState N` real inner product:
+    `(∑ (u_i.1 v_i.1 + u_i.2 v_i.2))^2 ≤ qNormSq u * qNormSq v`. -/
+private theorem qstate_cauchy_schwarz {N : Nat} (u v : QState N) :
+    let dot := qSumInt (fun i : Fin N => (u i).1 * (v i).1 + (u i).2 * (v i).2)
+    dot * dot ≤ (qNormSq u : Int) * (qNormSq v : Int) := by
+  intro dot
+  let a : Fin (N + N) → Int := fun k =>
+    if h : k.val < N then (u ⟨k.val, h⟩).1 else (u ⟨k.val - N, by omega⟩).2
+  let b : Fin (N + N) → Int := fun k =>
+    if h : k.val < N then (v ⟨k.val, h⟩).1 else (v ⟨k.val - N, by omega⟩).2
+  have hsplit : ∀ (f : Fin (N + N) → Int),
+      qSumInt f =
+      qSumInt (fun i : Fin N => f ⟨i.val, by omega⟩) +
+      qSumInt (fun i : Fin N => f ⟨N + i.val, by omega⟩) := by
+    intro f
+    have gen : ∀ (m : Nat) (g : Fin (N + m) → Int),
+        qSumInt g =
+        qSumInt (fun i : Fin N => g ⟨i.val, by omega⟩) +
+        qSumInt (fun i : Fin m => g ⟨N + i.val, by omega⟩) := by
+      intro m
+      induction m with
+      | zero =>
+          intro g
+          simp only [qSumInt, Int.add_zero]
+          rfl
+      | succ k ih =>
+          intro g
+          have ih' := ih (fun j : Fin (N + k) => g j.castSucc)
+          change qSumInt (fun j : Fin (N + k) => g j.castSucc) + g (Fin.last (N + k)) =
+            qSumInt (fun i : Fin N => g ⟨i.val, by omega⟩) +
+            (qSumInt (fun i : Fin k => g ⟨N + i.val, by omega⟩) + g ⟨N + k, by omega⟩)
+          rw [ih']
+          have h1 :
+              (fun i : Fin N => g (Fin.castSucc ⟨i.val, Nat.lt_of_lt_of_le i.isLt (Nat.le_add_right N k)⟩)) =
+              (fun i : Fin N => g ⟨i.val, by omega⟩) := rfl
+          have h2 :
+              (fun i : Fin k => g (Fin.castSucc ⟨N + i.val, Nat.add_lt_add_left i.isLt N⟩)) =
+              (fun i : Fin k => g ⟨N + i.val, by omega⟩) := rfl
+          have h3 : g (Fin.last (N + k)) = g ⟨N + k, by omega⟩ := rfl
+          rw [h1, h2, h3]
+          omega
+    exact gen N f
+  have hdot : qSumInt (fun k => a k * b k) = dot := by
+    rw [hsplit (fun k => a k * b k)]
+    have h1 :
+        (fun i : Fin N => a ⟨i.val, by omega⟩ * b ⟨i.val, by omega⟩) =
+        (fun i : Fin N => (u i).1 * (v i).1) := by
+      funext i; dsimp [a, b]; simp [i.isLt]
+    have h2 :
+        (fun i : Fin N => a ⟨N + i.val, by omega⟩ * b ⟨N + i.val, by omega⟩) =
+        (fun i : Fin N => (u i).2 * (v i).2) := by
+      funext i; dsimp [a, b]
+      have hnot : ¬ (N + i.val < N) := by omega
+      have hsub : N + i.val - N = i.val := by omega
+      simp [hnot, hsub]
+    rw [h1, h2, ← qSumInt_add]
+  have hnorm_u : qSumInt (fun k => a k * a k) = (qNormSq u : Int) := by
+    rw [hsplit (fun k => a k * a k)]
+    have h1 :
+        (fun i : Fin N => a ⟨i.val, by omega⟩ * a ⟨i.val, by omega⟩) =
+        (fun i : Fin N => (u i).1 * (u i).1) := by
+      funext i; dsimp [a]; simp [i.isLt]
+    have h2 :
+        (fun i : Fin N => a ⟨N + i.val, by omega⟩ * a ⟨N + i.val, by omega⟩) =
+        (fun i : Fin N => (u i).2 * (u i).2) := by
+      funext i; dsimp [a]
+      have hnot : ¬ (N + i.val < N) := by omega
+      have hsub : N + i.val - N = i.val := by omega
+      simp [hnot, hsub]
+    rw [h1, h2, ← qSumInt_add, qNormSq, qSumInt_ofNat]
+    congr 1; funext i
+    dsimp [cNormSq]
+    push_cast
+    rw [int_sq_natAbs, int_sq_natAbs]
+  have hnorm_v : qSumInt (fun k => b k * b k) = (qNormSq v : Int) := by
+    rw [hsplit (fun k => b k * b k)]
+    have h1 :
+        (fun i : Fin N => b ⟨i.val, by omega⟩ * b ⟨i.val, by omega⟩) =
+        (fun i : Fin N => (v i).1 * (v i).1) := by
+      funext i; dsimp [b]; simp [i.isLt]
+    have h2 :
+        (fun i : Fin N => b ⟨N + i.val, by omega⟩ * b ⟨N + i.val, by omega⟩) =
+        (fun i : Fin N => (v i).2 * (v i).2) := by
+      funext i; dsimp [b]
+      have hnot : ¬ (N + i.val < N) := by omega
+      have hsub : N + i.val - N = i.val := by omega
+      simp [hnot, hsub]
+    rw [h1, h2, ← qSumInt_add, qNormSq, qSumInt_ofNat]
+    congr 1; funext i
+    dsimp [cNormSq]
+    push_cast
+    rw [int_sq_natAbs, int_sq_natAbs]
+  have hcs := int_cauchy_schwarz a b
+  rw [hdot, hnorm_u, hnorm_v] at hcs
+  exact hcs
+
+private theorem cNormSq_add_le (a b : CInt) :
+    cNormSq (cAdd a b) ≤ 2 * cNormSq a + 2 * cNormSq b := by
+  have h1 : ∀ x y : Int,
+      ((x + y).natAbs * (x + y).natAbs : Int) ≤
+      2 * (x.natAbs * x.natAbs : Int) + 2 * (y.natAbs * y.natAbs : Int) := by
+    intro x y
+    rw [int_sq_natAbs, int_sq_natAbs, int_sq_natAbs]
+    have hnn := int_sq_nonneg (x - y)
+    have hid :
+        2 * (x * x) + 2 * (y * y) - (x + y) * (x + y) = (x - y) * (x - y) := by
+      rw [Int.sub_mul, Int.mul_sub, Int.mul_sub, Int.add_mul, Int.mul_add, Int.mul_add]
+      have hcomm : y * x = x * y := Int.mul_comm y x
+      omega
+    omega
+  have ha := h1 a.1 b.1
+  have hb := h1 a.2 b.2
+  dsimp [cNormSq, cAdd]
+  omega
+
+private theorem projNormSq_le_qNormSq {N : Nat} (M : Fin N → Bool) (ψ : QState N) :
+    projNormSq M ψ ≤ qNormSq ψ := by
+  unfold projNormSq qNormSq qProj
+  apply finSumNat_le_q
+  intro i
+  cases M i <;> simp [cZero, cNormSq]
+
+private theorem qNormSq_add_le {N : Nat} (ψ φ : QState N) :
+    qNormSq (qAdd ψ φ) ≤ 2 * qNormSq ψ + 2 * qNormSq φ := by
+  unfold qNormSq qAdd
+  have h1 : finSumNat (fun i : Fin N => cNormSq (cAdd (ψ i) (φ i))) ≤
+      finSumNat (fun i : Fin N => 2 * cNormSq (ψ i) + 2 * cNormSq (φ i)) :=
+    finSumNat_le_q _ _ (fun i => cNormSq_add_le (ψ i) (φ i))
+  rw [finSumNat_add_q, finSumNat_mul_left_q, finSumNat_mul_left_q] at h1
+  exact h1
+
+/-- Exact norm preservation of `qRun`: every step applies two norm-preserving unitaries. -/
+theorem qRun_norm_preserving {N : Nat} (U : Nat → QUnitary N) (O : QUnitary N)
+    (ψ₀ : QState N) : ∀ q : Nat, qNormSq (qRun U O ψ₀ q) = qNormSq ψ₀
+  | 0 => rfl
+  | q + 1 => by
+      simp only [qRun]
+      rw [(U q).norm_preserving, O.norm_preserving, qRun_norm_preserving U O ψ₀ q]
+
+/--
+**Theorem 62 (`quantum_measurement_diff_bound`):**
+First-principles quantum measurement-probability continuity bound over `ℤ[i]^N`:
+For ANY two quantum states `ψ, φ : QState N` and ANY computational-basis measurement
+acceptance event `M : Fin N → Bool`:
+  `natDist (projNormSq M ψ) (projNormSq M φ)^2 ≤ qNormSq (qSub ψ φ) * (2 * qNormSq ψ + 2 * qNormSq φ)`.
+-/
+theorem quantum_measurement_diff_bound {N : Nat} (M : Fin N → Bool) (ψ φ : QState N) :
+    qNatDist (projNormSq M ψ) (projNormSq M φ) * qNatDist (projNormSq M ψ) (projNormSq M φ) ≤
+    qNormSq (qSub ψ φ) * (2 * qNormSq ψ + 2 * qNormSq φ) := by
+  let u : QState N := qProj M (qSub ψ φ)
+  let v : QState N := qProj M (qAdd ψ φ)
+  have hdiff :
+      ((projNormSq M ψ : Int) - (projNormSq M φ : Int)) =
+      qSumInt (fun i : Fin N => (u i).1 * (v i).1 + (u i).2 * (v i).2) := by
+    unfold projNormSq qNormSq
+    rw [qSumInt_ofNat, qSumInt_ofNat, ← qSumInt_sub]
+    congr 1; funext i
+    dsimp [u, v, qProj, qSub, qAdd, cSub, cAdd, cNormSq, cZero]
+    cases M i with
+    | false => simp
+    | true =>
+        simp only [↓reduceIte]
+        push_cast
+        rw [int_sq_natAbs, int_sq_natAbs, int_sq_natAbs, int_sq_natAbs]
+        have h1 : (ψ i).1 * (ψ i).1 - (φ i).1 * (φ i).1 =
+            ((ψ i).1 - (φ i).1) * ((ψ i).1 + (φ i).1) := by
+          rw [Int.sub_mul, Int.mul_add, Int.mul_add, Int.mul_comm (φ i).1 (ψ i).1]; omega
+        have h2 : (ψ i).2 * (ψ i).2 - (φ i).2 * (φ i).2 =
+            ((ψ i).2 - (φ i).2) * ((ψ i).2 + (φ i).2) := by
+          rw [Int.sub_mul, Int.mul_add, Int.mul_add, Int.mul_comm (φ i).2 (ψ i).2]; omega
+        omega
+  have hcs := qstate_cauchy_schwarz u v
+  rw [← hdiff] at hcs
+  have hdist_sq :
+      ((qNatDist (projNormSq M ψ) (projNormSq M φ) * qNatDist (projNormSq M ψ) (projNormSq M φ) : Nat) : Int) =
+      ((projNormSq M ψ : Int) - (projNormSq M φ : Int)) *
+      ((projNormSq M ψ : Int) - (projNormSq M φ : Int)) := by
+    unfold qNatDist
+    by_cases hle : projNormSq M φ ≤ projNormSq M ψ
+    · have hsub : ((projNormSq M ψ - projNormSq M φ : Nat) : Int) =
+          (projNormSq M ψ : Int) - (projNormSq M φ : Int) := Int.ofNat_sub hle
+      have h0 : projNormSq M φ - projNormSq M ψ = 0 := Nat.sub_eq_zero_of_le hle
+      rw [h0, Nat.add_zero]
+      push_cast; rw [hsub]
+    · have hlt : projNormSq M ψ ≤ projNormSq M φ := by omega
+      have hsub : ((projNormSq M φ - projNormSq M ψ : Nat) : Int) =
+          (projNormSq M φ : Int) - (projNormSq M ψ : Int) := Int.ofNat_sub hlt
+      have h0 : projNormSq M ψ - projNormSq M φ = 0 := Nat.sub_eq_zero_of_le hlt
+      rw [h0, Nat.zero_add]
+      push_cast; rw [hsub]
+      have hneg : ((projNormSq M φ : Int) - (projNormSq M ψ : Int)) =
+          -((projNormSq M ψ : Int) - (projNormSq M φ : Int)) := by omega
+      rw [hneg, Int.neg_mul_neg]
+  have hnat_cs :
+      qNatDist (projNormSq M ψ) (projNormSq M φ) * qNatDist (projNormSq M ψ) (projNormSq M φ) ≤
+      projNormSq M (qSub ψ φ) * projNormSq M (qAdd ψ φ) := by
+    have : (((qNatDist (projNormSq M ψ) (projNormSq M φ) * qNatDist (projNormSq M ψ) (projNormSq M φ) : Nat)) : Int) ≤
+        (((projNormSq M (qSub ψ φ) * projNormSq M (qAdd ψ φ) : Nat)) : Int) := by
+      rw [hdist_sq]
+      push_cast
+      exact hcs
+    omega
+  have hu_le : projNormSq M (qSub ψ φ) ≤ qNormSq (qSub ψ φ) := projNormSq_le_qNormSq M _
+  have hv_le : projNormSq M (qAdd ψ φ) ≤ 2 * qNormSq ψ + 2 * qNormSq φ :=
+    Nat.le_trans (projNormSq_le_qNormSq M _) (qNormSq_add_le ψ φ)
+  exact Nat.le_trans hnat_cs (Nat.mul_le_mul hu_le hv_le)
+
+/--
+**Theorem 63 (`quantum_o2h_measurement_advantage`):**
+End-to-end **First-Principles QROM O2H Measurement-Advantage Bound** over `ℤ[i]^N`:
+For ANY `q`-query quantum algorithm alternating arbitrary linear unitaries `U_0..U_{q-1}`
+with concrete quantum oracles `O_H` vs `O_G` agreeing outside `S`, and ANY measurement
+acceptance predicate `M : Fin N → Bool`:
+  `(qNatDist (projNormSq M ψ_H^(q)) (projNormSq M ψ_G^(q)))^2
+    ≤ 16 * q * qNormSq ψ₀ * ∑_{j < q} projNormSq S (ψ_H^(j))`.
+Dividing by `(qNormSq ψ₀)^2` yields `|Pr[A^H = 1] - Pr[A^G = 1]| ≤ 4 * √(q * ∑_{j<q} Pr[Find_j])`.
+-/
+theorem quantum_o2h_measurement_advantage {N : Nat}
+    (U : Nat → QUnitary N)
+    (permH invH permG invG : Fin N → Fin N)
+    (hLH : ∀ i, invH (permH i) = i) (hRH : ∀ j, permH (invH j) = j)
+    (hLG : ∀ i, invG (permG i) = i) (hRG : ∀ j, permG (invG j) = j)
+    (S M : Fin N → Bool)
+    (hAgree : ∀ i, S i = false → permH i = permG i)
+    (hInvH : ∀ i, S (permH i) = S i)
+    (hInvG : ∀ i, S (permG i) = S i)
+    (ψ₀ : QState N) (q : Nat) :
+    let O_H := oracleUnitary permH invH hLH hRH
+    let O_G := oracleUnitary permG invG hLG hRG
+    let Δ := qNatDist (projNormSq M (qRun U O_H ψ₀ q)) (projNormSq M (qRun U O_G ψ₀ q))
+    Δ * Δ ≤ 16 * q * qNormSq ψ₀ * finSumNat (fun j : Fin q => projNormSq S (qRun U O_H ψ₀ j.val)) := by
+  intro O_H O_G Δ
+  have hmeas := quantum_measurement_diff_bound M (qRun U O_H ψ₀ q) (qRun U O_G ψ₀ q)
+  rw [qRun_norm_preserving U O_H ψ₀ q, qRun_norm_preserving U O_G ψ₀ q] at hmeas
+  have h4 : 2 * qNormSq ψ₀ + 2 * qNormSq ψ₀ = 4 * qNormSq ψ₀ := by omega
+  rw [h4] at hmeas
+  have ho2h := quantum_o2h_first_principles U permH invH permG invG hLH hRH hLG hRG S hAgree hInvH hInvG ψ₀ q
+  have hmul := Nat.mul_le_mul_right (4 * qNormSq ψ₀) ho2h
+  have hstep := Nat.le_trans hmeas hmul
+  have hrew :
+      4 * q * finSumNat (fun j : Fin q => projNormSq S (qRun U O_H ψ₀ j.val)) * (4 * qNormSq ψ₀) =
+      16 * q * qNormSq ψ₀ * finSumNat (fun j : Fin q => projNormSq S (qRun U O_H ψ₀ j.val)) := by
+    have h1 : 4 * q * finSumNat (fun j : Fin q => projNormSq S (qRun U O_H ψ₀ j.val)) * (4 * qNormSq ψ₀) =
+        (4 * q * (4 * qNormSq ψ₀)) * finSumNat (fun j : Fin q => projNormSq S (qRun U O_H ψ₀ j.val)) := by
+      rw [Nat.mul_assoc, Nat.mul_comm (finSumNat _) (4 * qNormSq ψ₀), ← Nat.mul_assoc]
+    have h2 : 4 * q * (4 * qNormSq ψ₀) = 16 * q * qNormSq ψ₀ := by
+      rw [Nat.mul_assoc 4 q, ← Nat.mul_assoc q 4, Nat.mul_comm q 4, Nat.mul_assoc 4 q,
+          ← Nat.mul_assoc 4 4, ← Nat.mul_assoc]
+    rw [h1, h2]
+  exact hrew ▸ hstep
+
 end BipOVProof

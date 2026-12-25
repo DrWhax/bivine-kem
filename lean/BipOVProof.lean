@@ -17,7 +17,7 @@ import BipOVProof.QuantumO2H
 /-!
 # BipOVProof — Root Module
 
-Exports all 61 machine-checked theorems across 15 modules for standalone `BipOV-KEM v2` / `BipOV-PKE`
+Exports all 67 machine-checked theorems across 15 modules for standalone `BipOV-KEM v2` / `BipOV-PKE`
 and post-quantum Note 000067 (zero `sorry`, zero custom axioms):
   1. `MatrixAlg`: Bipartite KeyGen orthogonality & signal cancellation.
   2. `DualKernelRecovery`: Right/left-kernel exact recovery, uniqueness, FO equivalence.
@@ -36,7 +36,7 @@ and post-quantum Note 000067 (zero `sorry`, zero custom axioms):
  15. `QuantumO2H`: First-principles QROM One-Way-to-Hiding (Ambainis–Hamburg–Unruh) over concrete quantum superposition states `ℤ[i]^N`: unitary oracle norm preservation, oracle difference bound, finite Hilbert Cauchy–Schwarz, & exact `q`-query O2H squared-norm bound.
 -/
 
--- Complete axiom audit across all 61 theorems:
+-- Complete axiom audit across all 67 theorems:
 #print axioms BipOVProof.Mat.bipov_keygen_orthogonality
 #print axioms BipOVProof.Mat.bipov_projection_cancels_signal
 #print axioms BipOVProof.right_kernel_exact_recovery
@@ -98,3 +98,9 @@ and post-quantum Note 000067 (zero `sorry`, zero custom axioms):
 #print axioms BipOVProof.quantum_oracle_diff_bound
 #print axioms BipOVProof.quantum_sum_normSq_le
 #print axioms BipOVProof.quantum_o2h_first_principles
+#print axioms BipOVProof.quantum_measurement_diff_bound
+#print axioms BipOVProof.quantum_o2h_measurement_advantage
+#print axioms BipOVProof.qrom_fo_ind_cca2_from_first_principles_o2h
+#print axioms BipOVProof.refresh_and_isw_mul_1sni
+#print axioms BipOVProof.fermat_squaring_refresh_1sni_probing_secure
+#print axioms BipOVProof.sni_sequential_compose_1sni
