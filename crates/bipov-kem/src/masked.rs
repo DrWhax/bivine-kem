@@ -1402,6 +1402,61 @@ impl MaskedSecretKey {
         diff_acc
     }
 
+    /// First-order DPA-masked homomorphic share-integrity check used inside `decaps_masked_dfa`:
+    /// identical to `verify_share_mac_ct`, except `s_rej` is NEVER reconstructed in plaintext —
+    /// `(s_rej0, s_rej1)` is hashed directly via `MaskedShake256("BipOV-SREJ-MAC")` and checked
+    /// as a zero-syndrome `(com0 ^ s_rej_commit) ^ com1 == 0` (Wave-14 Attack-87 patch!).
+    fn verify_share_mac_masked(&self, mask_rng: &mut MaskRng) -> u8 {
+        let mut tl0 = mul_mac_rows(&self.mac_a_l, &self.s_l0);
+        share_barrier_slice(&tl0.data);
+        let mut tl1 = mul_mac_rows(&self.mac_a_l, &self.s_l1);
+        share_barrier_slice(&tl1.data);
+        let mut tr0 = mul_mac_rows(&self.mac_a_r, &self.s_r0);
+        share_barrier_slice(&tr0.data);
+        let mut tr1 = mul_mac_rows(&self.mac_a_r, &self.s_r1);
+        share_barrier_slice(&tr1.data);
+
+        let mut diff_acc: u8 = 0;
+        for i in 0..self.mac_t_l0.data.len() {
+            let g_l = mask_rng.next_fp();
+            let dl0 = share_barrier_fp(tl0.data[i] - self.mac_t_l0.data[i] + g_l);
+            let dl1 = share_barrier_fp(tl1.data[i] - self.mac_t_l1.data[i] - g_l);
+            let g_r = mask_rng.next_fp();
+            let dr0 = share_barrier_fp(tr0.data[i] - self.mac_t_r0.data[i] + g_r);
+            let dr1 = share_barrier_fp(tr1.data[i] - self.mac_t_r1.data[i] - g_r);
+            diff_acc |= (dl0 + dl1).value();
+            diff_acc |= (dr0 + dr1).value();
+        }
+
+        let mut mac_com = compute_mac_a_commit(&self.pk_hash, &self.mac_a_l, &self.mac_a_r);
+        for i in 0..32 {
+            diff_acc |= mac_com[i] ^ self.mac_a_commit[i];
+        }
+
+        let (mut com0, mut com1) = {
+            let mut xof = MaskedShake256::new(mask_rng);
+            xof.update_public(b"BipOV-SREJ-MAC", mask_rng);
+            xof.update_public(&self.pk_hash, mask_rng);
+            xof.update_masked(&self.s_rej0, &self.s_rej1, mask_rng);
+            xof.squeeze_32(mask_rng)
+        };
+        for i in 0..32 {
+            let m = (mask_rng.next_u64() & 0xFF) as u8;
+            let c0 = share_barrier_u8(com0[i] ^ self.s_rej_commit[i] ^ m);
+            let c1 = share_barrier_u8(com1[i] ^ m);
+            diff_acc |= c0 ^ c1;
+        }
+
+        tl0.zeroize();
+        tl1.zeroize();
+        tr0.zeroize();
+        tr1.zeroize();
+        zeroize_bytes(&mut mac_com);
+        zeroize_bytes(&mut com0);
+        zeroize_bytes(&mut com1);
+        diff_acc
+    }
+
     /// Re-randomize all additive/Boolean shares (including shared MAC tags!) in place
     /// using fresh entropy `refresh_seed`. Preserves all homomorphic MAC invariants (`Lean Theorem 39`).
     pub fn refresh_shares(&mut self, refresh_seed: &[u8; 32]) {
@@ -1423,20 +1478,30 @@ impl MaskedSecretKey {
         let mut d_rej = xof.squeeze_32();
 
         for i in 0..len {
-            self.s_l0.data[i] += d_l[i];
-            self.s_l1.data[i] -= d_l[i];
-            self.s_r0.data[i] += d_r[i];
-            self.s_r1.data[i] -= d_r[i];
+            self.s_l0.data[i] = share_barrier_fp(self.s_l0.data[i] + d_l[i]);
+            self.s_r0.data[i] = share_barrier_fp(self.s_r0.data[i] + d_r[i]);
+        }
+        share_barrier_slice(&self.s_l0.data);
+        share_barrier_slice(&self.s_r0.data);
+        for i in 0..len {
+            self.s_l1.data[i] = share_barrier_fp(self.s_l1.data[i] - d_l[i]);
+            self.s_r1.data[i] = share_barrier_fp(self.s_r1.data[i] - d_r[i]);
         }
         for i in 0..tlen {
-            self.mac_t_l0.data[i] += d_tl[i];
-            self.mac_t_l1.data[i] -= d_tl[i];
-            self.mac_t_r0.data[i] += d_tr[i];
-            self.mac_t_r1.data[i] -= d_tr[i];
+            self.mac_t_l0.data[i] = share_barrier_fp(self.mac_t_l0.data[i] + d_tl[i]);
+            self.mac_t_r0.data[i] = share_barrier_fp(self.mac_t_r0.data[i] + d_tr[i]);
+        }
+        share_barrier_slice(&self.mac_t_l0.data);
+        share_barrier_slice(&self.mac_t_r0.data);
+        for i in 0..tlen {
+            self.mac_t_l1.data[i] = share_barrier_fp(self.mac_t_l1.data[i] - d_tl[i]);
+            self.mac_t_r1.data[i] = share_barrier_fp(self.mac_t_r1.data[i] - d_tr[i]);
         }
         for i in 0..32 {
-            self.s_rej0[i] ^= d_rej[i];
-            self.s_rej1[i] ^= d_rej[i];
+            self.s_rej0[i] = share_barrier_u8(self.s_rej0[i] ^ d_rej[i]);
+        }
+        for i in 0..32 {
+            self.s_rej1[i] = share_barrier_u8(self.s_rej1[i] ^ d_rej[i]);
         }
 
         zeroize_fp(&mut d_l);
@@ -1866,8 +1931,11 @@ fn decaps_masked_dfa_inner(
     let o = params.o;
     let t = params.kernel_vecs_for_solve();
 
-    // DFA Layer 1: Constant-time homomorphic share-MAC check BEFORE touching secrets!
-    let mac_syndrome = msk.verify_share_mac_ct();
+    let mut mask_rng = MaskRng::new(params.id, fresh_entropy);
+
+    // DFA Layer 1: Constant-time DPA-masked homomorphic share-MAC check BEFORE touching secrets!
+    // Uses `MaskedShake256("BipOV-SREJ-MAC")` so `s_rej` is NEVER reconstructed in plaintext!
+    let mac_syndrome = msk.verify_share_mac_masked(&mut mask_rng);
     if mac_syndrome != 0 {
         return Err(FaultError::ShareIntegrityFault);
     }
@@ -1879,8 +1947,6 @@ fn decaps_masked_dfa_inner(
     rng.update(b"BipOV-MASK-DECAPS");
     rng.update(&[params.id]);
     rng.update(fresh_entropy);
-
-    let mut mask_rng = MaskRng::new(params.id, fresh_entropy);
 
     // Compute implicit rejection key `(ss_rej0, ss_rej1)` via MaskedShake256 — NEVER unmask `s_rej`!
     let (mut ss_rej0, mut ss_rej1) = {
@@ -2615,8 +2681,8 @@ fn decaps_masked_dfa_inner(
         out_b[i] = out_b0[i] ^ out_b1[i];
     }
 
-    // Re-verify homomorphic share MAC before refreshing (catches late faults!)
-    let late_mac = msk.verify_share_mac_ct();
+    // Re-verify homomorphic share MAC (masked!) before refreshing (catches late faults without unmasking s_rej!)
+    let late_mac = msk.verify_share_mac_masked(&mut mask_rng);
     let sel_mismatch = !ct_eq_bytes(&out_a, &out_b) || fo_glitch_syn != 0;
 
     // Refresh persistent secret shares (and shared MAC tags) before returning!
