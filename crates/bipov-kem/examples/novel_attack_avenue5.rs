@@ -7,6 +7,8 @@
 //!   5C. Partial-Key Exposure / Leakage-Resilience Audit on BipOV (how many leaked basis vectors
 //!       of O_L / O_R are needed to trigger linear key recovery, verifying exact K*d_L >= v).
 
+#![allow(clippy::needless_range_loop)]
+
 use std::time::Instant;
 
 use bipov_kem::field::Fp;

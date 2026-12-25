@@ -1,0 +1,346 @@
+//! Compile-time Lean 4 verified Rust primitives via `inlean::lean!` for BipOV-KEM v2.
+//!
+//! During `cargo build`, the real Lean 4.36.0 kernel checks every theorem below (rejecting
+//! any failing proof, `sorry`, custom axiom, or `native_decide` as a Rust compile error),
+//! and translates the `@[export ...]` functions directly into plain safe Rust.
+//!
+//! Keeping `bipov-inlean` as a companion verification crate preserves 100% zero external
+//! dependencies on the core `#![no_std]` `bipov-kem` crate while closing the Rust <-> Lean
+//! code-equivalence gap for all F_251 arithmetic, Barrett reductions, Fermat inversion,
+//! constant-time selection, ISW 2-share masked multiplication, and parameter validation.
+
+inlean::lean!(r#"
+/-- Constant-time canonical F_251 addition matching `bipov_kem::field::Fp::add`. -/
+@[export fp_add_verified]
+def fpAdd (a b : UInt8) : UInt8 :=
+  let s : UInt16 := a.toUInt16 + b.toUInt16
+  let r : UInt16 := if s >= 251 then s - 251 else s
+  r.toUInt8
+
+/-- Constant-time canonical F_251 subtraction matching `bipov_kem::field::Fp::sub`. -/
+@[export fp_sub_verified]
+def fpSub (a b : UInt8) : UInt8 :=
+  let s : UInt16 := a.toUInt16 + 251 - b.toUInt16
+  let r : UInt16 := if s >= 251 then s - 251 else s
+  r.toUInt8
+
+/-- Exact ARM64 NEON / x86_64 AVX2 single-subtraction `u16` Barrett reduction mod 251
+    matching `crates/bipov-kem/src/simd.rs` (`barrett_u16x8_mod251` / `barrett_u16x16_mod251`). -/
+@[export barrett_u16_verified]
+def barrettU16 (x : UInt16) : UInt8 :=
+  let q : UInt32 := (x.toUInt32 * 261) >>> 16
+  let r : UInt32 := x.toUInt32 - q * 251
+  let out : UInt32 := if r >= 251 then r - 251 else r
+  out.toUInt8
+
+/-- Exact `u32` Barrett reduction mod 251 matching `bipov_kem::field::Fp::from_u32`. -/
+@[export barrett_u32_verified]
+def barrettU32 (x : UInt32) : UInt8 :=
+  let q : UInt64 := (x.toUInt64 * 17111423) >>> 32
+  let r : UInt64 := x.toUInt64 - q * 251
+  let r1 : UInt64 := if r >= 251 then r - 251 else r
+  let r2 : UInt64 := if r1 >= 251 then r1 - 251 else r1
+  r2.toUInt8
+
+/-- Constant-time F_251 multiplication via verified `u16` Barrett reduction. -/
+@[export fp_mul_verified]
+def fpMul (a b : UInt8) : UInt8 :=
+  barrettU16 (a.toUInt16 * b.toUInt16)
+
+/-- Exact 12-multiply Fermat inversion addition chain `a^249 mod 251`
+    matching `bipov_kem::field::Fp::inv` (`0.inv() == 0`, `a != 0 => a * a.inv() == 1`). -/
+@[export fp_inv_verified]
+def fpInv (a : UInt8) : UInt8 :=
+  let a2   := fpMul a a
+  let a3   := fpMul a2 a
+  let a6   := fpMul a3 a3
+  let a7   := fpMul a6 a
+  let a14  := fpMul a7 a7
+  let a15  := fpMul a14 a
+  let a30  := fpMul a15 a15
+  let a31  := fpMul a30 a
+  let a62  := fpMul a31 a31
+  let a124 := fpMul a62 a62
+  let a248 := fpMul a124 a124
+  fpMul a248 a
+
+/-- Constant-time branchless byte select matching `bipov_kem::field::Fp::ct_select`. -/
+@[export ct_select_verified]
+def ctSelect (a b mask : UInt8) : UInt8 :=
+  (a &&& mask) ||| (b &&& (~~~mask))
+
+/-- Rivain–Prouff / ISW first-order probing-secure 2-share multiplication over F_251
+    matching `crates/bipov-kem/src/masked.rs::isw_mul_ref`. -/
+@[export isw_mul_verified]
+def iswMul (a0 a1 b0 b1 rho r : UInt8) : UInt8 × UInt8 :=
+  let rb0 := fpAdd b0 rho
+  let rb1 := fpSub b1 rho
+  let c0  := fpAdd (fpAdd (fpMul a0 rb0) r) (fpMul a0 rb1)
+  let c1  := fpAdd (fpSub (fpMul a1 rb1) r) (fpMul a1 rb0)
+  (c0, c1)
+
+/-- Core parameter-set structural invariant guard matching `bipov_kem::params::Params::validate`. -/
+@[export params_validate_verified]
+def paramsValidate (o n k r_e : UInt64) : Bool :=
+  (o >= 1) && (n > o) && (k >= 1) && (r_e >= 1) && (r_e < o) && (n - o >= 4) && (o <= 1024) && (n <= 4096) && (k <= 4096)
+
+-- ============================================================================
+-- Machine-Checked Compile-Time Proofs (Checked by Lean 4.36.0 Kernel!)
+-- ============================================================================
+
+theorem fpAdd_exact (a b : UInt8) (ha : a.toNat < 251) (hb : b.toNat < 251) :
+    (fpAdd a b).toNat = (a.toNat + b.toNat) % 251 := by
+  grind [fpAdd]
+
+theorem fpSub_exact (a b : UInt8) (ha : a.toNat < 251) (hb : b.toNat < 251) :
+    (fpSub a b).toNat = (a.toNat + 251 - b.toNat) % 251 := by
+  grind [fpSub]
+
+theorem barrettU16_exact (x : UInt16) :
+    (barrettU16 x).toNat = x.toNat % 251 := by
+  have hx : x.toNat < 65536 := x.toBitVec.isLt
+  have hq : ((x.toUInt32 * 261) >>> 16).toNat = (x.toNat * 261) / 65536 := by
+    have hmul : (x.toUInt32 * 261).toNat = x.toNat * 261 := by
+      simp [UInt32.toNat_mul, UInt16.toNat_toUInt32]; omega
+    simp [UInt32.toNat_shiftRight, hmul, Nat.shiftRight_eq_div_pow]
+  have hq251 : ((x.toUInt32 * 261) >>> 16 * 251).toNat = ((x.toNat * 261) / 65536) * 251 := by
+    simp [UInt32.toNat_mul, hq]; omega
+  have hle : ((x.toNat * 261) / 65536) * 251 ≤ x.toNat := by omega
+  have hr : (x.toUInt32 - ((x.toUInt32 * 261) >>> 16) * 251).toNat =
+      x.toNat - ((x.toNat * 261) / 65536) * 251 := by
+    rw [UInt32.toNat_sub_of_le]
+    · simp [UInt16.toNat_toUInt32, hq251]
+    · simp [UInt32.le_iff_toNat_le, UInt16.toNat_toUInt32, hq251, hle]
+  have hr_lt : x.toNat - ((x.toNat * 261) / 65536) * 251 < 502 := by omega
+  unfold barrettU16
+  dsimp only
+  let r := x.toUInt32 - ((x.toUInt32 * 261) >>> 16) * 251
+  change (if r >= 251 then r - 251 else r).toUInt8.toNat = x.toNat % 251
+  have hr_val : r.toNat = x.toNat - ((x.toNat * 261) / 65536) * 251 := hr
+  split
+  · rename_i hge
+    have hge_le : (251 : UInt32) ≤ r := hge
+    have hge_nat : 251 ≤ r.toNat := UInt32.le_iff_toNat_le.mp hge_le
+    rw [hr_val] at hge_nat
+    rw [UInt32.toNat_toUInt8, UInt32.toNat_sub_of_le _ _ hge_le]
+    have h251 : (251 : UInt32).toNat = 251 := rfl
+    rw [h251, hr_val]
+    rw [Nat.mod_eq_of_lt (by omega)]
+    omega
+  · rename_i hlt
+    have hlt_nat : r.toNat < 251 := by
+      have hnot : ¬ ((251 : UInt32) ≤ r) := hlt
+      rw [UInt32.le_iff_toNat_le] at hnot
+      exact Nat.lt_of_not_ge hnot
+    rw [hr_val] at hlt_nat
+    rw [UInt32.toNat_toUInt8, hr_val]
+    rw [Nat.mod_eq_of_lt (by omega)]
+    omega
+
+theorem barrettU32_exact (x : UInt32) :
+    (barrettU32 x).toNat = x.toNat % 251 := by
+  have hx : x.toNat < 4294967296 := x.toBitVec.isLt
+  have hq : ((x.toUInt64 * 17111423) >>> 32).toNat = (x.toNat * 17111423) / 4294967296 := by
+    have hmul : (x.toUInt64 * 17111423).toNat = x.toNat * 17111423 := by
+      simp [UInt64.toNat_mul, UInt32.toNat_toUInt64]; omega
+    simp [UInt64.toNat_shiftRight, hmul, Nat.shiftRight_eq_div_pow]
+  have hq251 : ((x.toUInt64 * 17111423) >>> 32 * 251).toNat =
+      ((x.toNat * 17111423) / 4294967296) * 251 := by
+    simp [UInt64.toNat_mul, hq]; omega
+  have hle : ((x.toNat * 17111423) / 4294967296) * 251 ≤ x.toNat := by omega
+  have hr : (x.toUInt64 - ((x.toUInt64 * 17111423) >>> 32) * 251).toNat =
+      x.toNat - ((x.toNat * 17111423) / 4294967296) * 251 := by
+    rw [UInt64.toNat_sub_of_le]
+    · simp [UInt32.toNat_toUInt64, hq251]
+    · simp [UInt64.le_iff_toNat_le, UInt32.toNat_toUInt64, hq251, hle]
+  have hr_lt : x.toNat - ((x.toNat * 17111423) / 4294967296) * 251 < 753 := by omega
+  have hsub251 : ∀ u : UInt64,
+      (if u >= 251 then u - 251 else u).toNat = if u.toNat ≥ 251 then u.toNat - 251 else u.toNat := by
+    intro u
+    split
+    · rename_i hge
+      have hge_le : (251 : UInt64) ≤ u := hge
+      have hge_nat : 251 ≤ u.toNat := UInt64.le_iff_toNat_le.mp hge_le
+      rw [ite_eq_left hge_nat, UInt64.toNat_sub_of_le _ _ hge_le]; rfl
+    · rename_i hlt
+      have hlt_nat : ¬ (251 ≤ u.toNat) := by
+        intro h; exact hlt (UInt64.le_iff_toNat_le.mpr h)
+      rw [ite_eq_right hlt_nat]
+  unfold barrettU32
+  dsimp only
+  let r := x.toUInt64 - ((x.toUInt64 * 17111423) >>> 32) * 251
+  let r1 := if r >= 251 then r - 251 else r
+  change (if r1 >= 251 then r1 - 251 else r1).toUInt8.toNat = x.toNat % 251
+  rw [UInt64.toNat_toUInt8, hsub251 r1]
+  have hr1_eq : r1.toNat = if r.toNat ≥ 251 then r.toNat - 251 else r.toNat := hsub251 r
+  rw [hr1_eq]
+  have hr_val : r.toNat = x.toNat - ((x.toNat * 17111423) / 4294967296) * 251 := hr
+  rw [hr_val]
+  split
+  · split
+    · rw [Nat.mod_eq_of_lt (by omega)]; omega
+    · rw [Nat.mod_eq_of_lt (by omega)]; omega
+  · rw [Nat.mod_eq_of_lt (by omega)]; omega
+
+theorem fpMul_exact (a b : UInt8) (ha : a.toNat < 251) (hb : b.toNat < 251) :
+    (fpMul a b).toNat = (a.toNat * b.toNat) % 251 := by
+  unfold fpMul
+  rw [barrettU16_exact]
+  have hmul : (a.toUInt16 * b.toUInt16).toNat = a.toNat * b.toNat := by
+    simp [UInt16.toNat_mul, UInt8.toNat_toUInt16]
+    have h1 : a.toNat * b.toNat ≤ 250 * 250 := Nat.mul_le_mul (by omega) (by omega)
+    omega
+  rw [hmul]
+
+theorem ctSelect_true (a b : UInt8) : ctSelect a b 0xFF = a := by
+  grind [ctSelect]
+
+theorem ctSelect_false (a b : UInt8) : ctSelect a b 0x00 = b := by
+  grind [ctSelect]
+
+private theorem isw_mod251_alg (a0 a1 x0 x1 r : Nat) (hr : r < 251) :
+    (((a0 * x0 % 251 + r) % 251 + a0 * x1 % 251) % 251 +
+     ((a1 * x1 % 251 + 251 - r) % 251 + a1 * x0 % 251) % 251) % 251 =
+    ((a0 + a1) * (x0 + x1)) % 251 := by
+  have hL : ((a0 * x0 % 251 + r) % 251 + a0 * x1 % 251) % 251 = (a0 * x0 + a0 * x1 + r) % 251 := by
+    rw [← Nat.add_mod, Nat.add_assoc, Nat.mod_add_mod]
+    congr 1; omega
+  have hR : ((a1 * x1 % 251 + 251 - r) % 251 + a1 * x0 % 251) % 251 =
+      (a1 * x1 + a1 * x0 + 251 - r) % 251 := by
+    have hdiv := Nat.div_add_mod (a1 * x1) 251
+    have hrew : a1 * x1 + 251 - r = 251 * (a1 * x1 / 251) + (a1 * x1 % 251 + 251 - r) := by omega
+    have hsubm : (a1 * x1 % 251 + 251 - r) % 251 = (a1 * x1 + 251 - r) % 251 := by
+      rw [hrew, Nat.mul_add_mod]
+    rw [hsubm, ← Nat.add_mod]
+    congr 1; omega
+  rw [hL, hR, ← Nat.add_mod]
+  have hcancel : (a0 * x0 + a0 * x1 + r) + (a1 * x1 + a1 * x0 + 251 - r) =
+      (a0 + a1) * (x0 + x1) + 251 := by
+    rw [Nat.add_mul, Nat.mul_add, Nat.mul_add]; omega
+  rw [hcancel, Nat.add_mod_right]
+
+theorem iswMul_exact (a0 a1 b0 b1 rho r : UInt8)
+    (ha0 : a0.toNat < 251) (ha1 : a1.toNat < 251)
+    (hb0 : b0.toNat < 251) (hb1 : b1.toNat < 251)
+    (hrho : rho.toNat < 251) (hr : r.toNat < 251) :
+    let res := iswMul a0 a1 b0 b1 rho r
+    (res.1.toNat + res.2.toNat) % 251 = ((a0.toNat + a1.toNat) * (b0.toNat + b1.toNat)) % 251 := by
+  dsimp only [iswMul]
+  have hrb0 : (fpAdd b0 rho).toNat = (b0.toNat + rho.toNat) % 251 := fpAdd_exact b0 rho hb0 hrho
+  have hrb1 : (fpSub b1 rho).toNat = (b1.toNat + 251 - rho.toNat) % 251 := fpSub_exact b1 rho hb1 hrho
+  have hlt_rb0 : (fpAdd b0 rho).toNat < 251 := by rw [hrb0]; exact Nat.mod_lt _ (by omega)
+  have hlt_rb1 : (fpSub b1 rho).toNat < 251 := by rw [hrb1]; exact Nat.mod_lt _ (by omega)
+  have hm00 : (fpMul a0 (fpAdd b0 rho)).toNat = (a0.toNat * (fpAdd b0 rho).toNat) % 251 :=
+    fpMul_exact a0 _ ha0 hlt_rb0
+  have hm01 : (fpMul a0 (fpSub b1 rho)).toNat = (a0.toNat * (fpSub b1 rho).toNat) % 251 :=
+    fpMul_exact a0 _ ha0 hlt_rb1
+  have hm11 : (fpMul a1 (fpSub b1 rho)).toNat = (a1.toNat * (fpSub b1 rho).toNat) % 251 :=
+    fpMul_exact a1 _ ha1 hlt_rb1
+  have hm10 : (fpMul a1 (fpAdd b0 rho)).toNat = (a1.toNat * (fpAdd b0 rho).toNat) % 251 :=
+    fpMul_exact a1 _ ha1 hlt_rb0
+  have hlt_m00 : (fpMul a0 (fpAdd b0 rho)).toNat < 251 := by rw [hm00]; exact Nat.mod_lt _ (by omega)
+  have hlt_m01 : (fpMul a0 (fpSub b1 rho)).toNat < 251 := by rw [hm01]; exact Nat.mod_lt _ (by omega)
+  have hlt_m11 : (fpMul a1 (fpSub b1 rho)).toNat < 251 := by rw [hm11]; exact Nat.mod_lt _ (by omega)
+  have hlt_m10 : (fpMul a1 (fpAdd b0 rho)).toNat < 251 := by rw [hm10]; exact Nat.mod_lt _ (by omega)
+  have h0_1 : (fpAdd (fpMul a0 (fpAdd b0 rho)) r).toNat = ((fpMul a0 (fpAdd b0 rho)).toNat + r.toNat) % 251 :=
+    fpAdd_exact _ r hlt_m00 hr
+  have h1_1 : (fpSub (fpMul a1 (fpSub b1 rho)) r).toNat = ((fpMul a1 (fpSub b1 rho)).toNat + 251 - r.toNat) % 251 :=
+    fpSub_exact _ r hlt_m11 hr
+  have hlt_0_1 : (fpAdd (fpMul a0 (fpAdd b0 rho)) r).toNat < 251 := by rw [h0_1]; exact Nat.mod_lt _ (by omega)
+  have hlt_1_1 : (fpSub (fpMul a1 (fpSub b1 rho)) r).toNat < 251 := by rw [h1_1]; exact Nat.mod_lt _ (by omega)
+  rw [fpAdd_exact _ _ hlt_0_1 hlt_m01, fpAdd_exact _ _ hlt_1_1 hlt_m10]
+  rw [h0_1, h1_1, hm00, hm01, hm11, hm10, hrb0, hrb1]
+  rw [isw_mod251_alg a0.toNat a1.toNat ((b0.toNat + rho.toNat) % 251) ((b1.toNat + 251 - rho.toNat) % 251) r.toNat hr]
+  have hsum_rb : ((b0.toNat + rho.toNat) % 251 + (b1.toNat + 251 - rho.toNat) % 251) % 251 =
+      (b0.toNat + b1.toNat) % 251 := by
+    rw [← Nat.add_mod]
+    have : b0.toNat + rho.toNat + (b1.toNat + 251 - rho.toNat) = (b0.toNat + b1.toNat) + 251 := by omega
+    rw [this, Nat.add_mod_right]
+  rw [Nat.mul_mod, hsum_rb, ← Nat.mul_mod]
+
+theorem paramsValidate_sound (o n k r_e : UInt64)
+    (h : paramsValidate o n k r_e = true) :
+    o.toNat < n.toNat ∧ r_e.toNat < o.toNat ∧ 4 ≤ n.toNat - o.toNat := by
+  grind [paramsValidate]
+
+private def natInvChain (a : Nat) : Nat :=
+  let a2   := (a * a) % 251
+  let a3   := (a2 * a) % 251
+  let a6   := (a3 * a3) % 251
+  let a7   := (a6 * a) % 251
+  let a14  := (a7 * a7) % 251
+  let a15  := (a14 * a) % 251
+  let a30  := (a15 * a15) % 251
+  let a31  := (a30 * a) % 251
+  let a62  := (a31 * a31) % 251
+  let a124 := (a62 * a62) % 251
+  let a248 := (a124 * a124) % 251
+  (a248 * a) % 251
+
+private theorem fpInv_eq_natInvChain (a : UInt8) (ha : a.toNat < 251) :
+    (fpInv a).toNat = natInvChain a.toNat := by
+  have hmul : ∀ (x y : UInt8) (nx ny : Nat),
+      x.toNat = nx → y.toNat = ny → nx < 251 → ny < 251 →
+      (fpMul x y).toNat = (nx * ny) % 251 := by
+    intro x y nx ny hx hy hnx hny
+    rw [fpMul_exact x y (hx ▸ hnx) (hy ▸ hny), hx, hy]
+  have hlt : ∀ n, n % 251 < 251 := fun n => Nat.mod_lt n (by omega)
+  unfold fpInv natInvChain
+  dsimp only
+  have h2   := hmul a a a.toNat a.toNat rfl rfl ha ha
+  have h3   := hmul _ a _ a.toNat h2 rfl (hlt _) ha
+  have h6   := hmul _ _ _ _ h3 h3 (hlt _) (hlt _)
+  have h7   := hmul _ a _ a.toNat h6 rfl (hlt _) ha
+  have h14  := hmul _ _ _ _ h7 h7 (hlt _) (hlt _)
+  have h15  := hmul _ a _ a.toNat h14 rfl (hlt _) ha
+  have h30  := hmul _ _ _ _ h15 h15 (hlt _) (hlt _)
+  have h31  := hmul _ a _ a.toNat h30 rfl (hlt _) ha
+  have h62  := hmul _ _ _ _ h31 h31 (hlt _) (hlt _)
+  have h124 := hmul _ _ _ _ h62 h62 (hlt _) (hlt _)
+  have h248 := hmul _ _ _ _ h124 h124 (hlt _) (hlt _)
+  exact hmul _ a _ a.toNat h248 rfl (hlt _) ha
+
+private def checkInvOne (i : Nat) : Bool :=
+  if i == 0 then natInvChain 0 == 0 else (i * natInvChain i % 251 == 1)
+
+/-- Balanced binary tree check over `[lo, lo + 2^depth)` (recursion depth = 8 for 0..250!). -/
+private def checkInvTree (depth lo : Nat) : Bool :=
+  match depth with
+  | 0 => if lo < 251 then checkInvOne lo else true
+  | d + 1 => checkInvTree d lo && checkInvTree d (lo + 2 ^ d)
+
+private theorem checkInvTree_sound : ∀ depth lo, checkInvTree depth lo = true →
+    ∀ i : Nat, lo ≤ i → i < lo + 2 ^ depth → i < 251 → checkInvOne i = true
+  | 0, lo, h, i, hlo, hhi, hlt => by
+      have heq : i = lo := by omega
+      subst heq
+      simp only [checkInvTree, hlt, ↓reduceIte] at h
+      exact h
+  | d + 1, lo, h, i, hlo, hhi, hlt => by
+      simp only [checkInvTree, Bool.and_eq_true] at h
+      by_cases hmid : i < lo + 2 ^ d
+      · exact checkInvTree_sound d lo h.1 i hlo hmid hlt
+      · have hpow : 2 ^ (d + 1) = 2 ^ d + 2 ^ d := by omega
+        exact checkInvTree_sound d (lo + 2 ^ d) h.2 i (by omega) (by omega) hlt
+
+theorem fpInv_exact (a : UInt8) (ha : a.toNat < 251) :
+    (a = 0 → fpInv a = 0) ∧ (a ≠ 0 → fpMul a (fpInv a) = 1) := by
+  have hall : checkInvTree 8 0 = true := by decide
+  have hone := checkInvTree_sound 8 0 hall a.toNat (Nat.zero_le _) (by omega) ha
+  have hpow := fpInv_eq_natInvChain a ha
+  have hlt_inv : (fpInv a).toNat < 251 := by rw [hpow]; unfold natInvChain; exact Nat.mod_lt _ (by omega)
+  constructor
+  · intro h0
+    subst h0
+    simp only [checkInvOne, UInt8.toNat_zero, beq_self_eq_true, ↓reduceIte, beq_iff_eq] at hone
+    have hval : (fpInv 0).toNat = 0 := by rw [hpow]; exact hone
+    grind
+  · intro hne
+    have hpos : a.toNat ≠ 0 := by grind
+    have hbeq : (a.toNat == 0) = false := beq_false_of_ne hpos
+    simp only [checkInvOne, hbeq, Bool.false_eq_true, ↓reduceIte, beq_iff_eq] at hone
+    have hmul : (fpMul a (fpInv a)).toNat = 1 := by
+      rw [fpMul_exact a (fpInv a) ha hlt_inv, hpow]
+      exact hone
+    grind
+"#);

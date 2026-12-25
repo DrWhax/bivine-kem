@@ -342,68 +342,110 @@ impl Ciphertext {
 
 impl ExpandedPublicKey {
     /// Expand all `K` public matrices `M_0..M_{K-1}` once via 4-way SIMD `Shake128x4`
-    /// (true 4-lane AVX2 on `x86_64`, 2x ARMv8.2-A hardware SHA3 on `aarch64`).
+    /// (true 4-lane AVX2 on `x86_64`, 2x ARMv8.2-A hardware SHA3 on `aarch64`),
+    /// automatically parallelized across CPU cores via zero-dependency `std::thread::scope`
+    /// when `std` is enabled and `K >= 64`. 100% bit-exact to sequential expansion.
     pub fn from_pk(pk: &PublicKey) -> Self {
         let params = pk.params;
         assert!(params.validate(), "invalid BipOV-KEM parameter set");
         let n = params.n;
         let v = params.v();
         let o = params.o;
-        let mut ms = Vec::with_capacity(params.k);
-        let mut l = [
-            vec![Fp::ZERO; v * v],
-            vec![Fp::ZERO; v * v],
-            vec![Fp::ZERO; v * v],
-            vec![Fp::ZERO; v * v],
-        ];
-        let mut p = [
-            vec![Fp::ZERO; v * o],
-            vec![Fp::ZERO; v * o],
-            vec![Fp::ZERO; v * o],
-            vec![Fp::ZERO; v * o],
-        ];
-        let mut q = [
-            vec![Fp::ZERO; o * v],
-            vec![Fp::ZERO; o * v],
-            vec![Fp::ZERO; o * v],
-            vec![Fp::ZERO; o * v],
-        ];
 
-        let assemble = |lb: &[Fp], pb: &[Fp], qb: &[Fp], r_blk: &[Fp]| -> Matrix {
-            let mut m = Matrix::zeros(n, n);
-            for row in 0..v {
-                let dst = m.row_mut(row);
-                dst[..v].copy_from_slice(&lb[row * v..(row + 1) * v]);
-                dst[v..].copy_from_slice(&pb[row * o..(row + 1) * o]);
+        let expand_range = |start: usize, end: usize| -> Vec<Matrix> {
+            let mut out = Vec::with_capacity(end - start);
+            let mut l = [
+                vec![Fp::ZERO; v * v],
+                vec![Fp::ZERO; v * v],
+                vec![Fp::ZERO; v * v],
+                vec![Fp::ZERO; v * v],
+            ];
+            let mut p = [
+                vec![Fp::ZERO; v * o],
+                vec![Fp::ZERO; v * o],
+                vec![Fp::ZERO; v * o],
+                vec![Fp::ZERO; v * o],
+            ];
+            let mut q = [
+                vec![Fp::ZERO; o * v],
+                vec![Fp::ZERO; o * v],
+                vec![Fp::ZERO; o * v],
+                vec![Fp::ZERO; o * v],
+            ];
+            let assemble = |lb: &[Fp], pb: &[Fp], qb: &[Fp], r_blk: &[Fp]| -> Matrix {
+                let mut m = Matrix::zeros(n, n);
+                for row in 0..v {
+                    let dst = m.row_mut(row);
+                    dst[..v].copy_from_slice(&lb[row * v..(row + 1) * v]);
+                    dst[v..].copy_from_slice(&pb[row * o..(row + 1) * o]);
+                }
+                for row in 0..o {
+                    let dst = m.row_mut(v + row);
+                    dst[..v].copy_from_slice(&qb[row * v..(row + 1) * v]);
+                    dst[v..].copy_from_slice(&r_blk[row * o..(row + 1) * o]);
+                }
+                m
+            };
+
+            let mut idx = start;
+            while idx + 3 < end {
+                expand_public_blocks_x4(
+                    params,
+                    &pk.pk_seed,
+                    [idx, idx + 1, idx + 2, idx + 3],
+                    &mut l,
+                    &mut p,
+                    &mut q,
+                );
+                for lane in 0..4 {
+                    out.push(assemble(&l[lane], &p[lane], &q[lane], pk.r_block_slice(idx + lane)));
+                }
+                idx += 4;
             }
-            for row in 0..o {
-                let dst = m.row_mut(v + row);
-                dst[..v].copy_from_slice(&qb[row * v..(row + 1) * v]);
-                dst[v..].copy_from_slice(&r_blk[row * o..(row + 1) * o]);
+            while idx < end {
+                expand_public_blocks(params, &pk.pk_seed, idx, &mut l[0], &mut p[0], &mut q[0]);
+                out.push(assemble(&l[0], &p[0], &q[0], pk.r_block_slice(idx)));
+                idx += 1;
             }
-            m
+            out
         };
 
-        let mut idx = 0;
-        while idx + 3 < params.k {
-            expand_public_blocks_x4(
-                params,
-                &pk.pk_seed,
-                [idx, idx + 1, idx + 2, idx + 3],
-                &mut l,
-                &mut p,
-                &mut q,
-            );
-            for lane in 0..4 {
-                ms.push(assemble(&l[lane], &p[lane], &q[lane], pk.r_block_slice(idx + lane)));
+        #[cfg(feature = "std")]
+        let ms = {
+            let nthreads = if params.k >= 64 {
+                std::thread::available_parallelism()
+                    .map(|n| n.get())
+                    .unwrap_or(1)
+                    .min(params.k / 16)
+                    .max(1)
+            } else {
+                1
+            };
+            if nthreads > 1 {
+                let chunk = params.k.div_ceil(nthreads).div_ceil(4) * 4;
+                let mut ms = Vec::with_capacity(params.k);
+                std::thread::scope(|s| {
+                    let mut handles = Vec::with_capacity(nthreads);
+                    let mut start = 0;
+                    while start < params.k {
+                        let end = core::cmp::min(start + chunk, params.k);
+                        let f = &expand_range;
+                        handles.push(s.spawn(move || f(start, end)));
+                        start = end;
+                    }
+                    for h in handles {
+                        ms.extend(h.join().expect("ExpandedPublicKey worker panicked"));
+                    }
+                });
+                ms
+            } else {
+                expand_range(0, params.k)
             }
-            idx += 4;
-        }
-        while idx < params.k {
-            expand_public_blocks(params, &pk.pk_seed, idx, &mut l[0], &mut p[0], &mut q[0]);
-            ms.push(assemble(&l[0], &p[0], &q[0], pk.r_block_slice(idx)));
-            idx += 1;
-        }
+        };
+
+        #[cfg(not(feature = "std"))]
+        let ms = expand_range(0, params.k);
+
         Self {
             params,
             pk_hash: pk.hash(),
@@ -571,114 +613,154 @@ pub fn keygen_deterministic(params: Params, seed: &[u8; 32]) -> (PublicKey, Secr
     let mut sr_t = s_r.transpose(); // o x v
 
     // Compute R_i = -((S_L^T * L_i + Q_i) * S_R + S_L^T * P_i) for i = 0..K
-    // Uses 4-way SIMD `expand_public_blocks_x4` (AVX2 4-lane on x86_64, 2x ARMv8.2 SHA3 on aarch64).
+    // Uses 4-way SIMD `expand_public_blocks_x4` (AVX2 4-lane on x86_64, 2x ARMv8.2 SHA3 on aarch64),
+    // automatically parallelized across CPU cores via zero-dependency `std::thread::scope` when
+    // `std` is enabled and `K >= 64`. 100% bit-exact to sequential execution; every worker scrubs
+    // its own scratch buffers before returning.
     let mut r_blocks = vec![Fp::ZERO; params.k * o * o];
-    let mut l_b = [
-        vec![Fp::ZERO; v * v],
-        vec![Fp::ZERO; v * v],
-        vec![Fp::ZERO; v * v],
-        vec![Fp::ZERO; v * v],
-    ];
-    let mut p_b = [
-        vec![Fp::ZERO; v * o],
-        vec![Fp::ZERO; v * o],
-        vec![Fp::ZERO; v * o],
-        vec![Fp::ZERO; v * o],
-    ];
-    let mut q_b = [
-        vec![Fp::ZERO; o * v],
-        vec![Fp::ZERO; o * v],
-        vec![Fp::ZERO; o * v],
-        vec![Fp::ZERO; o * v],
-    ];
-    let mut tmp_ov = vec![Fp::ZERO; o * v];
-    let mut acc_v = vec![0u32; v];
-    let mut acc_o = vec![0u32; o];
 
-    let process_one = |idx: usize,
-                       l_buf: &[Fp],
-                       p_buf: &[Fp],
-                       q_buf: &[Fp],
-                       tmp_ov: &mut [Fp],
-                       acc_v: &mut [u32],
-                       acc_o: &mut [u32],
-                       r_out: &mut [Fp]| {
-        for i in 0..o {
-            let sl_row = sl_t.row(i);
-            let q_row = &q_buf[i * v..(i + 1) * v];
-            for j in 0..v {
-                acc_v[j] = q_row[j].value() as u32;
-            }
-            for t in 0..v {
-                axpy_u32(acc_v, sl_row[t].value(), &l_buf[t * v..(t + 1) * v]);
-            }
-            let out_row = &mut tmp_ov[i * v..(i + 1) * v];
-            for j in 0..v {
-                out_row[j] = Fp::from_u32(acc_v[j]);
-            }
-        }
-        let _ = idx;
-        for i in 0..o {
-            let tmp_row = &tmp_ov[i * v..(i + 1) * v];
-            let sl_row = sl_t.row(i);
-            acc_o.fill(0);
-            for t in 0..v {
-                axpy_u32(acc_o, sl_row[t].value(), &p_buf[t * o..(t + 1) * o]);
-            }
-            let out_row = &mut r_out[i * o..(i + 1) * o];
-            for j in 0..o {
-                let dot = dot_fp(tmp_row, sr_t.row(j));
-                out_row[j] = -(dot + Fp::from_u32(acc_o[j]));
-            }
-        }
-    };
+    let process_range = |start: usize, r_chunk: &mut [Fp]| {
+        let count = r_chunk.len() / (o * o);
+        let end = start + count;
+        let mut l_b = [
+            vec![Fp::ZERO; v * v],
+            vec![Fp::ZERO; v * v],
+            vec![Fp::ZERO; v * v],
+            vec![Fp::ZERO; v * v],
+        ];
+        let mut p_b = [
+            vec![Fp::ZERO; v * o],
+            vec![Fp::ZERO; v * o],
+            vec![Fp::ZERO; v * o],
+            vec![Fp::ZERO; v * o],
+        ];
+        let mut q_b = [
+            vec![Fp::ZERO; o * v],
+            vec![Fp::ZERO; o * v],
+            vec![Fp::ZERO; o * v],
+            vec![Fp::ZERO; o * v],
+        ];
+        let mut tmp_ov = vec![Fp::ZERO; o * v];
+        let mut acc_v = vec![0u32; v];
+        let mut acc_o = vec![0u32; o];
 
-    let mut idx = 0;
-    while idx + 3 < params.k {
-        expand_public_blocks_x4(
-            params,
-            &pk_seed,
-            [idx, idx + 1, idx + 2, idx + 3],
-            &mut l_b,
-            &mut p_b,
-            &mut q_b,
-        );
-        for lane in 0..4 {
-            let k_i = idx + lane;
+        let process_one = |l_buf: &[Fp],
+                           p_buf: &[Fp],
+                           q_buf: &[Fp],
+                           tmp_ov: &mut [Fp],
+                           acc_v: &mut [u32],
+                           acc_o: &mut [u32],
+                           r_out: &mut [Fp]| {
+            for i in 0..o {
+                let sl_row = sl_t.row(i);
+                let q_row = &q_buf[i * v..(i + 1) * v];
+                for j in 0..v {
+                    acc_v[j] = q_row[j].value() as u32;
+                }
+                for t in 0..v {
+                    axpy_u32(acc_v, sl_row[t].value(), &l_buf[t * v..(t + 1) * v]);
+                }
+                let out_row = &mut tmp_ov[i * v..(i + 1) * v];
+                for j in 0..v {
+                    out_row[j] = Fp::from_u32(acc_v[j]);
+                }
+            }
+            for i in 0..o {
+                let tmp_row = &tmp_ov[i * v..(i + 1) * v];
+                let sl_row = sl_t.row(i);
+                acc_o.fill(0);
+                for t in 0..v {
+                    axpy_u32(acc_o, sl_row[t].value(), &p_buf[t * o..(t + 1) * o]);
+                }
+                let out_row = &mut r_out[i * o..(i + 1) * o];
+                for j in 0..o {
+                    let dot = dot_fp(tmp_row, sr_t.row(j));
+                    out_row[j] = -(dot + Fp::from_u32(acc_o[j]));
+                }
+            }
+        };
+
+        let mut idx = start;
+        while idx + 3 < end {
+            expand_public_blocks_x4(
+                params,
+                &pk_seed,
+                [idx, idx + 1, idx + 2, idx + 3],
+                &mut l_b,
+                &mut p_b,
+                &mut q_b,
+            );
+            for lane in 0..4 {
+                let local = (idx - start) + lane;
+                process_one(
+                    &l_b[lane],
+                    &p_b[lane],
+                    &q_b[lane],
+                    &mut tmp_ov,
+                    &mut acc_v,
+                    &mut acc_o,
+                    &mut r_chunk[local * o * o..(local + 1) * o * o],
+                );
+            }
+            idx += 4;
+        }
+        while idx < end {
+            expand_public_blocks(params, &pk_seed, idx, &mut l_b[0], &mut p_b[0], &mut q_b[0]);
+            let local = idx - start;
             process_one(
-                k_i,
-                &l_b[lane],
-                &p_b[lane],
-                &q_b[lane],
+                &l_b[0],
+                &p_b[0],
+                &q_b[0],
                 &mut tmp_ov,
                 &mut acc_v,
                 &mut acc_o,
-                &mut r_blocks[k_i * o * o..(k_i + 1) * o * o],
+                &mut r_chunk[local * o * o..(local + 1) * o * o],
             );
+            idx += 1;
         }
-        idx += 4;
-    }
-    while idx < params.k {
-        expand_public_blocks(params, &pk_seed, idx, &mut l_b[0], &mut p_b[0], &mut q_b[0]);
-        process_one(
-            idx,
-            &l_b[0],
-            &p_b[0],
-            &q_b[0],
-            &mut tmp_ov,
-            &mut acc_v,
-            &mut acc_o,
-            &mut r_blocks[idx * o * o..(idx + 1) * o * o],
-        );
-        idx += 1;
+
+        zeroize_fp(&mut tmp_ov);
+        zeroize_u32(&mut acc_v);
+        zeroize_u32(&mut acc_o);
+    };
+
+    #[cfg(feature = "std")]
+    {
+        let nthreads = if params.k >= 64 {
+            std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(1)
+                .min(params.k / 16)
+                .max(1)
+        } else {
+            1
+        };
+        if nthreads > 1 {
+            let chunk_forms = params.k.div_ceil(nthreads).div_ceil(4) * 4;
+            let chunk_elems = chunk_forms * o * o;
+            let pr = &process_range;
+            std::thread::scope(|s| {
+                let mut start = 0;
+                for r_chunk in r_blocks.chunks_mut(chunk_elems) {
+                    let count = r_chunk.len() / (o * o);
+                    let st = start;
+                    s.spawn(move || pr(st, r_chunk));
+                    start += count;
+                }
+            });
+        } else {
+            process_range(0, &mut r_blocks);
+        }
     }
 
-    // Scrub transposed secret copies and accumulators from heap before returning
+    #[cfg(not(feature = "std"))]
+    {
+        process_range(0, &mut r_blocks);
+    }
+
+    // Scrub transposed secret copies from heap before returning
     sl_t.zeroize();
     sr_t.zeroize();
-    zeroize_fp(&mut tmp_ov);
-    zeroize_u32(&mut acc_v);
-    zeroize_u32(&mut acc_o);
 
     let pk = PublicKey {
         params,

@@ -12,11 +12,12 @@ import BipOVProof.MaskedDecaps
 import BipOVProof.S2DAndCompression
 import BipOVProof.MaskedProbingSecurity
 import BipOVProof.ConcreteGameHopping
+import BipOVProof.QuantumO2H
 
 /-!
 # BipOVProof — Root Module
 
-Exports all 57 machine-checked theorems across 14 modules for standalone `BipOV-KEM v2` / `BipOV-PKE`
+Exports all 61 machine-checked theorems across 15 modules for standalone `BipOV-KEM v2` / `BipOV-PKE`
 and post-quantum Note 000067 (zero `sorry`, zero custom axioms):
   1. `MatrixAlg`: Bipartite KeyGen orthogonality & signal cancellation.
   2. `DualKernelRecovery`: Right/left-kernel exact recovery, uniqueness, FO equivalence.
@@ -30,11 +31,12 @@ and post-quantum Note 000067 (zero `sorry`, zero custom axioms):
  10. `Rank1S2D`: Exact `v = 0` Rank-1 Hybrid Transition Theorem (`H_d -> H_d` vs `H_d -> H_{d-1}`) and adjacent-hybrid gap.
  11. `MaskedDecaps`: First-order ISW 2-share masked projection, `GL_o x GL_o` blinding, homomorphic share-MAC invariance, masked Freivalds DFA, SIMD 2-share RREF, & dummy-blended solve.
  12. `S2DAndCompression`: Shared rank-`s` perturbation, `r = 3` subspace-shrinking S2D, `GL_n x GL_n x GL_K` orbit invariance, & unconditional PK compression counting lower bound.
- 13. `MaskedProbingSecurity`: Formal 1-probing security (`t = 1` ISW exact uniform-marginal distribution independence) for additive shares, share refresh, & ISW multiply, plus `BipOV-KEM v2` pure single-matrix FO soundness.
- 14. `ConcreteGameHopping`: Concrete finite-space probabilistic game-hopping (`FinDist N`): TV bound, pushforward data-processing equality, hybrid telescoping, & Shoup's bad-event difference lemma.
+ 13. `MaskedProbingSecurity`: Formal full-wire 1-probing security (`t = 1` ISW exact uniform-marginal + all 4 cross-wire secret-independence) for additive shares, share refresh, & ISW multiply, plus `BipOV-KEM v2` pure single-matrix FO soundness.
+ 14. `ConcreteGameHopping`: Concrete finite-space probabilistic game-hopping (`FinDist N`): TV bound, pushforward data-processing equality, hybrid telescoping, & sharp Shoup bad-event difference lemma.
+ 15. `QuantumO2H`: First-principles QROM One-Way-to-Hiding (Ambainis–Hamburg–Unruh) over concrete quantum superposition states `ℤ[i]^N`: unitary oracle norm preservation, oracle difference bound, finite Hilbert Cauchy–Schwarz, & exact `q`-query O2H squared-norm bound.
 -/
 
--- Complete axiom audit across all 57 theorems:
+-- Complete axiom audit across all 61 theorems:
 #print axioms BipOVProof.Mat.bipov_keygen_orthogonality
 #print axioms BipOVProof.Mat.bipov_projection_cancels_signal
 #print axioms BipOVProof.right_kernel_exact_recovery
@@ -92,3 +94,7 @@ and post-quantum Note 000067 (zero `sorry`, zero custom axioms):
 #print axioms BipOVProof.concrete_pmf_hybrid_telescope
 #print axioms BipOVProof.concrete_pmf_bad_event_difference_lemma
 #print axioms BipOVProof.isw_cross_wires_secret_independent
+#print axioms BipOVProof.quantum_oracle_is_unitary
+#print axioms BipOVProof.quantum_oracle_diff_bound
+#print axioms BipOVProof.quantum_sum_normSq_le
+#print axioms BipOVProof.quantum_o2h_first_principles
