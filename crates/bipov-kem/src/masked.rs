@@ -16,8 +16,8 @@
 //!   **End-to-End First-Order DPA Defenses:**
 //!   1. **2-Share Additive Masking over F_251:** Stores `S_L = S_L^(0) + S_L^(1)`,
 //!      `S_R = S_R^(0) + S_R^(1)`, additively shared MAC tags `T_L = T_L^(0) + T_L^(1)`,
-//!      `T_R = T_R^(0) + T_R^(1)`, and Boolean-split `s_rej = s_rej^(0) ^ s_rej^(1)`.
-//!      (Note: `s_rej` is Boolean-shared at rest and recombined only at `SHAKE256("BipOV2-REJ")`.)
+//!      `T_R = T_R^(0) + T_R^(1)`, and Boolean-split `s_rej = s_rej^(0) ^ s_rej^(1)`
+//!      (never recombined — fed directly into `MaskedShake256("BipOV2-REJ")`).
 //!   2. **ISW 2-Share Projection & Full-Coverage `GL_o x GL_o` Blinding (`by0, by1`):**
 //!      Computes `(by0, by1)` with `by0 + by1 == P_Y * O_L^T C O_R * Q_Y` via ISW 2-share
 //!      multiply and unbiased full-coverage `LDU * UDL` matrices `P_Y, Q_Y in GL_o(F_251)` —
@@ -30,12 +30,16 @@
 //!   4. **2-Share Masked Unblinding & ISW Kernel Lifting:** Unblinds `(wb0, wb1)` separately
 //!      via `Q_Y` (never forming plaintext `w` or `z`) and lifts via ISW matvec directly into
 //!      uniform 2-share `(x0, x1)` and `(y0, y1)`.
-//!   5. **2-Share Assembly + Dummy-Blended Secret Projection + Shift-Blinded Solve:**
+//!   5. **2-Share Assembly + Consistent Dummy Projection + 2-Share-RHS Solve + Full Masked FO Pass 2 (Attack-41 Patch):**
 //!      Assembles `(A_r0, A_r1)` and `(rhs_r0, rhs_r1)` separately, projects by fresh secret
-//!      `Pi in F_251^{(K+28) x (3n)}`, blends with a fresh random dummy system
-//!      `has_ker * (Pi * A) + (1 - has_ker) * D_A` in 2-share ISW form (hiding `rank(Y) == o`
-//!      even at `ct_solve_unique`!, `Lean Theorem 44`), shift-blinds `r + r_shift`, and masks
-//!      `ok = (hk0 * sf) + (hk1 * sf)` so `has_ker` is multiplied by `0` on every invalid CT.
+//!      `Pi in F_251^{(K+28) x (3n)}`, blends with a **consistent** random dummy system
+//!      `(D_A, D_A * r_dummy)` in 2-share ISW form (`Lean Theorem 44`), solves via
+//!      `Matrix::ct_solve_masked_rhs` (never recombining `b_eff` or leaking `solve_ok` consistency!),
+//!      computes Pass-2 `sum r_hat_k M_k` in 2 additive shares, runs 64-way bitsliced mod-251 A2B,
+//!      1st-order Boolean-masked `Keccak-f[1600]` (`MaskedShake256("BipOV2-E")`), Goubin+Kogge-Stone
+//!      `b2a_u64_mod251`, ISW `U' V'^T - E_hat`, bitsliced masked zero+poison check, and
+//!      `MaskedShake256("BipOV2-SS")` + masked dual `SecMux_32` — **never unmasking `r_hat`,
+//!      `solve_ok`, `U'`, `V'`, `E'`, `fo_ok`, `ok1/ok2`, `poison`, or `ss_ok`**!
 //!
 //!   **4-Layer DFA Defenses:**
 //!   6. **Layer 1 — Dense Full-Rank Shared Homomorphic Share-MAC (`L_4 * U_4`):** 4 dense
@@ -52,16 +56,16 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use crate::field::{
-    Fp, SharedSecret, ZeroizingBytes, ct_eq_bytes, ct_nonzero_fp_from_u64, ct_select_32_mask,
-    zeroize_bytes, zeroize_fp, zeroize_u32,
+    Fp, SharedSecret, ZeroizingBytes, ct_eq_bytes, ct_nonzero_fp_from_u64, zeroize_bytes,
+    zeroize_fp, zeroize_u32, zeroize_u64,
 };
 #[cfg(feature = "parallel")]
 use crate::kem::{chunk_4aligned, effective_threads};
 #[cfg(feature = "std")]
 use crate::kem::keygen;
 use crate::kem::{
-    Ciphertext, ExpandedPublicKey, PublicKey, SecretKey, compute_two_linear_combinations,
-    ct_derive_e_factors, expand_public_blocks, expand_public_blocks_x4,
+    Ciphertext, ExpandedPublicKey, PublicKey, SecretKey, compute_four_linear_combinations,
+    expand_public_blocks, expand_public_blocks_x4,
 };
 use crate::linalg::Matrix;
 use crate::params::Params;
@@ -135,7 +139,7 @@ impl MaskRng {
     }
 
     #[inline]
-    fn next_fp(&mut self) -> Fp {
+    fn next_u64(&mut self) -> u64 {
         if self.pos + 8 > self.buf.len() {
             self.refill();
         }
@@ -150,6 +154,12 @@ impl MaskRng {
             self.buf[self.pos + 7],
         ]);
         self.pos += 8;
+        w
+    }
+
+    #[inline]
+    fn next_fp(&mut self) -> Fp {
+        let w = self.next_u64();
         Fp::from_u64(w)
     }
 
@@ -164,6 +174,663 @@ impl MaskRng {
 impl Drop for MaskRng {
     fn drop(&mut self) {
         zeroize_bytes(&mut self.buf);
+    }
+}
+
+// ============================================================================
+// First-Order Probing-Secure Boolean Masking, Mod-251 A2B/B2A & Masked SHAKE256
+// ============================================================================
+
+/// Compiler barrier for `u64` Boolean shares.
+#[inline(never)]
+fn share_barrier_u64(x: u64) -> u64 {
+    core::hint::black_box(x)
+}
+
+/// Compiler barrier for `u8` Boolean shares.
+#[inline(never)]
+fn share_barrier_u8(x: u8) -> u8 {
+    core::hint::black_box(x)
+}
+
+/// First-order probing-secure ISW 2-share Boolean AND on `u64` (`z0 ^ z1 == (a0 ^ a1) & (b0 ^ b1)`).
+#[inline]
+fn sec_and_u64(a0: u64, a1: u64, b0: u64, b1: u64, r: u64) -> (u64, u64) {
+    let t0 = share_barrier_u64((a0 & b0) ^ r);
+    let z0 = share_barrier_u64(t0 ^ (a0 & b1));
+    let t1 = share_barrier_u64((a1 & b1) ^ r);
+    let z1 = share_barrier_u64(t1 ^ (a1 & b0));
+    (z0, z1)
+}
+
+/// First-order probing-secure ISW 2-share Boolean OR on `u64` (`!((!a) & (!b))`).
+#[inline]
+fn sec_or_u64(a0: u64, a1: u64, b0: u64, b1: u64, r: u64) -> (u64, u64) {
+    let (p0, p1) = sec_and_u64(!a0, a1, !b0, b1, r);
+    (share_barrier_u64(!p0), share_barrier_u64(p1))
+}
+
+/// First-order probing-secure 2-share Boolean MUX on `u64`:
+/// selects `(a0, a1)` where `(sel0 ^ sel1) == 1`, else `(b0, b1)`.
+#[inline]
+fn sec_mux_u64(
+    sel0: u64,
+    sel1: u64,
+    a0: u64,
+    a1: u64,
+    b0: u64,
+    b1: u64,
+    rng: &mut MaskRng,
+) -> (u64, u64) {
+    let d0 = share_barrier_u64(a0 ^ b0);
+    let d1 = share_barrier_u64(a1 ^ b1);
+    let (p0, p1) = sec_and_u64(sel0, sel1, d0, d1, rng.next_u64());
+    (share_barrier_u64(b0 ^ p0), share_barrier_u64(b1 ^ p1))
+}
+
+/// First-order probing-secure 2-share Boolean MUX on byte slices:
+/// `(sel0 ^ sel1)` MUST be `0xFF` (select `a`) or `0x00` (select `b`).
+fn sec_mux_bytes(
+    sel0: u8,
+    sel1: u8,
+    a0: &[u8],
+    a1: &[u8],
+    b0: &[u8],
+    b1: &[u8],
+    rng: &mut MaskRng,
+) -> (Vec<u8>, Vec<u8>) {
+    let len = a0.len();
+    assert_eq!(len, a1.len());
+    assert_eq!(len, b0.len());
+    assert_eq!(len, b1.len());
+    let s0 = u64::from_le_bytes([sel0; 8]);
+    let s1 = u64::from_le_bytes([sel1; 8]);
+    let mut out0 = vec![0u8; len];
+    let mut out1 = vec![0u8; len];
+    let mut i = 0;
+    while i < len {
+        let take = core::cmp::min(8, len - i);
+        let mut ba0 = [0u8; 8];
+        let mut ba1 = [0u8; 8];
+        let mut bb0 = [0u8; 8];
+        let mut bb1 = [0u8; 8];
+        ba0[..take].copy_from_slice(&a0[i..i + take]);
+        ba1[..take].copy_from_slice(&a1[i..i + take]);
+        bb0[..take].copy_from_slice(&b0[i..i + take]);
+        bb1[..take].copy_from_slice(&b1[i..i + take]);
+        let (r0, r1) = sec_mux_u64(
+            s0,
+            s1,
+            u64::from_le_bytes(ba0),
+            u64::from_le_bytes(ba1),
+            u64::from_le_bytes(bb0),
+            u64::from_le_bytes(bb1),
+            rng,
+        );
+        out0[i..i + take].copy_from_slice(&r0.to_le_bytes()[..take]);
+        out1[i..i + take].copy_from_slice(&r1.to_le_bytes()[..take]);
+        i += take;
+    }
+    (out0, out1)
+}
+
+/// First-order probing-secure 2-share Boolean MUX on fixed 32-byte arrays.
+fn sec_mux_32(
+    sel0: u8,
+    sel1: u8,
+    a0: &[u8; 32],
+    a1: &[u8; 32],
+    b0: &[u8; 32],
+    b1: &[u8; 32],
+    rng: &mut MaskRng,
+) -> ([u8; 32], [u8; 32]) {
+    let s0 = u64::from_le_bytes([sel0; 8]);
+    let s1 = u64::from_le_bytes([sel1; 8]);
+    let mut out0 = [0u8; 32];
+    let mut out1 = [0u8; 32];
+    for w in 0..4 {
+        let off = w * 8;
+        let va0 = u64::from_le_bytes(a0[off..off + 8].try_into().unwrap());
+        let va1 = u64::from_le_bytes(a1[off..off + 8].try_into().unwrap());
+        let vb0 = u64::from_le_bytes(b0[off..off + 8].try_into().unwrap());
+        let vb1 = u64::from_le_bytes(b1[off..off + 8].try_into().unwrap());
+        let (r0, r1) = sec_mux_u64(s0, s1, va0, va1, vb0, vb1, rng);
+        out0[off..off + 8].copy_from_slice(&r0.to_le_bytes());
+        out1[off..off + 8].copy_from_slice(&r1.to_le_bytes());
+    }
+    (out0, out1)
+}
+
+/// 64-way bitsliced exact mod-251 Arithmetic-to-Boolean conversion (`a2b_fp251_x64`):
+/// given up to 64 pairs `(s0[j], s1[j]) ∈ F_251 × F_251`, returns 8 bit-planes
+/// `(out0[0..8], out1[0..8])` whose `j`-th bit equals `(s0[j] + s1[j]).value()` (mod 251).
+///
+/// Uses 9-bit ripple-carry `SecAdd(s0, s1)` followed by `+5` (`256 - 251 = 5`) and masked MUX
+/// on bit 8 (`s0 + s1 >= 251`). Every intermediate is 1st-order probing secure.
+fn a2b_fp251_x64_planes(
+    s0: &[Fp],
+    s1: &[Fp],
+    rng: &mut MaskRng,
+) -> ([u64; 8], [u64; 8]) {
+    let count = s0.len();
+    debug_assert!(count <= 64 && count == s1.len());
+
+    // Pack share 0 and share 1 separately into 8 bit-planes, then re-mask into Boolean shares
+    let mut u0 = [0u64; 8];
+    let mut u1 = [0u64; 8];
+    let mut v0 = [0u64; 8];
+    let mut v1 = [0u64; 8];
+
+    for (j, &x) in s0.iter().enumerate() {
+        let val = x.value() as u64;
+        for b in 0..8 {
+            u0[b] |= ((val >> b) & 1) << j;
+        }
+    }
+    for b in 0..8 {
+        let m = rng.next_u64();
+        u0[b] = share_barrier_u64(u0[b] ^ m);
+        u1[b] = share_barrier_u64(m);
+    }
+    for (j, &y) in s1.iter().enumerate() {
+        let val = y.value() as u64;
+        for b in 0..8 {
+            v1[b] |= ((val >> b) & 1) << j;
+        }
+    }
+    for b in 0..8 {
+        let m = rng.next_u64();
+        v0[b] = share_barrier_u64(m);
+        v1[b] = share_barrier_u64(v1[b] ^ m);
+    }
+
+    // 1) 8-bit + 8-bit -> 9-bit SecAdd: sum = s0 + s1 ∈ [0, 500]
+    let mut sum0 = [0u64; 9];
+    let mut sum1 = [0u64; 9];
+    let mut c0 = 0u64;
+    let mut c1 = 0u64;
+    for b in 0..8 {
+        let p0 = share_barrier_u64(u0[b] ^ v0[b]);
+        let p1 = share_barrier_u64(u1[b] ^ v1[b]);
+        sum0[b] = share_barrier_u64(p0 ^ c0);
+        sum1[b] = share_barrier_u64(p1 ^ c1);
+        let (g0, g1) = sec_and_u64(u0[b], u1[b], v0[b], v1[b], rng.next_u64());
+        if b == 0 {
+            c0 = g0;
+            c1 = g1;
+        } else {
+            let (pc0, pc1) = sec_and_u64(p0, p1, c0, c1, rng.next_u64());
+            c0 = share_barrier_u64(g0 ^ pc0);
+            c1 = share_barrier_u64(g1 ^ pc1);
+        }
+    }
+    sum0[8] = c0;
+    sum1[8] = c1;
+
+    // 2) Add public constant 5 (0b0000_0101): t = sum + 5 ∈ [5, 505]
+    //    Bit 8 of (sum + 5) is 1 iff sum >= 251 (and sum[8] and carry_out_7 are mutually exclusive!).
+    let mut t0 = [0u64; 8];
+    let mut t1 = [0u64; 8];
+    // bit 0: +1
+    t0[0] = share_barrier_u64(!sum0[0]);
+    t1[0] = share_barrier_u64(sum1[0]);
+    let mut k0 = sum0[0];
+    let mut k1 = sum1[0];
+    // bit 1: +0 + k
+    t0[1] = share_barrier_u64(sum0[1] ^ k0);
+    t1[1] = share_barrier_u64(sum1[1] ^ k1);
+    (k0, k1) = sec_and_u64(sum0[1], sum1[1], k0, k1, rng.next_u64());
+    // bit 2: +1 + k -> sum_bit = !(sum[2] ^ k), carry = sum[2] | k
+    t0[2] = share_barrier_u64(!(sum0[2] ^ k0));
+    t1[2] = share_barrier_u64(sum1[2] ^ k1);
+    (k0, k1) = sec_or_u64(sum0[2], sum1[2], k0, k1, rng.next_u64());
+    // bits 3..7: +0 + k
+    for b in 3..8 {
+        t0[b] = share_barrier_u64(sum0[b] ^ k0);
+        t1[b] = share_barrier_u64(sum1[b] ^ k1);
+        (k0, k1) = sec_and_u64(sum0[b], sum1[b], k0, k1, rng.next_u64());
+    }
+    let ge0 = share_barrier_u64(sum0[8] ^ k0);
+    let ge1 = share_barrier_u64(sum1[8] ^ k1);
+
+    // 3) Masked MUX: out = ge ? t : sum_lo
+    let mut out0 = [0u64; 8];
+    let mut out1 = [0u64; 8];
+    for b in 0..8 {
+        let (r0, r1) = sec_mux_u64(ge0, ge1, t0[b], t1[b], sum0[b], sum1[b], rng);
+        out0[b] = r0;
+        out1[b] = r1;
+    }
+    (out0, out1)
+}
+
+/// Convert a slice of 2-share additive F_251 elements `(s0, s1)` into exact 2-share Boolean
+/// byte shares `(b0, b1)` with `b0[i] ^ b1[i] == (s0[i] + s1[i]).value()`.
+fn a2b_fp251_slice(s0: &[Fp], s1: &[Fp], rng: &mut MaskRng) -> (Vec<u8>, Vec<u8>) {
+    let len = s0.len();
+    assert_eq!(len, s1.len());
+    let mut out0 = vec![0u8; len];
+    let mut out1 = vec![0u8; len];
+    let mut idx = 0;
+    while idx < len {
+        let take = core::cmp::min(64, len - idx);
+        let (p0, p1) = a2b_fp251_x64_planes(&s0[idx..idx + take], &s1[idx..idx + take], rng);
+        for j in 0..take {
+            let mut v0 = 0u8;
+            for b in 0..8 {
+                v0 |= (((p0[b] >> j) & 1) as u8) << b;
+            }
+            out0[idx + j] = share_barrier_u8(v0);
+        }
+        for j in 0..take {
+            let mut v1 = 0u8;
+            for b in 0..8 {
+                v1 |= (((p1[b] >> j) & 1) as u8) << b;
+            }
+            out1[idx + j] = share_barrier_u8(v1);
+        }
+        idx += take;
+    }
+    (out0, out1)
+}
+
+/// Convert a single 2-share additive F_251 bit `(a0, a1)` (where `a0 + a1 ∈ {0, 1}`) into
+/// a 1-bit Boolean share `(b0, b1) ∈ {0, 1}^2` with `b0 ^ b1 == (a0 + a1).value()`.
+#[inline]
+fn a2b_fp251_bit(a0: Fp, a1: Fp, rng: &mut MaskRng) -> (u8, u8) {
+    let (p0, p1) = a2b_fp251_x64_planes(&[a0], &[a1], rng);
+    (
+        share_barrier_u8((p0[0] & 1) as u8),
+        share_barrier_u8((p1[0] & 1) as u8),
+    )
+}
+
+/// Exact 64-way bitsliced 1st-order masked zero-check AND infective 32-byte XOR poison
+/// on 2-share additive difference `(d0, d1)` (`d = d0 + d1 mod 251`):
+/// - Returns `((is_zero0, is_zero1), (poison0, poison1))` where `is_zero0 ^ is_zero1 == 1`
+///   iff ALL `d0[i] + d1[i] == 0` (ZERO false positives!), and `poison0 ^ poison1` is the
+///   32-byte folded XOR of all canonical `d[i]` bytes (`0` iff `d == 0`).
+fn a2b_fp251_zero_and_poison(
+    d0: &[Fp],
+    d1: &[Fp],
+    rng: &mut MaskRng,
+) -> ((u8, u8), ([u8; 32], [u8; 32])) {
+    let len = d0.len();
+    assert_eq!(len, d1.len());
+    let mut any_nz0 = rng.next_u64();
+    let mut any_nz1 = any_nz0; // (any_nz0 ^ any_nz1) == 0, freshly masked
+    let mut poison0 = [0u8; 32];
+    let mut poison1 = [0u8; 32];
+    for w in 0..4 {
+        let m = rng.next_u64().to_le_bytes();
+        poison0[w * 8..(w + 1) * 8].copy_from_slice(&m);
+        poison1[w * 8..(w + 1) * 8].copy_from_slice(&m);
+    }
+
+    let mut idx = 0;
+    while idx < len {
+        let take = core::cmp::min(64, len - idx);
+        let valid_mask: u64 = if take == 64 { u64::MAX } else { (1u64 << take) - 1 };
+        let (p0, p1) = a2b_fp251_x64_planes(&d0[idx..idx + take], &d1[idx..idx + take], rng);
+
+        // OR all 8 bit-planes (masked to valid lanes) into (any_nz0, any_nz1)
+        for b in 0..8 {
+            let b0 = share_barrier_u64(p0[b] & valid_mask);
+            let b1 = share_barrier_u64(p1[b] & valid_mask);
+            (any_nz0, any_nz1) = sec_or_u64(any_nz0, any_nz1, b0, b1, rng.next_u64());
+        }
+
+        // Accumulate 2-share Boolean infective poison (32-byte folded XOR of d[i])
+        for j in 0..take {
+            let mut v0 = 0u8;
+            for b in 0..8 {
+                v0 |= (((p0[b] >> j) & 1) as u8) << b;
+            }
+            poison0[(idx + j) & 31] ^= share_barrier_u8(v0);
+        }
+        for j in 0..take {
+            let mut v1 = 0u8;
+            for b in 0..8 {
+                v1 |= (((p1[b] >> j) & 1) as u8) << b;
+            }
+            poison1[(idx + j) & 31] ^= share_barrier_u8(v1);
+        }
+        idx += take;
+    }
+
+    // Fold 64 bits of (any_nz0, any_nz1) down to bit 0 via 6 masked OR rounds
+    for shift in [32u32, 16, 8, 4, 2, 1] {
+        let hi0 = share_barrier_u64(any_nz0 >> shift);
+        let hi1 = share_barrier_u64(any_nz1 >> shift);
+        (any_nz0, any_nz1) = sec_or_u64(any_nz0, any_nz1, hi0, hi1, rng.next_u64());
+    }
+    let nz0 = share_barrier_u8((any_nz0 & 1) as u8);
+    let nz1 = share_barrier_u8((any_nz1 & 1) as u8);
+    let is_zero0 = share_barrier_u8(nz0 ^ 1);
+    let is_zero1 = share_barrier_u8(nz1);
+    ((is_zero0, is_zero1), (poison0, poison1))
+}
+
+/// First-order probing-secure exact Boolean-to-Arithmetic mod-251 conversion (`b2a_u64_mod251`):
+/// given 2 Boolean shares `(w0, w1): (u64, u64)`, returns 2 additive shares `(a0, a1) ∈ F_251^2`
+/// with `a0 + a1 == Fp::from_u64(w0 ^ w1)` — 100% bit-exact for all `2^64` inputs!
+///
+/// Construction:
+///   1. Goubin (CHES 2001) 7-op 1st-order B2A mod `2^64`: `(a, r)` with `a + r ≡ w (mod 2^64)`.
+///   2. 6-round Kogge-Stone masked carry (`SecCarry`): 2-share Boolean `c = 1[a + r >= 2^64]`.
+///   3. 1-bit B2A mod 251 of `c` into `(cf0, cf1)`, then subtract `c * (2^64 mod 251 = 69)`.
+#[inline]
+fn b2a_u64_mod251(w0: u64, w1: u64, rng: &mut MaskRng) -> (Fp, Fp) {
+    // 1. Goubin (CHES 2001) B2A mod 2^64: a.wrapping_add(w1) == w0 ^ w1
+    let gamma = rng.next_u64();
+    let t = share_barrier_u64((w0 ^ gamma).wrapping_sub(gamma) ^ w0);
+    let g = share_barrier_u64(gamma ^ w1);
+    let a = share_barrier_u64((w0 ^ g).wrapping_sub(g) ^ t);
+    let r = share_barrier_u64(w1);
+
+    // 2. 6-round Kogge-Stone masked carry bit c = 1[a + r >= 2^64]
+    let ma = rng.next_u64();
+    let mr = rng.next_u64();
+    let a0 = share_barrier_u64(a ^ ma);
+    let a1 = share_barrier_u64(ma);
+    let r0 = share_barrier_u64(mr);
+    let r1 = share_barrier_u64(r ^ mr);
+
+    let mut p0 = share_barrier_u64(a0 ^ r0);
+    let mut p1 = share_barrier_u64(a1 ^ r1);
+    let (mut g0, mut g1) = sec_and_u64(a0, a1, r0, r1, rng.next_u64());
+
+    for &d in &[1u32, 2, 4, 8, 16, 32] {
+        let gsh0 = share_barrier_u64(g0 << d);
+        let gsh1 = share_barrier_u64(g1 << d);
+        let (pg0, pg1) = sec_and_u64(p0, p1, gsh0, gsh1, rng.next_u64());
+        g0 = share_barrier_u64(g0 ^ pg0);
+        g1 = share_barrier_u64(g1 ^ pg1);
+        if d < 32 {
+            let ref_m = rng.next_u64();
+            let psh0 = share_barrier_u64((p0 << d) ^ ref_m);
+            let psh1 = share_barrier_u64((p1 << d) ^ ref_m);
+            (p0, p1) = sec_and_u64(p0, p1, psh0, psh1, rng.next_u64());
+        }
+    }
+    let c0 = share_barrier_u8(((g0 >> 63) & 1) as u8);
+    let c1 = share_barrier_u8(((g1 >> 63) & 1) as u8);
+
+    // 3. 1-bit B2A mod 251: cf0 + cf1 == (c0 ^ c1) mod 251
+    let rb = rng.next_fp();
+    let c0_fp = Fp::new_checked(c0);
+    let m0 = share_barrier_fp(rb + c0_fp);
+    let m1 = share_barrier_fp(rb + (Fp::ONE - c0_fp));
+    let c1_fp = Fp::new_checked(c1);
+    let nc1_fp = Fp::new_checked(1 - c1);
+    let pa = share_barrier_fp(nc1_fp * m0);
+    let pb = share_barrier_fp(c1_fp * m1);
+    let cf1 = share_barrier_fp(pa + pb);
+    let cf0 = share_barrier_fp(-rb);
+
+    // 4. Reduce (a, r) mod 251 and subtract c * (2^64 mod 251 = 69), with fresh additive refresh
+    const C64_MOD_251: Fp = Fp::new_checked(69);
+    let ref_fp = rng.next_fp();
+    let out0 = share_barrier_fp(Fp::from_u64(a) - C64_MOD_251 * cf0 + ref_fp);
+    let out1 = share_barrier_fp(Fp::from_u64(r) - C64_MOD_251 * cf1 - ref_fp);
+    (out0, out1)
+}
+
+const KECCAK_RATE_BYTES: usize = 136;
+const KECCAK_RATE_WORDS: usize = 17;
+const KECCAK_RC: [u64; 24] = [
+    0x0000_0000_0000_0001,
+    0x0000_0000_0000_8082,
+    0x8000_0000_0000_808A,
+    0x8000_0000_8000_8000,
+    0x0000_0000_0000_808B,
+    0x0000_0000_8000_0001,
+    0x8000_0000_8000_8081,
+    0x8000_0000_0000_8009,
+    0x0000_0000_0000_008A,
+    0x0000_0000_0000_0088,
+    0x0000_0000_8000_8009,
+    0x0000_0000_8000_000A,
+    0x0000_0000_8000_808B,
+    0x8000_0000_0000_008B,
+    0x8000_0000_0000_8089,
+    0x8000_0000_0000_8003,
+    0x8000_0000_0000_8002,
+    0x8000_0000_0000_0080,
+    0x0000_0000_0000_800A,
+    0x8000_0000_8000_000A,
+    0x8000_0000_8000_8081,
+    0x8000_0000_0000_8080,
+    0x0000_0000_8000_0001,
+    0x8000_0000_8000_8008,
+];
+
+/// Linear Keccak-f[1600] layers (Theta + Rho + Pi) applied to a single share.
+#[inline(never)]
+fn keccak_theta_rho_pi_share(a: &[u64; 25]) -> [u64; 25] {
+    let c0 = a[0] ^ a[5] ^ a[10] ^ a[15] ^ a[20];
+    let c1 = a[1] ^ a[6] ^ a[11] ^ a[16] ^ a[21];
+    let c2 = a[2] ^ a[7] ^ a[12] ^ a[17] ^ a[22];
+    let c3 = a[3] ^ a[8] ^ a[13] ^ a[18] ^ a[23];
+    let c4 = a[4] ^ a[9] ^ a[14] ^ a[19] ^ a[24];
+
+    let d0 = c4 ^ c1.rotate_left(1);
+    let d1 = c0 ^ c2.rotate_left(1);
+    let d2 = c1 ^ c3.rotate_left(1);
+    let d3 = c2 ^ c4.rotate_left(1);
+    let d4 = c3 ^ c0.rotate_left(1);
+
+    let mut b = [0u64; 25];
+    b[0] = a[0] ^ d0;
+    b[10] = (a[1] ^ d1).rotate_left(1);
+    b[20] = (a[2] ^ d2).rotate_left(62);
+    b[5] = (a[3] ^ d3).rotate_left(28);
+    b[15] = (a[4] ^ d4).rotate_left(27);
+
+    b[16] = (a[5] ^ d0).rotate_left(36);
+    b[1] = (a[6] ^ d1).rotate_left(44);
+    b[11] = (a[7] ^ d2).rotate_left(6);
+    b[21] = (a[8] ^ d3).rotate_left(55);
+    b[6] = (a[9] ^ d4).rotate_left(20);
+
+    b[7] = (a[10] ^ d0).rotate_left(3);
+    b[17] = (a[11] ^ d1).rotate_left(10);
+    b[2] = (a[12] ^ d2).rotate_left(43);
+    b[12] = (a[13] ^ d3).rotate_left(25);
+    b[22] = (a[14] ^ d4).rotate_left(39);
+
+    b[23] = (a[15] ^ d0).rotate_left(41);
+    b[8] = (a[16] ^ d1).rotate_left(45);
+    b[18] = (a[17] ^ d2).rotate_left(15);
+    b[3] = (a[18] ^ d3).rotate_left(21);
+    b[13] = (a[19] ^ d4).rotate_left(8);
+
+    b[14] = (a[20] ^ d0).rotate_left(18);
+    b[24] = (a[21] ^ d1).rotate_left(2);
+    b[9] = (a[22] ^ d2).rotate_left(61);
+    b[19] = (a[23] ^ d3).rotate_left(56);
+    b[4] = (a[24] ^ d4).rotate_left(14);
+    b
+}
+
+/// First-order Boolean-masked FIPS-202 `Keccak-f[1600]` permutation:
+/// maintains `s0[i] ^ s1[i] == Keccak-f(s0_in ^ s1_in)[i]` using linear Theta/Rho/Pi
+/// per share and ISW 2-share `SecAnd` in the degree-2 Chi layer.
+#[inline(never)]
+fn keccak_f1600_masked(s0: &mut [u64; 25], s1: &mut [u64; 25], rng: &mut MaskRng) {
+    let mut a0 = *s0;
+    let mut a1 = *s1;
+    for &rc in &KECCAK_RC {
+        let b0 = keccak_theta_rho_pi_share(&a0);
+        let b1 = keccak_theta_rho_pi_share(&a1);
+        for row in 0..5 {
+            let base = row * 5;
+            for x in 0..5 {
+                let i = base + x;
+                let i1 = base + ((x + 1) % 5);
+                let i2 = base + ((x + 2) % 5);
+                let (p0, p1) = sec_and_u64(!b0[i1], b1[i1], b0[i2], b1[i2], rng.next_u64());
+                a0[i] = share_barrier_u64(b0[i] ^ p0);
+                a1[i] = share_barrier_u64(b1[i] ^ p1);
+            }
+        }
+        a0[0] = share_barrier_u64(a0[0] ^ rc);
+    }
+    *s0 = a0;
+    *s1 = a1;
+    zeroize_u64(&mut a0);
+    zeroize_u64(&mut a1);
+}
+
+/// First-order Boolean-masked FIPS-202 SHAKE256 sponge (100% bit-exact to `Shake256`).
+/// Initialized with uniformly random zero-sharing `(m, m)` so every lane is masked from round 0,
+/// and automatically zeroizes all shares and buffers on `Drop`.
+struct MaskedShake256 {
+    s0: [u64; 25],
+    s1: [u64; 25],
+    buf0: [u8; KECCAK_RATE_BYTES],
+    buf1: [u8; KECCAK_RATE_BYTES],
+    pos: usize,
+    squeezing: bool,
+}
+
+impl Drop for MaskedShake256 {
+    fn drop(&mut self) {
+        zeroize_u64(&mut self.s0);
+        zeroize_u64(&mut self.s1);
+        zeroize_bytes(&mut self.buf0);
+        zeroize_bytes(&mut self.buf1);
+    }
+}
+
+impl MaskedShake256 {
+    fn new(rng: &mut MaskRng) -> Self {
+        let mut s0 = [0u64; 25];
+        let mut s1 = [0u64; 25];
+        for i in 0..25 {
+            let m = rng.next_u64();
+            s0[i] = m;
+            s1[i] = m;
+        }
+        Self {
+            s0,
+            s1,
+            buf0: [0u8; KECCAK_RATE_BYTES],
+            buf1: [0u8; KECCAK_RATE_BYTES],
+            pos: 0,
+            squeezing: false,
+        }
+    }
+
+    fn absorb_block(&mut self, rng: &mut MaskRng) {
+        for i in 0..KECCAK_RATE_WORDS {
+            let w0 = u64::from_le_bytes(self.buf0[i * 8..(i + 1) * 8].try_into().unwrap());
+            self.s0[i] = share_barrier_u64(self.s0[i] ^ w0);
+        }
+        for i in 0..KECCAK_RATE_WORDS {
+            let w1 = u64::from_le_bytes(self.buf1[i * 8..(i + 1) * 8].try_into().unwrap());
+            self.s1[i] = share_barrier_u64(self.s1[i] ^ w1);
+        }
+        keccak_f1600_masked(&mut self.s0, &mut self.s1, rng);
+    }
+
+    fn update_public(&mut self, mut data: &[u8], rng: &mut MaskRng) {
+        assert!(!self.squeezing, "cannot absorb after squeezing");
+        while !data.is_empty() {
+            let take = core::cmp::min(KECCAK_RATE_BYTES - self.pos, data.len());
+            self.buf0[self.pos..self.pos + take].copy_from_slice(&data[..take]);
+            self.buf1[self.pos..self.pos + take].fill(0);
+            self.pos += take;
+            data = &data[take..];
+            if self.pos == KECCAK_RATE_BYTES {
+                self.absorb_block(rng);
+                self.pos = 0;
+            }
+        }
+    }
+
+    fn update_masked(&mut self, mut d0: &[u8], mut d1: &[u8], rng: &mut MaskRng) {
+        assert!(!self.squeezing, "cannot absorb after squeezing");
+        assert_eq!(d0.len(), d1.len());
+        while !d0.is_empty() {
+            let take = core::cmp::min(KECCAK_RATE_BYTES - self.pos, d0.len());
+            self.buf0[self.pos..self.pos + take].copy_from_slice(&d0[..take]);
+            self.buf1[self.pos..self.pos + take].copy_from_slice(&d1[..take]);
+            self.pos += take;
+            d0 = &d0[take..];
+            d1 = &d1[take..];
+            if self.pos == KECCAK_RATE_BYTES {
+                self.absorb_block(rng);
+                self.pos = 0;
+            }
+        }
+    }
+
+    fn dump_state_to_buf(&mut self) {
+        for i in 0..KECCAK_RATE_WORDS {
+            self.buf0[i * 8..(i + 1) * 8].copy_from_slice(&self.s0[i].to_le_bytes());
+        }
+        for i in 0..KECCAK_RATE_WORDS {
+            self.buf1[i * 8..(i + 1) * 8].copy_from_slice(&self.s1[i].to_le_bytes());
+        }
+    }
+
+    fn finalize_if_needed(&mut self, rng: &mut MaskRng) {
+        if self.squeezing {
+            return;
+        }
+        self.buf0[self.pos..KECCAK_RATE_BYTES].fill(0);
+        self.buf1[self.pos..KECCAK_RATE_BYTES].fill(0);
+        self.buf0[self.pos] ^= 0x1F;
+        self.buf0[KECCAK_RATE_BYTES - 1] ^= 0x80;
+        self.absorb_block(rng);
+        self.dump_state_to_buf();
+        self.pos = 0;
+        self.squeezing = true;
+    }
+
+    fn squeeze(&mut self, mut out0: &mut [u8], mut out1: &mut [u8], rng: &mut MaskRng) {
+        assert_eq!(out0.len(), out1.len());
+        self.finalize_if_needed(rng);
+        while !out0.is_empty() {
+            if self.pos == KECCAK_RATE_BYTES {
+                keccak_f1600_masked(&mut self.s0, &mut self.s1, rng);
+                self.dump_state_to_buf();
+                self.pos = 0;
+            }
+            let take = core::cmp::min(KECCAK_RATE_BYTES - self.pos, out0.len());
+            out0[..take].copy_from_slice(&self.buf0[self.pos..self.pos + take]);
+            out1[..take].copy_from_slice(&self.buf1[self.pos..self.pos + take]);
+            self.pos += take;
+            out0 = &mut out0[take..];
+            out1 = &mut out1[take..];
+        }
+    }
+
+    fn squeeze_32(&mut self, rng: &mut MaskRng) -> ([u8; 32], [u8; 32]) {
+        let mut o0 = [0u8; 32];
+        let mut o1 = [0u8; 32];
+        self.squeeze(&mut o0, &mut o1, rng);
+        (o0, o1)
+    }
+
+    /// 1st-order masked counterpart to `Shake256::squeeze_fp_secret_ct`:
+    /// squeezes 8-byte Boolean shares `(w0, w1)` and converts via exact `b2a_u64_mod251`
+    /// into 2-share additive `(out0[i], out1[i])` mod 251 (100% bit-exact!).
+    fn squeeze_fp_secret_masked(&mut self, out0: &mut [Fp], out1: &mut [Fp], rng: &mut MaskRng) {
+        assert_eq!(out0.len(), out1.len());
+        let mut b0 = [0u8; 8];
+        let mut b1 = [0u8; 8];
+        for i in 0..out0.len() {
+            self.squeeze(&mut b0, &mut b1, rng);
+            let w0 = u64::from_le_bytes(b0);
+            let w1 = u64::from_le_bytes(b1);
+            let (a0, a1) = b2a_u64_mod251(w0, w1, rng);
+            out0[i] = a0;
+            out1[i] = a1;
+        }
+        zeroize_bytes(&mut b0);
+        zeroize_bytes(&mut b1);
     }
 }
 
@@ -1192,33 +1859,37 @@ fn decaps_masked_dfa_inner(
 
     let c_bytes = ct.c.to_bytes();
 
-    // Reconstruct s_rej only at the keyed rejection hash call site, then scrub immediately
-    let mut s_rej_tmp = [0u8; 32];
-    for i in 0..32 {
-        s_rej_tmp[i] = msk.s_rej0[i] ^ msk.s_rej1[i];
-    }
-    let mut ss_rej = shake256_32(
-        b"BipOV2-REJ",
-        &[&[params.id], &msk.pk_hash, &s_rej_tmp, &c_bytes],
-    );
-    zeroize_bytes(&mut s_rej_tmp);
-
     // Derive fresh ephemeral masking & GL_o blinding randomness for this invocation
     let mut rng = Shake256::new();
     rng.update(b"BipOV-MASK-DECAPS");
     rng.update(&[params.id]);
     rng.update(fresh_entropy);
 
+    let mut mask_rng = MaskRng::new(params.id, fresh_entropy);
+
+    // Compute implicit rejection key `(ss_rej0, ss_rej1)` via MaskedShake256 — NEVER unmask `s_rej`!
+    let (mut ss_rej0, mut ss_rej1) = {
+        let mut xof = MaskedShake256::new(&mut mask_rng);
+        xof.update_public(b"BipOV2-REJ", &mut mask_rng);
+        xof.update_public(&[params.id], &mut mask_rng);
+        xof.update_public(&msk.pk_hash, &mut mask_rng);
+        xof.update_masked(&msk.s_rej0, &msk.s_rej1, &mut mask_rng);
+        xof.update_public(&c_bytes, &mut mask_rng);
+        xof.squeeze_32(&mut mask_rng)
+    };
+
     if ct.c.rows != n || ct.c.cols != n || ct.c.data.len() != n * n {
         let mut next_refresh = rng.squeeze_32();
         msk.refresh_shares(&next_refresh);
         zeroize_bytes(&mut next_refresh);
-        let out = SharedSecret::new(ss_rej);
-        zeroize_bytes(&mut ss_rej);
-        return Ok(out);
+        let mut ss_rej_out = [0u8; 32];
+        for i in 0..32 {
+            ss_rej_out[i] = ss_rej0[i] ^ ss_rej1[i];
+        }
+        zeroize_bytes(&mut ss_rej0);
+        zeroize_bytes(&mut ss_rej1);
+        return Ok(SharedSecret::new(ss_rej_out));
     }
-
-    let mut mask_rng = MaskRng::new(params.id, fresh_entropy);
 
     let mut gamma_t_data = vec![Fp::ZERO; o * n];
     let mut r1_data = vec![Fp::ZERO; o * o];
@@ -1292,7 +1963,7 @@ fn decaps_masked_dfa_inner(
         y0.zeroize(); y1.zeroize(); by0.zeroize(); by1.zeroize();
         p_y.zeroize(); q_y.zeroize(); py_t.zeroize();
         zeroize_fp(&mut gamma_t_data); zeroize_fp(&mut r1_data);
-        zeroize_bytes(&mut ss_rej);
+        zeroize_bytes(&mut ss_rej0); zeroize_bytes(&mut ss_rej1);
         return Err(FaultError::ProjectionFault);
     }
 
@@ -1629,37 +2300,45 @@ fn decaps_masked_dfa_inner(
         }
     }
 
-    // Step 6B (Dummy-Blended Secret Row-Projection + Unknown-Vector Shift Blinding):
+    // Step 6B (Attack-41 Patch — Consistent Dummy Projection + Unrecombined 2-Share-RHS Solve):
     //   Computes:
-    //     A_eff = has_ker * (Pi * A) + (1 - has_ker) * D_A,
-    //     b_eff = has_ker * (Pi * rhs) + (1 - has_ker) * D_b + A_eff * r_shift
-    //   in 2-share ISW form BEFORE recombining (`Lean Theorem 44`), so BOTH `rank(Y) == o` and
-    //   `rank(Y) == o - 1` yield dense uniform full-rank inconsistent `(A_eff, b_eff)`!
+    //     A_eff      = has_ker * (Pi * A)   + (1 - has_ker) * D_A   (uniform full-rank on ALL CTs!),
+    //     (b0, b1)   = has_ker * (Pi * rhs) + (1 - has_ker) * (D_A * r_dummy)  (NEVER recombined!).
+    //   `Matrix::ct_solve_masked_rhs` pivots ONLY on `A_eff`, applies row ops separately to `b0`
+    //   and `b1`, never inspects consistency of rows `K..m_proj`, and returns refreshed uniform
+    //   2-share `(r_hat0, r_hat1)` directly — closing BOTH the `solve_ok` consistency oracle AND
+    //   the unmasked `r_hat1` DPA oracle (Attack 41)!
     let m_proj = core::cmp::min(tn, params.k + PROJ_EXTRA_ROWS);
     let mut pi_r_data = vec![Fp::ZERO; m_proj * tn];
     let mut pi_l_data = vec![Fp::ZERO; m_proj * tn];
     let mut d_a_r = vec![Fp::ZERO; m_proj * params.k];
     let mut d_a_l = vec![Fp::ZERO; m_proj * params.k];
-    let mut d_b_r = vec![Fp::ZERO; m_proj];
-    let mut d_b_l = vec![Fp::ZERO; m_proj];
+    let mut r_dummy_r = vec![Fp::ZERO; params.k];
+    let mut r_dummy_l = vec![Fp::ZERO; params.k];
     let mut mask_a_r = vec![Fp::ZERO; m_proj * params.k];
     let mut mask_a_l = vec![Fp::ZERO; m_proj * params.k];
     let mut mask_b_r = vec![Fp::ZERO; m_proj];
     let mut mask_b_l = vec![Fp::ZERO; m_proj];
-    let mut r_shift1 = vec![Fp::ZERO; params.k];
-    let mut r_shift2 = vec![Fp::ZERO; params.k];
     mask_rng.fill_fp(&mut pi_r_data);
     mask_rng.fill_fp(&mut pi_l_data);
     mask_rng.fill_fp(&mut d_a_r);
     mask_rng.fill_fp(&mut d_a_l);
-    mask_rng.fill_fp(&mut d_b_r);
-    mask_rng.fill_fp(&mut d_b_l);
+    mask_rng.fill_fp(&mut r_dummy_r);
+    mask_rng.fill_fp(&mut r_dummy_l);
     mask_rng.fill_fp(&mut mask_a_r);
     mask_rng.fill_fp(&mut mask_a_l);
     mask_rng.fill_fp(&mut mask_b_r);
     mask_rng.fill_fp(&mut mask_b_l);
-    mask_rng.fill_fp(&mut r_shift1);
-    mask_rng.fill_fp(&mut r_shift2);
+
+    // Consistent dummy RHS: d_b = D_A * r_dummy
+    let mut d_b_r = vec![Fp::ZERO; m_proj];
+    let mut d_b_l = vec![Fp::ZERO; m_proj];
+    for r in 0..m_proj {
+        let row_r = &d_a_r[r * params.k..(r + 1) * params.k];
+        let row_l = &d_a_l[r * params.k..(r + 1) * params.k];
+        d_b_r[r] = dot_fp(row_r, &r_dummy_r);
+        d_b_l[r] = dot_fp(row_l, &r_dummy_l);
+    }
     let mut pi_r = Matrix::from_vec(m_proj, tn, pi_r_data);
     let mut pi_l = Matrix::from_vec(m_proj, tn, pi_l_data);
 
@@ -1697,110 +2376,216 @@ fn decaps_masked_dfa_inner(
         let s1l = share_barrier_fp((hkl1 * ap_l1.data[i] - mask_a_l[i]) + hkl1 * ap_l0.data[i] + nhkl1 * d_a_l[i]);
         ap_l.data[i] = s0l + s1l;
     }
-    let mut bp_r = vec![Fp::ZERO; m_proj];
-    let mut bp_l = vec![Fp::ZERO; m_proj];
+
+    // Keep `(bp_eff_r0, bp_eff_r1)` and `(bp_eff_l0, bp_eff_l1)` in 2 additive shares — NEVER recombine!
+    let mut bp_eff_r0 = vec![Fp::ZERO; m_proj];
+    let mut bp_eff_r1 = vec![Fp::ZERO; m_proj];
+    let mut bp_eff_l0 = vec![Fp::ZERO; m_proj];
+    let mut bp_eff_l1 = vec![Fp::ZERO; m_proj];
     for r in 0..m_proj {
-        let br0 = share_barrier_fp((hkr0 * bp_r0[r] + mask_b_r[r]) + hkr0 * bp_r1[r] + nhkr0 * d_b_r[r]);
-        let br1 = share_barrier_fp((hkr1 * bp_r1[r] - mask_b_r[r]) + hkr1 * bp_r0[r] + nhkr1 * d_b_r[r]);
-        bp_r[r] = (br0 + br1) + dot_fp(ap_r.row(r), &r_shift1);
+        bp_eff_r0[r] = share_barrier_fp((hkr0 * bp_r0[r] + mask_b_r[r]) + hkr0 * bp_r1[r] + nhkr0 * d_b_r[r]);
+        bp_eff_r1[r] = share_barrier_fp((hkr1 * bp_r1[r] - mask_b_r[r]) + hkr1 * bp_r0[r] + nhkr1 * d_b_r[r]);
 
-        let bl0 = share_barrier_fp((hkl0 * bp_l0[r] + mask_b_l[r]) + hkl0 * bp_l1[r] + nhkl0 * d_b_l[r]);
-        let bl1 = share_barrier_fp((hkl1 * bp_l1[r] - mask_b_l[r]) + hkl1 * bp_l0[r] + nhkl1 * d_b_l[r]);
-        bp_l[r] = (bl0 + bl1) + dot_fp(ap_l.row(r), &r_shift2);
+        bp_eff_l0[r] = share_barrier_fp((hkl0 * bp_l0[r] + mask_b_l[r]) + hkl0 * bp_l1[r] + nhkl0 * d_b_l[r]);
+        bp_eff_l1[r] = share_barrier_fp((hkl1 * bp_l1[r] - mask_b_l[r]) + hkl1 * bp_l0[r] + nhkl1 * d_b_l[r]);
     }
 
-    // Solve dummy-blended shift-blinded projected systems
-    let (mut r_tilde1, solve_ok1) = Matrix::ct_solve_unique(&ap_r, &bp_r);
-    let (mut r_tilde2, solve_ok2) = Matrix::ct_solve_unique(&ap_l, &bp_l);
-    let mut r_hat1 = vec![Fp::ZERO; params.k];
-    let mut r_hat2 = vec![Fp::ZERO; params.k];
+    // Solve directly into 2-share `(r_hat1_0, r_hat1_1)` and `(r_hat2_0, r_hat2_1)` without consistency check!
+    let (mut r_hat1_0, mut r_hat1_1, rank_ok1) =
+        Matrix::ct_solve_masked_rhs(&ap_r, &bp_eff_r0, &bp_eff_r1);
+    let (mut r_hat2_0, mut r_hat2_1, rank_ok2) =
+        Matrix::ct_solve_masked_rhs(&ap_l, &bp_eff_l0, &bp_eff_l1);
+    // Fresh additive share refresh on `(r_hat1, r_hat2)`
     for i in 0..params.k {
-        r_hat1[i] = r_tilde1[i] - r_shift1[i];
-        r_hat2[i] = r_tilde2[i] - r_shift2[i];
+        let g1 = mask_rng.next_fp();
+        r_hat1_0[i] = share_barrier_fp(r_hat1_0[i] + g1);
+        r_hat1_1[i] = share_barrier_fp(r_hat1_1[i] - g1);
+        let g2 = mask_rng.next_fp();
+        r_hat2_0[i] = share_barrier_fp(r_hat2_0[i] + g2);
+        r_hat2_1[i] = share_barrier_fp(r_hat2_1[i] - g2);
     }
 
-    // Fused XOF Pass 2 for both FO re-encryption checks (parallelized via `std::thread::scope` when streaming)
-    let (mut sum1, mut sum2) = if let Some(ms) = expanded_ms {
+    // Fused 2-Share XOF Pass 2 for both FO re-encryption checks (share 0 and share 1 separated by barriers!)
+    let (mut sum1_0, mut sum1_1, mut sum2_0, mut sum2_1) = if let Some(ms) = expanded_ms {
         assert_eq!(ms.len(), params.k, "expanded public key matrix count mismatch");
-        let mut acc1 = vec![0u32; n * n];
-        let mut acc2 = vec![0u32; n * n];
+        let mut a10 = vec![0u32; n * n];
+        let mut a11 = vec![0u32; n * n];
+        let mut a20 = vec![0u32; n * n];
+        let mut a21 = vec![0u32; n * n];
         for idx in 0..params.k {
-            axpy_u32(&mut acc1, r_hat1[idx].value(), &ms[idx].data);
-            axpy_u32(&mut acc2, r_hat2[idx].value(), &ms[idx].data);
+            axpy_u32(&mut a10, r_hat1_0[idx].value(), &ms[idx].data);
+            axpy_u32(&mut a20, r_hat2_0[idx].value(), &ms[idx].data);
+            core::hint::black_box(&a10);
+            core::hint::black_box(&a20);
+            axpy_u32(&mut a11, r_hat1_1[idx].value(), &ms[idx].data);
+            axpy_u32(&mut a21, r_hat2_1[idx].value(), &ms[idx].data);
+            core::hint::black_box(&a11);
+            core::hint::black_box(&a21);
         }
-        let m1 = Matrix::from_vec(n, n, acc1.iter().map(|&x| Fp::from_u32(x)).collect());
-        let m2 = Matrix::from_vec(n, n, acc2.iter().map(|&x| Fp::from_u32(x)).collect());
-        zeroize_u32(&mut acc1);
-        zeroize_u32(&mut acc2);
-        (m1, m2)
+        let m10 = Matrix::from_vec(n, n, a10.iter().map(|&x| Fp::from_u32(x)).collect());
+        let m20 = Matrix::from_vec(n, n, a20.iter().map(|&x| Fp::from_u32(x)).collect());
+        share_barrier_slice(&m10.data);
+        share_barrier_slice(&m20.data);
+        let m11 = Matrix::from_vec(n, n, a11.iter().map(|&x| Fp::from_u32(x)).collect());
+        let m21 = Matrix::from_vec(n, n, a21.iter().map(|&x| Fp::from_u32(x)).collect());
+        zeroize_u32(&mut a10);
+        zeroize_u32(&mut a11);
+        zeroize_u32(&mut a20);
+        zeroize_u32(&mut a21);
+        (m10, m11, m20, m21)
     } else {
-        compute_two_linear_combinations(&msk.pk, &r_hat1, &r_hat2)
+        compute_four_linear_combinations(&msk.pk, &r_hat1_0, &r_hat1_1, &r_hat2_0, &r_hat2_1)
     };
 
-    // v2 FO verification (`r` IS the message directly!): returns `(fo_ok_mask, infective_32B_poison)`
-    let verify_one = |r_hat: &[Fp], sum_rm: &Matrix| -> (u8, [u8; 32]) {
-        let mut e_hat_data = vec![Fp::ZERO; n * n];
+    // Full 1st-Order Masked FO Pass-2 Verification:
+    //   1. Exact 64-way bitsliced A2B: `(r_hat0, r_hat1) -> (r_b0, r_b1)`
+    //   2. `MaskedShake256("BipOV2-E" || id || pk_hash || r_b)` + exact `b2a_u64_mod251` -> `(U0, U1), (V0, V1)`
+    //   3. 2-Share ISW matrix multiply `D = U' * V'^T - (C - sum_rm)` -> `(d0, d1)`
+    //   4. Exact 64-way bitsliced zero-check + 32-byte XOR poison -> `((fo_ok0, fo_ok1), (poison0, poison1))`
+    let verify_one_masked = |r0: &[Fp],
+                             r1: &[Fp],
+                             sum0: &Matrix,
+                             sum1: &Matrix,
+                             mrng: &mut MaskRng|
+     -> (Vec<u8>, Vec<u8>, u8, u8, [u8; 32], [u8; 32]) {
+        let (r_b0, r_b1) = a2b_fp251_slice(r0, r1, mrng);
+
+        // Derive 2-share `(U0, U1)` and `(V0, V1)` via MaskedShake256("BipOV2-E") + b2a_u64_mod251
+        let mut xof = MaskedShake256::new(mrng);
+        xof.update_public(b"BipOV2-E", mrng);
+        xof.update_public(&[params.id], mrng);
+        xof.update_public(&msk.pk_hash, mrng);
+        xof.update_masked(&r_b0, &r_b1, mrng);
+
+        let mut u0_data = vec![Fp::ZERO; n * params.r_e];
+        let mut u1_data = vec![Fp::ZERO; n * params.r_e];
+        xof.squeeze_fp_secret_masked(&mut u0_data, &mut u1_data, mrng);
+        let mut u0 = Matrix::from_vec(n, params.r_e, u0_data);
+        let mut u1 = Matrix::from_vec(n, params.r_e, u1_data);
+
+        let mut v0_data = vec![Fp::ZERO; n * params.r_e];
+        let mut v1_data = vec![Fp::ZERO; n * params.r_e];
+        xof.squeeze_fp_secret_masked(&mut v0_data, &mut v1_data, mrng);
+        let mut v0 = Matrix::from_vec(n, params.r_e, v0_data);
+        let mut v1 = Matrix::from_vec(n, params.r_e, v1_data);
+
+        // 2-Share `E_hat = C - (sum0 + sum1)` with fresh additive refresh
+        let mut e_hat0 = vec![Fp::ZERO; n * n];
+        let mut e_hat1 = vec![Fp::ZERO; n * n];
         for i in 0..(n * n) {
-            e_hat_data[i] = ct.c.data[i] - sum_rm.data[i];
-        }
-        let mut e_hat = Matrix::from_vec(n, n, e_hat_data);
-        let mut r_hat_bytes: Vec<u8> = r_hat.iter().map(|x| x.value()).collect();
-        let (mut u_p, mut v_p) = ct_derive_e_factors(params, &msk.pk_hash, &r_hat_bytes);
-        let mut e_p = u_p.mul_rhs_transpose(&v_p);
-
-        let mut e_hat_bytes = e_hat.to_bytes();
-        let mut e_prime_bytes = e_p.to_bytes();
-        let e_eq = 0u8.wrapping_sub(ct_eq_bytes(&e_prime_bytes, &e_hat_bytes) as u8);
-
-        let mut poison = [0u8; 32];
-        for (i, (&a, &b)) in e_hat_bytes.iter().zip(&e_prime_bytes).enumerate() {
-            poison[i & 31] ^= a ^ b;
+            let g = mrng.next_fp();
+            e_hat0[i] = share_barrier_fp(ct.c.data[i] - sum0.data[i] + g);
+            e_hat1[i] = share_barrier_fp(-sum1.data[i] - g);
         }
 
-        e_hat.zeroize();
-        e_p.zeroize();
-        u_p.zeroize();
-        v_p.zeroize();
-        zeroize_bytes(&mut r_hat_bytes);
-        zeroize_bytes(&mut e_prime_bytes);
-        zeroize_bytes(&mut e_hat_bytes);
-        (e_eq, poison)
+        // 2-Share ISW `D = (U0 + U1)(V0 + V1)^T - (e_hat0 + e_hat1)`
+        let mut q00 = u0.mul_rhs_transpose(&v0);
+        share_barrier_slice(&q00.data);
+        let mut q01 = u0.mul_rhs_transpose(&v1);
+        share_barrier_slice(&q01.data);
+        let mut q10 = u1.mul_rhs_transpose(&v0);
+        share_barrier_slice(&q10.data);
+        let mut q11 = u1.mul_rhs_transpose(&v1);
+        share_barrier_slice(&q11.data);
+
+        let mut d0 = vec![Fp::ZERO; n * n];
+        let mut d1 = vec![Fp::ZERO; n * n];
+        for i in 0..(n * n) {
+            let r_e = mrng.next_fp();
+            d0[i] = share_barrier_fp(((q00.data[i] + r_e) + q01.data[i]) - e_hat0[i]);
+            d1[i] = share_barrier_fp(((q11.data[i] - r_e) + q10.data[i]) - e_hat1[i]);
+        }
+
+        // Exact bitsliced zero-check (`D == 0`) and 2-share Boolean infective poison
+        let ((fo0, fo1), (p0, p1)) = a2b_fp251_zero_and_poison(&d0, &d1, mrng);
+
+        u0.zeroize(); u1.zeroize(); v0.zeroize(); v1.zeroize();
+        q00.zeroize(); q01.zeroize(); q10.zeroize(); q11.zeroize();
+        zeroize_fp(&mut e_hat0); zeroize_fp(&mut e_hat1);
+        zeroize_fp(&mut d0); zeroize_fp(&mut d1);
+        (r_b0, r_b1, fo0, fo1, p0, p1)
     };
 
-    let (fo_ok1, mut poison1) = verify_one(&r_hat1, &sum1);
-    let (fo_ok2, mut poison2) = verify_one(&r_hat2, &sum2);
-    sum1.zeroize();
-    sum2.zeroize();
+    let (mut rb1_0, mut rb1_1, fo1_0, fo1_1, mut p1_0, mut p1_1) =
+        verify_one_masked(&r_hat1_0, &r_hat1_1, &sum1_0, &sum1_1, &mut mask_rng);
+    let (mut rb2_0, mut rb2_1, fo2_0, fo2_1, mut p2_0, mut p2_1) =
+        verify_one_masked(&r_hat2_0, &r_hat2_1, &sum2_0, &sum2_1, &mut mask_rng);
+    sum1_0.zeroize(); sum1_1.zeroize();
+    sum2_0.zeroize(); sum2_1.zeroize();
 
-    // Multiply 2-share `has_t_ker` by `(solve_ok & fo_ok) & 1` BEFORE recombining!
-    let sf1 = Fp::new_checked((solve_ok1 & fo_ok1) & 1);
-    let sf2 = Fp::new_checked((solve_ok2 & fo_ok2) & 1);
-    let ok1_bit = (hkr0 * sf1) + (hkr1 * sf1);
-    let ok2_bit = (hkl0 * sf2) + (hkl1 * sf2);
-    let ok1 = ok1_bit.ct_is_nonzero_mask();
-    let ok2 = ok2_bit.ct_is_nonzero_mask();
+    // Fully masked 1-bit Boolean combination:
+    //   ok1 = hkr & fo1 & (rank_ok1 & 1), ok2 = hkl & fo2 & (rank_ok2 & 1), any_ok = ok1 | ok2
+    //   NEVER unmasks `hkr`, `hkl`, `fo1`, `fo2`, `ok1`, `ok2`, or `any_ok`!
+    let (hkr_b0, hkr_b1) = a2b_fp251_bit(hkr0, hkr1, &mut mask_rng);
+    let (hkl_b0, hkl_b1) = a2b_fp251_bit(hkl0, hkl1, &mut mask_rng);
+    let r1_bit = (rank_ok1 & 1) as u64;
+    let r2_bit = (rank_ok2 & 1) as u64;
 
-    // DFA Layer 3B — Infective binding of `r_sel_bytes` using explicit u8 masks
-    let ok1_m = core::hint::black_box(ok1);
-    let mut poison_sel = ct_select_32_mask(&poison1, &poison2, ok1);
-    let syn = mac_syndrome | freivalds_syndrome | !(ok1 | ok2);
-    let mut r_infected = vec![0u8; params.k];
+    let (ok1_u0, ok1_u1) = sec_and_u64(
+        (hkr_b0 as u64) & r1_bit,
+        (hkr_b1 as u64) & r1_bit,
+        fo1_0 as u64,
+        fo1_1 as u64,
+        mask_rng.next_u64(),
+    );
+    let (ok2_u0, ok2_u1) = sec_and_u64(
+        (hkl_b0 as u64) & r2_bit,
+        (hkl_b1 as u64) & r2_bit,
+        fo2_0 as u64,
+        fo2_1 as u64,
+        mask_rng.next_u64(),
+    );
+    let (any_u0, any_u1) = sec_or_u64(ok1_u0, ok1_u1, ok2_u0, ok2_u1, mask_rng.next_u64());
+
+    let ok1_m0 = share_barrier_u8(0u8.wrapping_sub((ok1_u0 & 1) as u8));
+    let ok1_m1 = share_barrier_u8(0u8.wrapping_sub((ok1_u1 & 1) as u8));
+    let any_m0 = share_barrier_u8(0u8.wrapping_sub((any_u0 & 1) as u8));
+    let any_m1 = share_barrier_u8(0u8.wrapping_sub((any_u1 & 1) as u8));
+    let not_any_m0 = share_barrier_u8(!any_m0);
+    let not_any_m1 = share_barrier_u8(any_m1);
+
+    // DFA Layer 3B — Masked Infective binding of `r_infected = (r_inf0, r_inf1)`
+    let (mut r_sel0, mut r_sel1) =
+        sec_mux_bytes(ok1_m0, ok1_m1, &rb1_0, &rb1_1, &rb2_0, &rb2_1, &mut mask_rng);
+    let (mut psel0, mut psel1) =
+        sec_mux_32(ok1_m0, ok1_m1, &p1_0, &p1_1, &p2_0, &p2_1, &mut mask_rng);
+    let syn_pub = mac_syndrome | freivalds_syndrome;
+    let mut r_inf0 = vec![0u8; params.k];
+    let mut r_inf1 = vec![0u8; params.k];
     for i in 0..params.k {
-        let sel = Fp::ct_select(r_hat1[i], r_hat2[i], ok1_m).value();
-        r_infected[i] = sel ^ poison_sel[i & 31] ^ syn;
+        r_inf0[i] = share_barrier_u8(r_sel0[i] ^ psel0[i & 31] ^ not_any_m0 ^ syn_pub);
+        r_inf1[i] = share_barrier_u8(r_sel1[i] ^ psel1[i & 31] ^ not_any_m1);
     }
 
-    let mut ss_ok = shake256_32(
-        b"BipOV2-SS",
-        &[&[params.id], &msk.pk_hash, &r_infected, &c_bytes],
-    );
+    // Masked `SHAKE256("BipOV2-SS" || id || pk_hash || r_infected || c_bytes)` -> `(ss_ok0, ss_ok1)`
+    let (mut ss_ok0, mut ss_ok1) = {
+        let mut xof = MaskedShake256::new(&mut mask_rng);
+        xof.update_public(b"BipOV2-SS", &mut mask_rng);
+        xof.update_public(&[params.id], &mut mask_rng);
+        xof.update_public(&msk.pk_hash, &mut mask_rng);
+        xof.update_masked(&r_inf0, &r_inf1, &mut mask_rng);
+        xof.update_public(&c_bytes, &mut mask_rng);
+        xof.squeeze_32(&mut mask_rng)
+    };
 
-    // DFA Layer 3C — Redundant Dual Complementary Constant-Time Selection with explicit u8 masks
-    let any_ok_mask_a = if inject_fo_skip_glitch { 0xFF } else { ok1 | ok2 };
-    let not_ok_mask_b = !(ok1 | ok2);
+    // DFA Layer 3C — Redundant Dual Complementary Masked `SecMux_32` Selection
+    let (any_a0, any_a1) = if inject_fo_skip_glitch {
+        (0xFFu8, 0x00u8)
+    } else {
+        (any_m0, any_m1)
+    };
+    let (mut out_a0, mut out_a1) =
+        sec_mux_32(any_a0, any_a1, &ss_ok0, &ss_ok1, &ss_rej0, &ss_rej1, &mut mask_rng);
+    let (mut out_b0, mut out_b1) =
+        sec_mux_32(not_any_m0, not_any_m1, &ss_rej0, &ss_rej1, &ss_ok0, &ss_ok1, &mut mask_rng);
 
-    let out_a = ct_select_32_mask(&ss_ok, &ss_rej, any_ok_mask_a);
-    let mut out_b = ct_select_32_mask(&ss_rej, &ss_ok, not_ok_mask_b);
+    // Recombine ONLY the final 32-byte public return value at the exit boundary!
+    let mut out_a = [0u8; 32];
+    let mut out_b = [0u8; 32];
+    for i in 0..32 {
+        out_a[i] = out_a0[i] ^ out_a1[i];
+        out_b[i] = out_b0[i] ^ out_b1[i];
+    }
 
     // Re-verify homomorphic share MAC before refreshing (catches late faults!)
     let late_mac = msk.verify_share_mac_ct();
@@ -1824,15 +2609,17 @@ fn decaps_masked_dfa_inner(
     zeroize_fp(&mut gamma_t_data); zeroize_fp(&mut r1_data); zeroize_fp(&mut gamma_n);
     zeroize_fp(&mut d_a_r); zeroize_fp(&mut d_a_l);
     zeroize_fp(&mut d_b_r); zeroize_fp(&mut d_b_l);
+    zeroize_fp(&mut r_dummy_r); zeroize_fp(&mut r_dummy_l);
     zeroize_fp(&mut mask_a_r); zeroize_fp(&mut mask_a_l);
     zeroize_fp(&mut mask_b_r); zeroize_fp(&mut mask_b_l);
-    zeroize_fp(&mut r_shift1); zeroize_fp(&mut r_shift2);
-    zeroize_fp(&mut r_tilde1); zeroize_fp(&mut r_tilde2);
-    zeroize_fp(&mut r_hat1); zeroize_fp(&mut r_hat2);
+    zeroize_fp(&mut r_hat1_0); zeroize_fp(&mut r_hat1_1);
+    zeroize_fp(&mut r_hat2_0); zeroize_fp(&mut r_hat2_1);
     zeroize_fp(&mut rhs_r0); zeroize_fp(&mut rhs_r1);
     zeroize_fp(&mut rhs_l0); zeroize_fp(&mut rhs_l1);
-    zeroize_fp(&mut bp_r0); zeroize_fp(&mut bp_r1); zeroize_fp(&mut bp_r);
-    zeroize_fp(&mut bp_l0); zeroize_fp(&mut bp_l1); zeroize_fp(&mut bp_l);
+    zeroize_fp(&mut bp_r0); zeroize_fp(&mut bp_r1);
+    zeroize_fp(&mut bp_eff_r0); zeroize_fp(&mut bp_eff_r1);
+    zeroize_fp(&mut bp_l0); zeroize_fp(&mut bp_l1);
+    zeroize_fp(&mut bp_eff_l0); zeroize_fp(&mut bp_eff_l1);
     zeroize_u32(&mut acc_n);
     for mut x in xs0 { zeroize_fp(&mut x); }
     for mut x in xs1 { zeroize_fp(&mut x); }
@@ -1842,9 +2629,17 @@ fn decaps_masked_dfa_inner(
     for mut w in ns_r_b1.drain(..) { zeroize_fp(&mut w); }
     for mut z in ns_l_b0.drain(..) { zeroize_fp(&mut z); }
     for mut z in ns_l_b1.drain(..) { zeroize_fp(&mut z); }
-    zeroize_bytes(&mut poison1); zeroize_bytes(&mut poison2);
-    zeroize_bytes(&mut poison_sel); zeroize_bytes(&mut r_infected);
-    zeroize_bytes(&mut ss_ok); zeroize_bytes(&mut ss_rej);
+    zeroize_bytes(&mut rb1_0); zeroize_bytes(&mut rb1_1);
+    zeroize_bytes(&mut rb2_0); zeroize_bytes(&mut rb2_1);
+    zeroize_bytes(&mut r_sel0); zeroize_bytes(&mut r_sel1);
+    zeroize_bytes(&mut r_inf0); zeroize_bytes(&mut r_inf1);
+    zeroize_bytes(&mut p1_0); zeroize_bytes(&mut p1_1);
+    zeroize_bytes(&mut p2_0); zeroize_bytes(&mut p2_1);
+    zeroize_bytes(&mut psel0); zeroize_bytes(&mut psel1);
+    zeroize_bytes(&mut ss_ok0); zeroize_bytes(&mut ss_ok1);
+    zeroize_bytes(&mut ss_rej0); zeroize_bytes(&mut ss_rej1);
+    zeroize_bytes(&mut out_a0); zeroize_bytes(&mut out_a1);
+    zeroize_bytes(&mut out_b0); zeroize_bytes(&mut out_b1);
     zeroize_bytes(&mut out_b); zeroize_bytes(&mut next_refresh);
 
     if late_mac != 0 {
@@ -2138,5 +2933,205 @@ mod tests {
                 "zero-MAC downgrade MUST be rejected by from_bytes!"
             );
         }
+    }
+
+    #[test]
+    fn test_a2b_fp251_exhaustive_and_zero_poison() {
+        let mut rng = MaskRng::new(0, &[0x11u8; 32]);
+        // Exhaustively verify all 251 * 251 = 63,001 additive pairs (a0, a1) mod 251!
+        let mut s0 = Vec::with_capacity(251);
+        let mut s1 = Vec::with_capacity(251);
+        for a in 0u8..251 {
+            s0.clear();
+            s1.clear();
+            for b in 0u8..251 {
+                s0.push(Fp::new_checked(a));
+                s1.push(Fp::new_checked(b));
+            }
+            let (b0, b1) = a2b_fp251_slice(&s0, &s1, &mut rng);
+            for b in 0u8..251 {
+                let expected = (Fp::new_checked(a) + Fp::new_checked(b)).value();
+                assert_eq!(b0[b as usize] ^ b1[b as usize], expected);
+            }
+        }
+
+        // Verify a2b_fp251_zero_and_poison on all-zero and single-nonzero slices (non-multiple of 64)
+        let len = 137;
+        let mut d0 = vec![Fp::ZERO; len];
+        let mut d1 = vec![Fp::ZERO; len];
+        for i in 0..len {
+            let m = rng.next_fp();
+            d0[i] = m;
+            d1[i] = -m;
+        }
+        let ((z0, z1), (p0, p1)) = a2b_fp251_zero_and_poison(&d0, &d1, &mut rng);
+        assert_eq!(z0 ^ z1, 1, "all-zero slice must return is_zero == 1");
+        for i in 0..32 {
+            assert_eq!(p0[i] ^ p1[i], 0, "all-zero slice must have zero poison");
+        }
+
+        // Flip 1 entry at position 136 (last lane in partial chunk)
+        d0[136] += Fp::new_checked(42);
+        let ((nz0, nz1), (np0, np1)) = a2b_fp251_zero_and_poison(&d0, &d1, &mut rng);
+        assert_eq!(nz0 ^ nz1, 0, "single nonzero entry must return is_zero == 0");
+        assert_eq!(np0[136 & 31] ^ np1[136 & 31], 42);
+    }
+
+    #[test]
+    fn test_b2a_u64_mod251_exact() {
+        let mut rng = MaskRng::new(0, &[0x22u8; 32]);
+        let edge_vals = [
+            0u64,
+            1,
+            250,
+            251,
+            252,
+            501,
+            502,
+            (1u64 << 63) - 1,
+            1u64 << 63,
+            u64::MAX - 1,
+            u64::MAX,
+        ];
+        for &w in &edge_vals {
+            for _ in 0..8 {
+                let w1 = rng.next_u64();
+                let w0 = w ^ w1;
+                let (a0, a1) = b2a_u64_mod251(w0, w1, &mut rng);
+                assert_eq!(a0 + a1, Fp::from_u64(w), "b2a mismatch on edge val {w}");
+            }
+        }
+        for _ in 0..4000 {
+            let w0 = rng.next_u64();
+            let w1 = rng.next_u64();
+            let (a0, a1) = b2a_u64_mod251(w0, w1, &mut rng);
+            assert_eq!(a0 + a1, Fp::from_u64(w0 ^ w1));
+        }
+    }
+
+    #[test]
+    fn test_masked_shake256_matches_fips202() {
+        let mut rng = MaskRng::new(0, &[0x33u8; 32]);
+        let pub_prefix = b"BipOV2-E-TEST-DOMAIN-PREFIX";
+        let secret: Vec<u8> = (0..211u16).map(|i| (i % 251) as u8).collect();
+        let pub_suffix: Vec<u8> = (0..300u16).map(|i| ((i * 37) & 0xFF) as u8).collect();
+
+        let mut s0 = vec![0u8; secret.len()];
+        let mut s1 = vec![0u8; secret.len()];
+        for i in 0..secret.len() {
+            let m = (rng.next_u64() & 0xFF) as u8;
+            s0[i] = secret[i] ^ m;
+            s1[i] = m;
+        }
+
+        let mut ref_xof = Shake256::new();
+        ref_xof.update(pub_prefix);
+        ref_xof.update(&secret);
+        ref_xof.update(&pub_suffix);
+
+        let mut m_xof = MaskedShake256::new(&mut rng);
+        m_xof.update_public(pub_prefix, &mut rng);
+        m_xof.update_masked(&s0, &s1, &mut rng);
+        m_xof.update_public(&pub_suffix, &mut rng);
+
+        // Compare 300 squeezed bytes (crosses multiple 136-byte SHAKE256 blocks)
+        let mut r_bytes = [0u8; 300];
+        let mut m_b0 = [0u8; 300];
+        let mut m_b1 = [0u8; 300];
+        ref_xof.squeeze(&mut r_bytes);
+        m_xof.squeeze(&mut m_b0, &mut m_b1, &mut rng);
+        for i in 0..300 {
+            assert_eq!(m_b0[i] ^ m_b1[i], r_bytes[i], "MaskedShake256 byte mismatch at {i}");
+        }
+
+        // Compare squeeze_fp_secret_masked vs squeeze_fp_secret_ct
+        let mut r_fp = vec![Fp::ZERO; 40];
+        let mut m_fp0 = vec![Fp::ZERO; 40];
+        let mut m_fp1 = vec![Fp::ZERO; 40];
+        ref_xof.squeeze_fp_secret_ct(&mut r_fp);
+        m_xof.squeeze_fp_secret_masked(&mut m_fp0, &mut m_fp1, &mut rng);
+        for i in 0..40 {
+            assert_eq!(m_fp0[i] + m_fp1[i], r_fp[i], "MaskedShake256 Fp mismatch at {i}");
+        }
+    }
+
+    #[test]
+    fn test_ct_solve_masked_rhs_matches_unique_and_hides_inconsistency() {
+        let mut rng = MaskRng::new(0, &[0x44u8; 32]);
+        let m = 28;
+        let k = 12;
+        let mut a_data = vec![Fp::ZERO; m * k];
+        rng.fill_fp(&mut a_data);
+        let a = Matrix::from_vec(m, k, a_data);
+        let mut x_true = vec![Fp::ZERO; k];
+        rng.fill_fp(&mut x_true);
+
+        // 1. Consistent system: x0 + x1 == x_true, rank_ok == 0xFF
+        let mut b0 = vec![Fp::ZERO; m];
+        let mut b1 = vec![Fp::ZERO; m];
+        for r in 0..m {
+            let b = dot_fp(a.row(r), &x_true);
+            let g = rng.next_fp();
+            b0[r] = b + g;
+            b1[r] = -g;
+        }
+        let (x0, x1, rank_ok_cons) = Matrix::ct_solve_masked_rhs(&a, &b0, &b1);
+        assert_eq!(rank_ok_cons, 0xFF);
+        for i in 0..k {
+            assert_eq!(x0[i] + x1[i], x_true[i]);
+        }
+
+        // 2. Inconsistent system: rank_ok MUST STILL be 0xFF (zero Attack-41 consistency oracle!)
+        b0[m - 1] += Fp::ONE;
+        let (_ix0, _ix1, rank_ok_incons) = Matrix::ct_solve_masked_rhs(&a, &b0, &b1);
+        assert_eq!(
+            rank_ok_incons, 0xFF,
+            "ct_solve_masked_rhs must NOT expose inconsistency on redundant rows!"
+        );
+    }
+
+    #[test]
+    fn test_attack41_chosen_ct_regression_and_expanded_exactness() {
+        let params = Params::TOY;
+        let seed = shake256_32(b"attack41-regression-key", &[b"v2"]);
+        let (pk, sk) = keygen_deterministic(params, &seed);
+        let init_mask = shake256_32(b"attack41-init", &[b"v2"]);
+        let mut msk = MaskedSecretKey::from_secret_key(&sk, &init_mask);
+        let mut emsk = ExpandedMaskedSecretKey::from_masked_secret_key(
+            MaskedSecretKey::from_secret_key(&sk, &init_mask),
+        );
+
+        // 1. Expanded masked decaps matches unmasked decaps bit-for-bit on valid AND tampered CT
+        let msg = shake256_32(b"attack41-msg", &[b"v2"]);
+        let (ct, ss_enc) = encaps_deterministic(&pk, &msg);
+        let ent = shake256_32(b"attack41-ent", &[b"v2"]);
+        let ss_exp = decaps_masked_expanded_dfa(&mut emsk, &ct, &ent).expect("valid CT");
+        assert_eq!(ss_exp, ss_enc);
+        assert_eq!(ss_exp, decaps(&sk, &ct));
+
+        // 2. Attack-41 chosen-CT HIT (rank(Y) == o - 3, consistent with r = 0) vs MISS (full rank):
+        //    Both MUST return exact implicit rejection with zero errors and bit-exact match!
+        let mut xof = Shake256::new();
+        xof.update(b"attack41-probe-ct");
+        let r_hit = params.o - params.kernel_vecs_for_solve(); // rank(Y) = o - 3 -> has_t == 1, r_hat = 0!
+        let mut u_d = vec![Fp::ZERO; params.n * r_hit];
+        let mut v_d = vec![Fp::ZERO; params.n * r_hit];
+        xof.squeeze_fp_public(&mut u_d);
+        xof.squeeze_fp_public(&mut v_d);
+        let ct_hit = Ciphertext {
+            c: Matrix::from_vec(params.n, r_hit, u_d)
+                .mul_rhs_transpose(&Matrix::from_vec(params.n, r_hit, v_d)),
+        };
+        let mut miss_d = vec![Fp::ZERO; params.n * params.n];
+        xof.squeeze_fp_public(&mut miss_d);
+        let ct_miss = Ciphertext {
+            c: Matrix::from_vec(params.n, params.n, miss_d),
+        };
+        let ent_h = shake256_32(b"attack41-ent-h", &[b"v2"]);
+        let ent_m = shake256_32(b"attack41-ent-m", &[b"v2"]);
+        let ss_hit = decaps_masked_dfa(&mut msk, &ct_hit, &ent_h).expect("Attack-41 HIT must reject cleanly");
+        let ss_miss = decaps_masked_dfa(&mut msk, &ct_miss, &ent_m).expect("Attack-41 MISS must reject cleanly");
+        assert_eq!(ss_hit, decaps(&sk, &ct_hit));
+        assert_eq!(ss_miss, decaps(&sk, &ct_miss));
     }
 }

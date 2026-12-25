@@ -817,4 +817,103 @@ theorem masked_dummy_blend_output_1sni {q : Nat} (hq : 1 < q)
     dsimp only [s0, s1]
     rw [hadd4, hmul, hdist_d, hsum_nhk]
 
+/-! ## 6. Attack-41 Patch: Full 2-Share Masked FO Pass 2 (Theorems 73–75) -/
+
+/-- Exact count of `r : Bool` satisfying `p r = true`. -/
+def boolCount (p : Bool → Bool) : Nat :=
+  (if p false then 1 else 0) + (if p true then 1 else 0)
+
+/-- **Theorem 73 (`isw_bool_and_1sni_probing_secure`):**
+    Exact correctness and 1st-order probing security of the 2-share Boolean ISW AND gadget
+    `sec_and_u64` used throughout `MaskedShake256` (Keccak Chi layer), `a2b_fp251_x64_planes`,
+    `b2a_u64_mod251` (Kogge-Stone carry), and `sec_mux_u64`:
+    for ANY input shares `a0 a1 b0 b1 : Bool` and ANY observed wire value `v : Bool`:
+      1. Algebraic exactness: `z0 r ^^ z1 r = ((a0 ^^ a1) && (b0 ^^ b1))` for all `r`,
+      2. Every internal & output wire (`t0`, `t1`, `z0`, `z1`) hits `v` for identically `1`
+         of the `2` values of `r : Bool` (exact `1/2` uniform marginal, 100% secret-independent). -/
+theorem isw_bool_and_1sni_probing_secure
+    (a0 a1 b0 b1 v : Bool) :
+    let t0 := fun r : Bool => xor (a0 && b0) r
+    let t1 := fun r : Bool => xor (a1 && b1) r
+    let z0 := fun r : Bool => xor (t0 r) (a0 && b1)
+    let z1 := fun r : Bool => xor (t1 r) (a1 && b0)
+    (∀ r : Bool, xor (z0 r) (z1 r) = ((xor a0 a1) && (xor b0 b1))) ∧
+    boolCount (fun r => decide (t0 r = v)) = 1 ∧
+    boolCount (fun r => decide (t1 r = v)) = 1 ∧
+    boolCount (fun r => decide (z0 r = v)) = 1 ∧
+    boolCount (fun r => decide (z1 r = v)) = 1 := by
+  cases a0 <;> cases a1 <;> cases b0 <;> cases b1 <;> cases v <;> decide
+
+/-- **Theorem 74 (`one_bit_b2a_mod_q_first_order_probing_secure`):**
+    Exact correctness and 1st-order probing security of the 1-bit Boolean-to-Arithmetic mod-`q`
+    conversion gadget used in `b2a_u64_mod251` (`q = 251`, valid for any `q ≥ 2`):
+    given Boolean shares `c0 c1 : Bool` and fresh additive mask `rb : Fin q`, define:
+      - `m0(rb) = rb + c0`, `m1(rb) = rb + (1 - c0)`,
+      - `cf0(rb) = -rb`, `cf1(rb) = if c1 then m1(rb) else m0(rb)`.
+    Then:
+      1. `cf0(rb) + cf1(rb) = (c0 ^^ c1)` in `Fin q` for every `rb`,
+      2. Every intermediate & output wire (`m0`, `m1`, `cf0`, `cf1`) hits any target `v : Fin q`
+         for identically `1` choice of `rb : Fin q` (exact `1/q` uniform marginal). -/
+theorem one_bit_b2a_mod_q_first_order_probing_secure
+    {q : Nat} (hq2 : 2 ≤ q) (c0 c1 : Bool) (v : Fin q) :
+    let hq0 : 0 < q := by omega
+    let b2f : Bool → Fin q := fun b => if b then ⟨1, by omega⟩ else ⟨0, hq0⟩
+    let m0 : Fin q → Fin q := fun rb => modAdd hq0 rb (b2f c0)
+    let m1 : Fin q → Fin q := fun rb => modAdd hq0 rb (b2f (!c0))
+    let cf0 : Fin q → Fin q := fun rb => modSub hq0 ⟨0, hq0⟩ rb
+    let cf1 : Fin q → Fin q := fun rb => if c1 then m1 rb else m0 rb
+    (∀ rb : Fin q, modAdd hq0 (cf0 rb) (cf1 rb) = b2f (xor c0 c1)) ∧
+    hitCount m0 v = 1 ∧
+    hitCount m1 v = 1 ∧
+    hitCount cf0 v = 1 ∧
+    hitCount cf1 v = 1 := by
+  have hq0 : 0 < q := by omega
+  let b2f : Bool → Fin q := fun b => if b then ⟨1, by omega⟩ else ⟨0, hq0⟩
+  let m0 : Fin q → Fin q := fun rb => modAdd hq0 rb (b2f c0)
+  let m1 : Fin q → Fin q := fun rb => modAdd hq0 rb (b2f (!c0))
+  let cf0 : Fin q → Fin q := fun rb => modSub hq0 ⟨0, hq0⟩ rb
+  let cf1 : Fin q → Fin q := fun rb => if c1 then m1 rb else m0 rb
+  have hadd_comm : ∀ x y : Fin q, modAdd hq0 x y = modAdd hq0 y x := by
+    intro x y; apply Fin.ext; simp only [modAdd]; rw [Nat.add_comm]
+  have hm0_eq : m0 = fun rb => modAdd hq0 (b2f c0) rb := funext fun rb => hadd_comm rb (b2f c0)
+  have hm1_eq : m1 = fun rb => modAdd hq0 (b2f (!c0)) rb := funext fun rb => hadd_comm rb (b2f (!c0))
+  have hcorr : ∀ rb : Fin q, modAdd hq0 (cf0 rb) (cf1 rb) = b2f (xor c0 c1) := by
+    intro rb
+    have hcf1_val : cf1 rb = modAdd hq0 rb (b2f (xor c0 c1)) := by
+      cases c0 <;> cases c1 <;> rfl
+    rw [hcf1_val]
+    apply Fin.ext
+    simp only [cf0, modAdd, modSub]
+    have hrb := rb.isLt
+    have hb := (b2f (xor c0 c1)).isLt
+    rw [Nat.mod_add_mod, Nat.add_mod_mod]
+    have hrew : 0 + q - rb.val + (rb.val + (b2f (xor c0 c1)).val) = (b2f (xor c0 c1)).val + q := by
+      omega
+    rw [hrew, Nat.add_mod_right, Nat.mod_eq_of_lt hb]
+  refine ⟨hcorr, ?_, ?_, ?_, ?_⟩
+  · change hitCount m0 v = 1; rw [hm0_eq]; exact hitCount_modAdd hq0 (b2f c0) v
+  · change hitCount m1 v = 1; rw [hm1_eq]; exact hitCount_modAdd hq0 (b2f (!c0)) v
+  · exact hitCount_modSub hq0 ⟨0, hq0⟩ v
+  · change hitCount cf1 v = 1
+    cases c1
+    · change hitCount m0 v = 1; rw [hm0_eq]; exact hitCount_modAdd hq0 (b2f c0) v
+    · change hitCount m1 v = 1; rw [hm1_eq]; exact hitCount_modAdd hq0 (b2f (!c0)) v
+
+/-- **Theorem 75 (`a2b_mod251_add5_exact`):**
+    Exact arithmetic soundness of the branchless `+5` mod-251 A2B reduction used in
+    `a2b_fp251_x64_planes`: for ALL `a, b < 251`, setting `s = a + b`:
+      1. `(s + 5) / 256 = 1 ↔ 251 ≤ s` (bit 8 of `s + 5` is the exact overflow flag `s ≥ 251`,
+         and `s + 5 < 512`),
+      2. `(if 256 ≤ s + 5 then (s + 5) % 256 else s) = s % 251`. -/
+theorem a2b_mod251_add5_exact (a b : Nat) (ha : a < 251) (hb : b < 251) :
+    let s := a + b
+    s + 5 < 512 ∧
+    ((256 ≤ s + 5) ↔ (251 ≤ s)) ∧
+    (if 256 ≤ s + 5 then (s + 5) % 256 else s) = s % 251 := by
+  dsimp only
+  refine ⟨by omega, by omega, ?_⟩
+  by_cases h : 256 ≤ a + b + 5
+  · simp only [h, ↓reduceIte]; omega
+  · simp only [h, ↓reduceIte]; omega
+
 end BipOVProof

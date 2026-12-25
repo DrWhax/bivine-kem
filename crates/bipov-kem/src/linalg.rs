@@ -463,6 +463,82 @@ impl Matrix {
         (x, full_rank_mask & consistent_mask)
     }
 
+    /// 100% branchless, constant-time overdetermined linear solver for `A * x = b0 + b1` (`m x k`, `m >= k`)
+    /// that NEVER recombines the 2-share right-hand side `(b0, b1)` and NEVER performs a consistency
+    /// check on the redundant rows `k..m` (closing the Attack-41 chosen-CT `solve_ok` consistency oracle).
+    ///
+    /// Pivot selection and row elimination factors depend ONLY on `a_in` (which in `masked.rs` is
+    /// uniform random full-rank across misses, consistent hits, and inconsistent hits). Row operations
+    /// are applied linearly and separately to `b0` and `b1` with compiler barriers between shares.
+    ///
+    /// Returns `(x0, x1, full_rank_mask)` where `full_rank_mask == 0xFF` iff `rank(a_in) == k`, and
+    /// whenever `a_in * x = b0 + b1` is consistent with `rank(a_in) == k`, `x0[i] + x1[i] == x[i]`.
+    pub fn ct_solve_masked_rhs(a_in: &Matrix, b0_in: &[Fp], b1_in: &[Fp]) -> (Vec<Fp>, Vec<Fp>, u8) {
+        let m = a_in.rows;
+        let k = a_in.cols;
+        assert_eq!(m, b0_in.len());
+        assert_eq!(m, b1_in.len());
+        assert!(m >= k);
+
+        let mut a = a_in.clone();
+        let mut b0 = b0_in.to_vec();
+        let mut b1 = b1_in.to_vec();
+        let mut full_rank_mask: u8 = 0xFF;
+        let mut piv_buf = vec![Fp::ZERO; k];
+
+        for c in 0..k {
+            // Find first row i in c..m with a[i, c] != 0 and swap into row c branchlessly
+            let mut found_mask: u8 = 0;
+            for i in c..m {
+                let nz = a.get(i, c).ct_is_nonzero_mask();
+                let swap_m = (!found_mask) & nz;
+                a.ct_cswap_rows(c, i, swap_m);
+                if c != i {
+                    let b0_c = b0[c];
+                    let b0_i = b0[i];
+                    b0[c] = core::hint::black_box(Fp::ct_select(b0_i, b0_c, swap_m));
+                    b0[i] = core::hint::black_box(Fp::ct_select(b0_c, b0_i, swap_m));
+                    let b1_c = b1[c];
+                    let b1_i = b1[i];
+                    b1[c] = core::hint::black_box(Fp::ct_select(b1_i, b1_c, swap_m));
+                    b1[i] = core::hint::black_box(Fp::ct_select(b1_c, b1_i, swap_m));
+                }
+                found_mask |= nz;
+            }
+            full_rank_mask &= found_mask;
+
+            // Normalize row c by a[c, c].inv() (constant time)
+            let inv = a.get(c, c).inv();
+            let piv_slice = a.row_mut(c);
+            for j in c..k {
+                piv_slice[j] = piv_slice[j] * inv;
+            }
+            piv_buf[c..k].copy_from_slice(&piv_slice[c..k]);
+            let p_b0 = core::hint::black_box(b0[c] * inv);
+            b0[c] = p_b0;
+            let p_b1 = core::hint::black_box(b1[c] * inv);
+            b1[c] = p_b1;
+
+            // Eliminate column c from ALL rows i != c; apply linearly to b0 and b1 separately
+            for i in 0..m {
+                if i != c {
+                    let factor = a.get(i, c);
+                    ct_row_elim(&mut a.row_mut(i)[c..k], factor, &piv_buf[c..k]);
+                    b0[i] = core::hint::black_box(b0[i] - factor * p_b0);
+                    b1[i] = core::hint::black_box(b1[i] - factor * p_b1);
+                }
+            }
+        }
+
+        let x0 = b0[..k].to_vec();
+        let x1 = b1[..k].to_vec();
+        a.zeroize();
+        zeroize_fp(&mut b0);
+        zeroize_fp(&mut b1);
+        zeroize_fp(&mut piv_buf);
+        (x0, x1, full_rank_mask)
+    }
+
     /// 100% branchless, constant-time check that `self` (`m x k`, `m >= k`) has full column rank `k`.
     /// Returns `0xFF` iff `rank(self) == k`, and `0x00` otherwise.
     pub fn ct_has_full_col_rank(&self) -> u8 {

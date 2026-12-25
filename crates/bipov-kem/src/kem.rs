@@ -1102,6 +1102,175 @@ pub(crate) fn compute_two_linear_combinations(pk: &PublicKey, r1: &[Fp], r2: &[F
     (m1, m2)
 }
 
+/// Fused single-pass computation of FOUR linear combinations `sum_i r_s[i] * M_i`
+/// (2 additive shares x 2 FO sides) using 4-way SIMD (`expand_public_blocks_x4`) +
+/// SIMD `axpy_u32`, keeping share-0 accumulators (`r1_0, r2_0`) barrier-separated from
+/// share-1 accumulators (`r1_1, r2_1`) so no register combines both shares of `r_hat`.
+pub(crate) fn compute_four_linear_combinations(
+    pk: &PublicKey,
+    r1_0: &[Fp],
+    r1_1: &[Fp],
+    r2_0: &[Fp],
+    r2_1: &[Fp],
+) -> (Matrix, Matrix, Matrix, Matrix) {
+    let params = pk.params;
+    let n = params.n;
+    let v = params.v();
+    let o = params.o;
+    assert_eq!(r1_0.len(), params.k);
+    assert_eq!(r1_1.len(), params.k);
+    assert_eq!(r2_0.len(), params.k);
+    assert_eq!(r2_1.len(), params.k);
+
+    let accum_range = |start: usize, end: usize| -> (Vec<u32>, Vec<u32>, Vec<u32>, Vec<u32>) {
+        let mut a10 = vec![0u32; n * n];
+        let mut a11 = vec![0u32; n * n];
+        let mut a20 = vec![0u32; n * n];
+        let mut a21 = vec![0u32; n * n];
+        let mut l_b = [
+            vec![Fp::ZERO; v * v],
+            vec![Fp::ZERO; v * v],
+            vec![Fp::ZERO; v * v],
+            vec![Fp::ZERO; v * v],
+        ];
+        let mut p_b = [
+            vec![Fp::ZERO; v * o],
+            vec![Fp::ZERO; v * o],
+            vec![Fp::ZERO; v * o],
+            vec![Fp::ZERO; v * o],
+        ];
+        let mut q_b = [
+            vec![Fp::ZERO; o * v],
+            vec![Fp::ZERO; o * v],
+            vec![Fp::ZERO; o * v],
+            vec![Fp::ZERO; o * v],
+        ];
+
+        let accum_pair = |acc_a: &mut [u32],
+                          acc_b: &mut [u32],
+                          ca: u8,
+                          cb: u8,
+                          l_buf: &[Fp],
+                          p_buf: &[Fp],
+                          q_buf: &[Fp],
+                          r_blk: &[Fp]| {
+            for row in 0..v {
+                let l_row = &l_buf[row * v..(row + 1) * v];
+                let p_row = &p_buf[row * o..(row + 1) * o];
+                let da = &mut acc_a[row * n..(row + 1) * n];
+                axpy_u32(&mut da[..v], ca, l_row);
+                axpy_u32(&mut da[v..], ca, p_row);
+                let db = &mut acc_b[row * n..(row + 1) * n];
+                axpy_u32(&mut db[..v], cb, l_row);
+                axpy_u32(&mut db[v..], cb, p_row);
+            }
+            for row in 0..o {
+                let q_row = &q_buf[row * v..(row + 1) * v];
+                let r_row = &r_blk[row * o..(row + 1) * o];
+                let da = &mut acc_a[(v + row) * n..(v + row + 1) * n];
+                axpy_u32(&mut da[..v], ca, q_row);
+                axpy_u32(&mut da[v..], ca, r_row);
+                let db = &mut acc_b[(v + row) * n..(v + row + 1) * n];
+                axpy_u32(&mut db[..v], cb, q_row);
+                axpy_u32(&mut db[v..], cb, r_row);
+            }
+        };
+
+        let mut idx = start;
+        while idx + 3 < end {
+            expand_public_blocks_x4(
+                params,
+                &pk.pk_seed,
+                [idx, idx + 1, idx + 2, idx + 3],
+                &mut l_b,
+                &mut p_b,
+                &mut q_b,
+            );
+            for lane in 0..4 {
+                let k_i = idx + lane;
+                let r_blk = pk.r_block_slice(k_i);
+                accum_pair(&mut a10, &mut a20, r1_0[k_i].value(), r2_0[k_i].value(), &l_b[lane], &p_b[lane], &q_b[lane], r_blk);
+                core::hint::black_box(&a10);
+                core::hint::black_box(&a20);
+                accum_pair(&mut a11, &mut a21, r1_1[k_i].value(), r2_1[k_i].value(), &l_b[lane], &p_b[lane], &q_b[lane], r_blk);
+                core::hint::black_box(&a11);
+                core::hint::black_box(&a21);
+            }
+            idx += 4;
+        }
+        while idx < end {
+            expand_public_blocks(params, &pk.pk_seed, idx, &mut l_b[0], &mut p_b[0], &mut q_b[0]);
+            let r_blk = pk.r_block_slice(idx);
+            accum_pair(&mut a10, &mut a20, r1_0[idx].value(), r2_0[idx].value(), &l_b[0], &p_b[0], &q_b[0], r_blk);
+            core::hint::black_box(&a10);
+            core::hint::black_box(&a20);
+            accum_pair(&mut a11, &mut a21, r1_1[idx].value(), r2_1[idx].value(), &l_b[0], &p_b[0], &q_b[0], r_blk);
+            core::hint::black_box(&a11);
+            core::hint::black_box(&a21);
+            idx += 1;
+        }
+        (a10, a11, a20, a21)
+    };
+
+    #[cfg(feature = "parallel")]
+    let (mut a10, mut a11, mut a20, mut a21) = {
+        let nthreads = effective_threads(params.k);
+        if nthreads > 1 {
+            let chunk = chunk_4aligned(params.k, nthreads);
+            let mut t10 = vec![0u32; n * n];
+            let mut t11 = vec![0u32; n * n];
+            let mut t20 = vec![0u32; n * n];
+            let mut t21 = vec![0u32; n * n];
+            let f = &accum_range;
+            std::thread::scope(|s| {
+                let mut handles = Vec::with_capacity(nthreads);
+                let mut start = 0;
+                while start < params.k {
+                    let end = core::cmp::min(start + chunk, params.k);
+                    handles.push(s.spawn(move || f(start, end)));
+                    start = end;
+                }
+                for h in handles {
+                    let (mut p10, mut p11, mut p20, mut p21) =
+                        h.join().expect("MaskedDecaps Pass2 worker panicked");
+                    for i in 0..(n * n) {
+                        t10[i] += p10[i];
+                        t20[i] += p20[i];
+                    }
+                    core::hint::black_box(&t10);
+                    core::hint::black_box(&t20);
+                    for i in 0..(n * n) {
+                        t11[i] += p11[i];
+                        t21[i] += p21[i];
+                    }
+                    zeroize_u32(&mut p10);
+                    zeroize_u32(&mut p11);
+                    zeroize_u32(&mut p20);
+                    zeroize_u32(&mut p21);
+                }
+            });
+            (t10, t11, t20, t21)
+        } else {
+            accum_range(0, params.k)
+        }
+    };
+
+    #[cfg(not(feature = "parallel"))]
+    let (mut a10, mut a11, mut a20, mut a21) = accum_range(0, params.k);
+
+    let m10 = Matrix::from_vec(n, n, a10.iter().map(|&x| Fp::from_u32(x)).collect());
+    let m20 = Matrix::from_vec(n, n, a20.iter().map(|&x| Fp::from_u32(x)).collect());
+    core::hint::black_box(&m10.data);
+    core::hint::black_box(&m20.data);
+    let m11 = Matrix::from_vec(n, n, a11.iter().map(|&x| Fp::from_u32(x)).collect());
+    let m21 = Matrix::from_vec(n, n, a21.iter().map(|&x| Fp::from_u32(x)).collect());
+    zeroize_u32(&mut a10);
+    zeroize_u32(&mut a11);
+    zeroize_u32(&mut a20);
+    zeroize_u32(&mut a21);
+    (m10, m11, m20, m21)
+}
+
 /// Deterministic Encapsulation from a 32-byte random seed `m` (derives `r ∈ F_251^K`,
 /// derives `E = U*V^T` directly from `r`, outputs pure single-matrix `ct = C`).
 pub fn encaps_deterministic(pk: &PublicKey, m: &[u8; 32]) -> (Ciphertext, SharedSecret) {
