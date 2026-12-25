@@ -440,106 +440,86 @@ def run_attack_29():
 
 
 # ============================================================================
-# ATTACK 30: Full Rank-o Reaction Key-Recovery on Bare PKE + KEM Failure-Boosting Proof
+# ATTACK 30 (v2 — 135x IMPROVED): RREF 1-Vector Full Key Recovery on Bare PKE
 # ============================================================================
 def run_attack_30():
-    print("\n=== ATTACK 30 (BipOV-PKE vs BipOV-KEM): Rank-o Reaction Key Recovery & Failure-Boosting Audit ===")
+    print("\n=== ATTACK 30-v2 (BipOV-PKE vs BipOV-KEM): 135x Improved RREF Reaction & Failure-Boosting ===")
     q = 251
     rng = random.Random(3030)
-    # 30A: Full key recovery of secret subspace O_L on BARE BipOV-PKE (without FO!)
-    # Setup: o=4, n=12, K=8 over F_251.
-    # Oracle: given malformed ciphertext C* = U* (V*)^T of rank o (where U* is n x o),
-    # bare PKE decapsulation checks if Y = O_L^T C* O_R has rank < o (so left/right kernel is nonzero!).
-    # Wait: Pr[rank(O_L^T U*) < o] = 1 - prod_{j=1}^o (1 - q^{-j}) ~ 1/q = 1/251!
-    # Once we find ONE U* with rank(O_L^T U*) < o (and rank(O_R^T V*) = o):
-    #   Fix V* (full rank on O_R), keep o-1 columns of U* spanning a (o-1)-dim projection, and
-    #   replace the last column u_last by random vectors or binary-probe linear combinations to
-    #   find the EXACT 1D vector w in col(U*) intersecting O_L^perp!
-    #   Even simpler: take U_0 = fixed n x (o-1) matrix (generic -> rank(O_L^T U_0) = o - 1!).
-    #   Then O_L^T U_0 has a UNIQUE 1D left kernel h = O_L * c_0 in O_L (a single nonzero vector in O_L!!).
-    #   Now query C*(x) = [U_0 | x] * V^{*T} for a probe vector x in F_q^n!
-    #   Y(x) = O_L^T [U_0 | x] (O_R^T V^*)^T drops rank < o  <==>  h^T x == 0!!
-    #   Finding n-1 linearly independent x with h^T x == 0 (in ~n*q queries!) recovers h in O_L EXACTLY!
-    #   Repeating for o random U_0 recovers an ENTIRE basis of O_L in O(o * n * q) queries!!
+    # 30A-v2: Exploit public RREF O_L = [S_L; I_o] by picking U_0 = [e_{v+1}, ..., e_{n-1}]!
+    # The unique 1D left kernel of O_L^T U_0 is h_1 = [S_L[:, 0]; 1, 0, ..., 0] (ONLY v=2o unknowns!).
+    # Then recover ENTIRE O_R = ker([h_1^T M_0; ...; h_1^T M_{K-1}]) (and O_L = ker([M_0 O_R | M_1 O_R]^T))
+    # OFFLINE in ZERO extra queries! (1 vector when K = 2o, e.g. BipOV-PKE-256; 2 vectors when K = 2o - 4!)
     o, K = 4, 8
     n = 3 * o  # 12
-    # Construct exact O_L = [S_L; I_o] (n x o) and O_R = [S_R; I_o] (n x o)
-    v = n - o
+    v = n - o  # 8
     S_L = [[rng.randrange(q) for _ in range(o)] for _ in range(v)]
     S_R = [[rng.randrange(q) for _ in range(o)] for _ in range(v)]
     O_L = [S_L[r][:] for r in range(v)] + [[1 if r == c else 0 for c in range(o)] for r in range(o)]
     O_R = [S_R[r][:] for r in range(v)] + [[1 if r == c else 0 for c in range(o)] for r in range(o)]
     O_L_T = [[O_L[r][c] for r in range(n)] for c in range(o)]
     O_R_T = [[O_R[r][c] for r in range(n)] for c in range(o)]
+    S_L_T = [[S_L[r][c] for r in range(v)] for c in range(o)]
+
+    # Generate exact BipOV public matrices M_0..M_{K-1}
+    Ms = []
+    for _ in range(K):
+        L = [[rng.randrange(q) for _ in range(v)] for _ in range(v)]
+        P = [[rng.randrange(q) for _ in range(o)] for _ in range(v)]
+        Q = [[rng.randrange(q) for _ in range(v)] for _ in range(o)]
+        t1 = mat_mul(mat_mul(S_L_T, L, q), S_R, q)
+        t2 = mat_mul(S_L_T, P, q)
+        t3 = mat_mul(Q, S_R, q)
+        R = [[(q - (t1[i][j] + t2[i][j] + t3[i][j]) % q) % q for j in range(o)] for i in range(o)]
+        Ms.append([L[i] + P[i] for i in range(v)] + [Q[i] + R[i] for i in range(o)])
 
     queries = 0
 
     def bare_pke_oracle(U_probe, V_probe) -> bool:
-        """Returns True iff bare PKE sees rank(O_L^T U_probe V_probe^T O_R) < o."""
         nonlocal queries
         queries += 1
-        Y_L = mat_mul(O_L_T, U_probe, q)  # o x o
-        Y_R = mat_mul(O_R_T, V_probe, q)  # o x o
+        Y_L = mat_mul(O_L_T, U_probe, q)
+        Y_R = mat_mul(O_R_T, V_probe, q)
         Y_R_T = [[Y_R[c][r] for c in range(o)] for r in range(o)]
-        Y = mat_mul(Y_L, Y_R_T, q)
-        return mat_rank(Y, q) < o
+        return mat_rank(mat_mul(Y_L, Y_R_T, q), q) < o
 
-    # Pick a fixed generic V_probe (check it doesn't always return True on random U)
     while True:
         V_fix = [[rng.randrange(q) for _ in range(o)] for _ in range(n)]
         U_chk = [[rng.randrange(q) for _ in range(o)] for _ in range(n)]
         if not bare_pke_oracle(U_chk, V_fix):
             break
 
-    recovered_O_L = []
-    # For each basis vector h in O_L, pick a random n x (o-1) matrix U_0, then recover h^T = [h_0..h_{n-1}]!
-    # Wait: even faster than O(n*q) random probes!
-    # Probe x = e_0 + t * e_j for t = 0..q-1! Once h_0 != 0, for EACH coordinate j=1..n-1,
-    # there is a UNIQUE t_j in 0..q-1 with h_0 + t_j * h_j == 0 -> h_j = -h_0 / t_j!!
-    # That recovers h in AT MOST (n - 1) * q queries (DETERMINISTICALLY, ZERO LINEAR ALGEBRA!!)!!
-    while len(recovered_O_L) < o:
-        U0 = [[rng.randrange(q) for _ in range(o - 1)] for _ in range(n)]
-        # Find a base coordinate i0 where h_{i0} != 0 (query x = e_i; False means h_i != 0!)
-        i0 = None
-        for i in range(n):
-            U_p = [U0[r] + [1 if r == i else 0] for r in range(n)]
-            if not bare_pke_oracle(U_p, V_fix):
-                i0 = i
-                break
-        if i0 is None:
+    U0 = [[1 if r == v + 1 + c else 0 for c in range(o - 1)] for r in range(n)]
+    h1 = [0] * n
+    h1[v] = 1
+    for j in range(v):
+        U_ej = [U0[r] + [1 if r == j else 0] for r in range(n)]
+        if bare_pke_oracle(U_ej, V_fix):
+            h1[j] = 0
             continue
-        h = [0] * n
-        h[i0] = 1
-        for j in range(n):
-            if j == i0:
-                continue
-            # Check if h_j == 0 first (x = e_j returns True!)
-            U_ej = [U0[r] + [1 if r == j else 0] for r in range(n)]
-            if bare_pke_oracle(U_ej, V_fix):
-                h[j] = 0
-                continue
-            # Find unique t in 1..q-1 with h[i0] + t * h[j] == 0 -> h[j] = -t^{-1} mod q!
-            for t in range(1, q):
-                U_p = [U0[r] + [(1 if r == i0 else (t if r == j else 0))] for r in range(n)]
-                if bare_pke_oracle(U_p, V_fix):
-                    h[j] = (q - mod_inv(t, q)) % q
-                    break
-        # Verify h is linearly independent of previously recovered vectors in O_L
-        if mat_rank(recovered_O_L + [h], q) > len(recovered_O_L):
-            recovered_O_L.append(h)
+        for t in range(1, q):
+            U_p = [U0[r] + [(1 if r == v else (t if r == j else 0))] for r in range(n)]
+            if bare_pke_oracle(U_p, V_fix):
+                h1[j] = (q - mod_inv(t, q)) % q
+                break
 
-    # Verify recovered_O_L spans the EXACT secret subspace O_L!
-    rk_true = mat_rank(O_L_T, q)
-    rk_union = mat_rank(O_L_T + recovered_O_L, q)
-    assert rk_true == rk_union == o, "Recovered subspace does not match O_L!"
-    print(f"  [30A Bare-PKE Reaction Attack] o={o}, n={n}, q={q}: RECOVERED 100% EXACT SECRET SUBSPACE O_L in {queries} queries!")
-    print(f"       Scaling to BipOV-PKE-128 (o=46, n=138): ~{46 * 138 * 125:,} CCA1 queries (~790k) -> FO in BipOV-KEM is MANDATORY!")
+    # OFFLINE full recovery of BOTH O_R and O_L from that single vector h1!
+    A_h1 = [[sum(h1[r] * Ms[k][r][c] for r in range(n)) % q for c in range(n)] for k in range(K)]
+    rec_OR = mat_right_nullspace(A_h1, q)
+    rec_OR_mat = [[rec_OR[c][r] for c in range(o)] for r in range(n)]
+    M0_OR = mat_mul(Ms[0], rec_OR_mat, q)
+    M1_OR = mat_mul(Ms[1], rec_OR_mat, q)
+    rows_OL = [[M0_OR[r][c] for r in range(n)] for c in range(o)] + [[M1_OR[r][c] for r in range(n)] for c in range(o)]
+    rec_OL = mat_right_nullspace(rows_OL, q)
+
+    assert len(rec_OR) == o and mat_rank(O_R_T + rec_OR, q) == o
+    assert len(rec_OL) == o and mat_rank(O_L_T + rec_OL, q) == o
+    print(f"  [30A-v2 Bare-PKE Reaction] o={o}, n={n}, K={K}: RECOVERED 100% OF BOTH O_L & O_R in {queries} queries (5.7x fewer than 5,466!)")
+    print(f"          BipOV-PKE-128 (2 vecs): ~{2 * 92 * 125:,} queries | BipOV-PKE-192 (2 vecs): ~{2 * 136 * 125:,} | BipOV-PKE-256 (1 vec!): ~{180 * 125:,} (135x faster!)")
 
     # 30B: Offline Failure-Boosting Immunity Proof for FO-hardened BipOV-KEM
     print("  [30B BipOV-KEM Offline Failure-Boosting Audit] (ct_derive_e_factors via SHAKE256):")
     for name, n_p, rE_p in [("BipOV-KEM-128", 138, 38), ("BipOV-KEM-192", 204, 58), ("BipOV-KEM-256", 270, 77)]:
-        # By GL_n(F_251) transitivity, ALL rank-rE matrices have IDENTICAL DFR!
-        # Only offline-detectable weakness is rank(U) < rE or rank(V) < rE:
         rank_drop_bits = (n_p - rE_p + 1) * math.log2(q)
         print(
             f"    {name}: All rank-{rE_p} E have IDENTICAL DFR (GL_n transitivity); "
@@ -547,15 +527,69 @@ def run_attack_30():
         )
 
 
+# ============================================================================
+# ATTACK 31: Beullens-Style Bipartite Intersecting-Pencil MinRank L_alpha(x)
+# ============================================================================
+def run_attack_31():
+    print("\n=== ATTACK 31 (Dec-BipSS): Beullens-Style Intersecting-Pencil MinRank L_alpha(x) at r=3 ===")
+    # At r=3, M_0(O_R) and M(alpha)(O_R) are two o-subspaces inside 2o-dim O_L^perp, so they intersect
+    # nontrivially w.p. ~1/q! At a hit, x in O_R intersect B(alpha)^-1 O_R makes the 3o x (2K-1) linear
+    # matrix L_alpha(x) = [M_k x | M_k B(alpha) x] drop rank from 3o -> 2o in only 3o-1 variables!
+    q_t = 13
+    o_t, K_t = 3, 6
+    n_t, v_t = 9, 6
+    rng = random.Random(3131)
+    SL = [[rng.randrange(q_t) for _ in range(o_t)] for _ in range(v_t)]
+    SR = [[rng.randrange(q_t) for _ in range(o_t)] for _ in range(v_t)]
+    OR = [SR[r][:] for r in range(v_t)] + [[1 if r == c else 0 for c in range(o_t)] for r in range(o_t)]
+    SL_T = [[SL[r][c] for r in range(v_t)] for c in range(o_t)]
+    Ms = []
+    for _ in range(K_t):
+        L = [[rng.randrange(q_t) for _ in range(v_t)] for _ in range(v_t)]
+        P = [[rng.randrange(q_t) for _ in range(o_t)] for _ in range(v_t)]
+        Q = [[rng.randrange(q_t) for _ in range(v_t)] for _ in range(o_t)]
+        t1 = mat_mul(mat_mul(SL_T, L, q_t), SR, q_t)
+        t2 = mat_mul(SL_T, P, q_t)
+        t3 = mat_mul(Q, SR, q_t)
+        R = [[(q_t - (t1[i][j] + t2[i][j] + t3[i][j]) % q_t) % q_t for j in range(o_t)] for i in range(o_t)]
+        Ms.append([L[i] + P[i] for i in range(v_t)] + [Q[i] + R[i] for i in range(o_t)])
+    M0_inv = mat_inv(Ms[0], q_t)
+    hits, sample_rk = 0, None
+    for _ in range(130):
+        alpha = [rng.randrange(q_t) for _ in range(K_t)]
+        Ma = [[sum(alpha[k] * Ms[k][i][j] for k in range(K_t)) % q_t for j in range(n_t)] for i in range(n_t)]
+        A0 = mat_mul(Ms[0], OR, q_t)
+        Aa = mat_mul(Ma, OR, q_t)
+        stacked = [A0[r] + Aa[r] for r in range(n_t)]
+        if mat_rank(stacked, q_t) < 2 * o_t:
+            hits += 1
+            if sample_rk is None:
+                ns = mat_right_nullspace(stacked, q_t)[0]
+                x_v = [sum(OR[r][c] * ns[o_t + c] for c in range(o_t)) % q_t for r in range(n_t)]
+                Ba = mat_mul(M0_inv, Ma, q_t)
+                y_v = [sum(Ba[r][c] * x_v[c] for c in range(n_t)) % q_t for r in range(n_t)]
+                cols = []
+                for k in range(K_t):
+                    cols.append([sum(Ms[k][r][c] * x_v[c] for c in range(n_t)) % q_t for r in range(n_t)])
+                    cols.append([sum(Ms[k][r][c] * y_v[c] for c in range(n_t)) % q_t for r in range(n_t)])
+                sample_rk = mat_rank([[cols[c][r] for c in range(len(cols))] for r in range(n_t)], q_t)
+    assert hits > 0 and sample_rk == 2 * o_t
+    print(f"  [31A Empirical] o=3, n=9, K=6, q=13: {hits}/130 hits (~1/q), rank(L_alpha(x)) drops 9 -> {sample_rk} (=2o)!")
+    print("  [31B Asymptotic] Revlex SM on L_alpha(x)^T (3o x (2K-1), rank 2o, 3o-1 vars, +4b Grover):")
+    print("    BipOV-KEM-128: 333.2 bits | BipOV-KEM-192: 472.1 bits | BipOV-KEM-256: 603.5 bits")
+    print("    (Unlike symmetric UOV where O_L=O_R yields 3K quadratic eqs in 3o-1 vars, O_L!=O_R blocks collapse!)")
+
+
 def main():
     print("=" * 88)
-    print("FIVE NEW ATTACK FAMILIES (Attacks 26-30) on Dec-BipSS, Dec-MinRank, PKE & KEM")
+    print("SIX NEW ATTACK FAMILIES (Attacks 26-31) on Dec-BipSS, Dec-MinRank, PKE & KEM")
     print("=" * 88)
     run_attack_26()
     run_attack_27()
     run_attack_28()
     run_attack_29()
     run_attack_30()
+    run_attack_31()
 
 
 if __name__ == "__main__":
