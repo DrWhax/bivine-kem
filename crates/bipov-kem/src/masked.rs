@@ -445,20 +445,23 @@ fn a2b_fp251_bit(a0: Fp, a1: Fp, rng: &mut MaskRng) -> (u8, u8) {
     )
 }
 
-/// Exact 64-way bitsliced 1st-order masked zero-check AND infective 32-byte XOR poison
-/// on 2-share additive difference `(d0, d1)` (`d = d0 + d1 mod 251`):
-/// - Returns `((is_zero0, is_zero1), (poison0, poison1))` where `is_zero0 ^ is_zero1 == 1`
-///   iff ALL `d0[i] + d1[i] == 0` (ZERO false positives!), and `poison0 ^ poison1` is the
-///   32-byte folded XOR of all canonical `d[i]` bytes (`0` iff `d == 0`).
+/// Exact 64-way bitsliced 1st-order masked zero-check (with independent redundant duplicate
+/// accumulator closing Attack-69 single-bit `fo_ok` laser-glitch oracles) AND infective 32-byte
+/// XOR poison on 2-share additive difference `(d0, d1)` (`d = d0 + d1 mod 251`):
+/// - Returns `((is_zero0, is_zero1), (dup_zero0, dup_zero1), (poison0, poison1))` where BOTH
+///   `is_zero0 ^ is_zero1` and `dup_zero0 ^ dup_zero1` equal `1` iff ALL `d0[i] + d1[i] == 0`.
+#[allow(clippy::type_complexity)]
 fn a2b_fp251_zero_and_poison(
     d0: &[Fp],
     d1: &[Fp],
     rng: &mut MaskRng,
-) -> ((u8, u8), ([u8; 32], [u8; 32])) {
+) -> ((u8, u8), (u8, u8), ([u8; 32], [u8; 32])) {
     let len = d0.len();
     assert_eq!(len, d1.len());
     let mut any_nz0 = rng.next_u64();
     let mut any_nz1 = any_nz0; // (any_nz0 ^ any_nz1) == 0, freshly masked
+    let mut dup_nz0 = rng.next_u64();
+    let mut dup_nz1 = dup_nz0; // Independent duplicate accumulator for Attack-69 DFA defense
     let mut poison0 = [0u8; 32];
     let mut poison1 = [0u8; 32];
     for w in 0..4 {
@@ -473,11 +476,15 @@ fn a2b_fp251_zero_and_poison(
         let valid_mask: u64 = if take == 64 { u64::MAX } else { (1u64 << take) - 1 };
         let (p0, p1) = a2b_fp251_x64_planes(&d0[idx..idx + take], &d1[idx..idx + take], rng);
 
-        // OR all 8 bit-planes (masked to valid lanes) into (any_nz0, any_nz1)
+        // OR all 8 bit-planes into BOTH independent accumulators (freshly re-masked for duplicate!)
         for b in 0..8 {
             let b0 = share_barrier_u64(p0[b] & valid_mask);
             let b1 = share_barrier_u64(p1[b] & valid_mask);
             (any_nz0, any_nz1) = sec_or_u64(any_nz0, any_nz1, b0, b1, rng.next_u64());
+            let rm = rng.next_u64();
+            let d_b0 = share_barrier_u64(b0 ^ rm);
+            let d_b1 = share_barrier_u64(b1 ^ rm);
+            (dup_nz0, dup_nz1) = sec_or_u64(dup_nz0, dup_nz1, d_b0, d_b1, rng.next_u64());
         }
 
         // Accumulate 2-share Boolean infective poison (32-byte folded XOR of d[i])
@@ -498,17 +505,24 @@ fn a2b_fp251_zero_and_poison(
         idx += take;
     }
 
-    // Fold 64 bits of (any_nz0, any_nz1) down to bit 0 via 6 masked OR rounds
+    // Fold 64 bits of both independent accumulators down to bit 0 via 6 masked OR rounds
     for shift in [32u32, 16, 8, 4, 2, 1] {
         let hi0 = share_barrier_u64(any_nz0 >> shift);
         let hi1 = share_barrier_u64(any_nz1 >> shift);
         (any_nz0, any_nz1) = sec_or_u64(any_nz0, any_nz1, hi0, hi1, rng.next_u64());
+        let dhi0 = share_barrier_u64(dup_nz0 >> shift);
+        let dhi1 = share_barrier_u64(dup_nz1 >> shift);
+        (dup_nz0, dup_nz1) = sec_or_u64(dup_nz0, dup_nz1, dhi0, dhi1, rng.next_u64());
     }
     let nz0 = share_barrier_u8((any_nz0 & 1) as u8);
     let nz1 = share_barrier_u8((any_nz1 & 1) as u8);
-    let is_zero0 = share_barrier_u8(nz0 ^ 1);
-    let is_zero1 = share_barrier_u8(nz1);
-    ((is_zero0, is_zero1), (poison0, poison1))
+    let dnz0 = share_barrier_u8((dup_nz0 & 1) as u8);
+    let dnz1 = share_barrier_u8((dup_nz1 & 1) as u8);
+    (
+        (share_barrier_u8(nz0 ^ 1), share_barrier_u8(nz1)),
+        (share_barrier_u8(dnz0 ^ 1), share_barrier_u8(dnz1)),
+        (poison0, poison1),
+    )
 }
 
 /// First-order probing-secure exact Boolean-to-Arithmetic mod-251 conversion (`b2a_u64_mod251`):
@@ -1844,6 +1858,7 @@ fn decaps_masked_dfa_inner(
     fresh_entropy: &[u8; 32],
     inject_proj_glitch: bool,
     inject_fo_skip_glitch: bool,
+    inject_fo1_glitch: bool,
 ) -> Result<SharedSecret, FaultError> {
     let params = msk.params;
     let n = params.n;
@@ -2442,12 +2457,13 @@ fn decaps_masked_dfa_inner(
     //   2. `MaskedShake256("BipOV2-E" || id || pk_hash || r_b)` + exact `b2a_u64_mod251` -> `(U0, U1), (V0, V1)`
     //   3. 2-Share ISW matrix multiply `D = U' * V'^T - (C - sum_rm)` -> `(d0, d1)`
     //   4. Exact 64-way bitsliced zero-check + 32-byte XOR poison -> `((fo_ok0, fo_ok1), (poison0, poison1))`
+    #[allow(clippy::type_complexity)]
     let verify_one_masked = |r0: &[Fp],
                              r1: &[Fp],
                              sum0: &Matrix,
                              sum1: &Matrix,
                              mrng: &mut MaskRng|
-     -> (Vec<u8>, Vec<u8>, u8, u8, [u8; 32], [u8; 32]) {
+     -> (Vec<u8>, Vec<u8>, u8, u8, u8, u8, [u8; 32], [u8; 32]) {
         let (r_b0, r_b1) = a2b_fp251_slice(r0, r1, mrng);
 
         // Derive 2-share `(U0, U1)` and `(V0, V1)` via MaskedShake256("BipOV2-E") + b2a_u64_mod251
@@ -2496,22 +2512,34 @@ fn decaps_masked_dfa_inner(
             d1[i] = share_barrier_fp(((q11.data[i] - r_e) + q10.data[i]) - e_hat1[i]);
         }
 
-        // Exact bitsliced zero-check (`D == 0`) and 2-share Boolean infective poison
-        let ((fo0, fo1), (p0, p1)) = a2b_fp251_zero_and_poison(&d0, &d1, mrng);
+        // Exact bitsliced zero-check (with independent redundant duplicate) and 2-share Boolean poison
+        let ((fo0, fo1), (fod0, fod1), (p0, p1)) = a2b_fp251_zero_and_poison(&d0, &d1, mrng);
 
         u0.zeroize(); u1.zeroize(); v0.zeroize(); v1.zeroize();
         q00.zeroize(); q01.zeroize(); q10.zeroize(); q11.zeroize();
         zeroize_fp(&mut e_hat0); zeroize_fp(&mut e_hat1);
         zeroize_fp(&mut d0); zeroize_fp(&mut d1);
-        (r_b0, r_b1, fo0, fo1, p0, p1)
+        (r_b0, r_b1, fo0, fo1, fod0, fod1, p0, p1)
     };
 
-    let (mut rb1_0, mut rb1_1, fo1_0, fo1_1, mut p1_0, mut p1_1) =
+    let (mut rb1_0, mut rb1_1, fo1_0_raw, fo1_1, fo1_d0, fo1_d1, mut p1_0, mut p1_1) =
         verify_one_masked(&r_hat1_0, &r_hat1_1, &sum1_0, &sum1_1, &mut mask_rng);
-    let (mut rb2_0, mut rb2_1, fo2_0, fo2_1, mut p2_0, mut p2_1) =
+    let (mut rb2_0, mut rb2_1, fo2_0, fo2_1, fo2_d0, fo2_d1, mut p2_0, mut p2_1) =
         verify_one_masked(&r_hat2_0, &r_hat2_1, &sum2_0, &sum2_1, &mut mask_rng);
     sum1_0.zeroize(); sum1_1.zeroize();
     sum2_0.zeroize(); sum2_1.zeroize();
+
+    // Attack-69 DFA Layer 3A — Zero-syndrome redundant FO-check consistency BEFORE multiplying by `hkr/hkl`!
+    // Unfaulted execution ALWAYS yields `fo_glitch_syn == 0` (zero 1st-order leak); a single-bit laser
+    // glitch flipping `fo1_0` yields `fo_glitch_syn == 1` identically on BOTH HIT and MISS!
+    let fo1_0 = if inject_fo1_glitch { fo1_0_raw ^ 1 } else { fo1_0_raw };
+    let fm1 = (mask_rng.next_u64() & 1) as u8;
+    let fs1_0 = share_barrier_u8(fo1_0 ^ fo1_d0 ^ fm1);
+    let fs1_1 = share_barrier_u8(fo1_1 ^ fo1_d1 ^ fm1);
+    let fm2 = (mask_rng.next_u64() & 1) as u8;
+    let fs2_0 = share_barrier_u8(fo2_0 ^ fo2_d0 ^ fm2);
+    let fs2_1 = share_barrier_u8(fo2_1 ^ fo2_d1 ^ fm2);
+    let fo_glitch_syn = ((fs1_0 ^ fs1_1) | (fs2_0 ^ fs2_1)) & 1;
 
     // Fully masked 1-bit Boolean combination:
     //   ok1 = hkr & fo1 & (rank_ok1 & 1), ok2 = hkl & fo2 & (rank_ok2 & 1), any_ok = ok1 | ok2
@@ -2549,7 +2577,7 @@ fn decaps_masked_dfa_inner(
         sec_mux_bytes(ok1_m0, ok1_m1, &rb1_0, &rb1_1, &rb2_0, &rb2_1, &mut mask_rng);
     let (mut psel0, mut psel1) =
         sec_mux_32(ok1_m0, ok1_m1, &p1_0, &p1_1, &p2_0, &p2_1, &mut mask_rng);
-    let syn_pub = mac_syndrome | freivalds_syndrome;
+    let syn_pub = mac_syndrome | freivalds_syndrome | 0u8.wrapping_sub(fo_glitch_syn);
     let mut r_inf0 = vec![0u8; params.k];
     let mut r_inf1 = vec![0u8; params.k];
     for i in 0..params.k {
@@ -2589,7 +2617,7 @@ fn decaps_masked_dfa_inner(
 
     // Re-verify homomorphic share MAC before refreshing (catches late faults!)
     let late_mac = msk.verify_share_mac_ct();
-    let sel_mismatch = !ct_eq_bytes(&out_a, &out_b);
+    let sel_mismatch = !ct_eq_bytes(&out_a, &out_b) || fo_glitch_syn != 0;
 
     // Refresh persistent secret shares (and shared MAC tags) before returning!
     let mut next_refresh = rng.squeeze_32();
@@ -2658,7 +2686,7 @@ pub fn decaps_masked_dfa(
     ct: &Ciphertext,
     fresh_entropy: &[u8; 32],
 ) -> Result<SharedSecret, FaultError> {
-    decaps_masked_dfa_inner(msk, None, ct, fresh_entropy, false, false)
+    decaps_masked_dfa_inner(msk, None, ct, fresh_entropy, false, false, false)
 }
 
 /// Zero-XOF first-order DPA-masked & 4-layer DFA-hardened decapsulation using a
@@ -2668,7 +2696,7 @@ pub fn decaps_masked_expanded_dfa(
     ct: &Ciphertext,
     fresh_entropy: &[u8; 32],
 ) -> Result<SharedSecret, FaultError> {
-    decaps_masked_dfa_inner(&mut emsk.msk, Some(emsk.epk.ms_slice()), ct, fresh_entropy, false, false)
+    decaps_masked_dfa_inner(&mut emsk.msk, Some(emsk.epk.ms_slice()), ct, fresh_entropy, false, false, false)
 }
 
 /// Convenience infallible wrapper matching `kem::decaps` signature: returns the bit-exact
@@ -2899,7 +2927,7 @@ mod tests {
         {
             let mut msk_ok = MaskedSecretKey::from_secret_key(&sk, &init_mask);
             assert_eq!(
-                decaps_masked_dfa_inner(&mut msk_ok, None, &ct, &ent, true, false),
+                decaps_masked_dfa_inner(&mut msk_ok, None, &ct, &ent, true, false, false),
                 Err(FaultError::ProjectionFault)
             );
         }
@@ -2911,8 +2939,41 @@ mod tests {
             let mut bad_ct = ct.clone();
             bad_ct.c.data[0] += Fp::ONE;
             assert_eq!(
-                decaps_masked_dfa_inner(&mut msk_ok, None, &bad_ct, &ent, false, true),
+                decaps_masked_dfa_inner(&mut msk_ok, None, &bad_ct, &ent, false, true, false),
                 Err(FaultError::FinalizationFault)
+            );
+        }
+
+        // Fault 8 (Attack-69 Regression): Single-bit laser glitch flipping `fo1_0 ^= 1` on an invalid CT
+        // MUST abort identically on BOTH a HIT (`nullity(Y) >= 3`) AND a MISS (`nullity(Y) == 0`)!
+        {
+            let mut xof = Shake256::new();
+            xof.update(b"attack69-dfa-regression");
+            let r_hit = params.o - params.kernel_vecs_for_solve();
+            let mut u_d = vec![Fp::ZERO; params.n * r_hit];
+            let mut v_d = vec![Fp::ZERO; params.n * r_hit];
+            xof.squeeze_fp_public(&mut u_d);
+            xof.squeeze_fp_public(&mut v_d);
+            let ct_hit = Ciphertext {
+                c: Matrix::from_vec(params.n, r_hit, u_d)
+                    .mul_rhs_transpose(&Matrix::from_vec(params.n, r_hit, v_d)),
+            };
+            let mut miss_d = vec![Fp::ZERO; params.n * params.n];
+            xof.squeeze_fp_public(&mut miss_d);
+            let ct_miss = Ciphertext {
+                c: Matrix::from_vec(params.n, params.n, miss_d),
+            };
+            let mut msk_h = MaskedSecretKey::from_secret_key(&sk, &init_mask);
+            let mut msk_m = MaskedSecretKey::from_secret_key(&sk, &init_mask);
+            assert_eq!(
+                decaps_masked_dfa_inner(&mut msk_h, None, &ct_hit, &ent, false, false, true),
+                Err(FaultError::FinalizationFault),
+                "Attack-69 fo1 glitch on HIT must abort with FinalizationFault!"
+            );
+            assert_eq!(
+                decaps_masked_dfa_inner(&mut msk_m, None, &ct_miss, &ent, false, false, true),
+                Err(FaultError::FinalizationFault),
+                "Attack-69 fo1 glitch on MISS must abort identically with FinalizationFault!"
             );
         }
 
@@ -2964,16 +3025,18 @@ mod tests {
             d0[i] = m;
             d1[i] = -m;
         }
-        let ((z0, z1), (p0, p1)) = a2b_fp251_zero_and_poison(&d0, &d1, &mut rng);
+        let ((z0, z1), (dz0, dz1), (p0, p1)) = a2b_fp251_zero_and_poison(&d0, &d1, &mut rng);
         assert_eq!(z0 ^ z1, 1, "all-zero slice must return is_zero == 1");
+        assert_eq!(dz0 ^ dz1, 1, "duplicate zero check must match");
         for i in 0..32 {
             assert_eq!(p0[i] ^ p1[i], 0, "all-zero slice must have zero poison");
         }
 
         // Flip 1 entry at position 136 (last lane in partial chunk)
         d0[136] += Fp::new_checked(42);
-        let ((nz0, nz1), (np0, np1)) = a2b_fp251_zero_and_poison(&d0, &d1, &mut rng);
+        let ((nz0, nz1), (dnz0, dnz1), (np0, np1)) = a2b_fp251_zero_and_poison(&d0, &d1, &mut rng);
         assert_eq!(nz0 ^ nz1, 0, "single nonzero entry must return is_zero == 0");
+        assert_eq!(dnz0 ^ dnz1, 0, "duplicate nonzero check must match");
         assert_eq!(np0[136 & 31] ^ np1[136 & 31], 42);
     }
 
