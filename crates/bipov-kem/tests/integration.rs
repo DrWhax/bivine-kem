@@ -283,24 +283,26 @@ fn test_decaps_timing_parity_no_early_return_oracle() {
         c: Matrix::zeros(params.n, params.n),
     };
 
-    // Warmup
+    // Warmup + correctness.
     assert_eq!(decaps(&sk, &ct_valid), ss_valid);
+    assert_ne!(decaps(&sk, &ct_rand), ss_valid);
+    assert_ne!(decaps(&sk, &ct_zero), ss_valid);
 
-    let t_v = Instant::now();
-    let s1 = decaps(&sk, &ct_valid);
-    let dt_valid = t_v.elapsed().as_secs_f64();
-
-    let t_r = Instant::now();
-    let s2 = decaps(&sk, &ct_rand);
-    let dt_rand = t_r.elapsed().as_secs_f64();
-
-    let t_z = Instant::now();
-    let s3 = decaps(&sk, &ct_zero);
-    let dt_zero = t_z.elapsed().as_secs_f64();
-
-    assert_eq!(s1, ss_valid);
-    assert_ne!(s2, ss_valid);
-    assert_ne!(s3, ss_valid);
+    // Interleave the three classes over several rounds and keep each class's fastest run:
+    // preemption and contention from parallel tests only ever ADD time, so the minimum is a
+    // stable estimate of the intrinsic cost (a single sample per class was flaky under
+    // `cargo test`'s parallel runner).
+    const ROUNDS: usize = 15;
+    let cts = [&ct_valid, &ct_rand, &ct_zero];
+    let mut best = [f64::MAX; 3];
+    for _ in 0..ROUNDS {
+        for (k, ct) in cts.iter().enumerate() {
+            let t = Instant::now();
+            let _ss = std::hint::black_box(decaps(&sk, std::hint::black_box(ct)));
+            best[k] = best[k].min(t.elapsed().as_secs_f64());
+        }
+    }
+    let [dt_valid, dt_rand, dt_zero] = best;
 
     // All three must take within 2x of each other (previously 75x difference!)
     let hi = dt_valid.max(dt_rand).max(dt_zero);
