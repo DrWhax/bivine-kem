@@ -15,7 +15,7 @@ This work studies the open problems of the note. We do not add algebraic structu
 
 1. **Analysis of the secret subspace assumption.** We compare the symmetric, alternating and bipartite ($O_L^T M_i O_R = 0$) variants. We give two attacks: a Schur-complement attack on single-product bilinear operators, and a bilinear dual attack on noisy tensor codes. We show that the bipartite variant removes $d = 1$ reconciliation and Pfaffian MinRank, and that it squares the dimension of the exterior and Schur–Macaulay contraction systems.
 2. **Post-quantum version of Note 000067.** The theorem holds against uniform QPT, $\mathsf{QPT/poly}$ and $\mathsf{QPT/qpoly}$ adversaries. We extend it to perfectly correct multi-bit encryption with an IND-CCA2 Fujisaki–Okamoto transform in the quantum random oracle model (QROM). The public key size drops from $\lambda^{18}$ to $\lambda^{6+\varepsilon}$ entries, and the mosaic threshold drops from $2^{10^{22}}$ to $2^{2.6 \times 10^{13}}$.
-3. **`BiVine-KEM` and `BiVine-PKE`.** The KEM works over $\mathbb{F}_{251}$ with a bipartite secret subspace. A ciphertext is one matrix $C = \sum_i r_i M_i + E$, where $E$ has low rank. Decryption recovers $r$ from the right kernel and from the left kernel of $O_L^T C O_R$. Either kernel is sufficient, so the decryption failure rate (DFR) is below $2^{-398.6}$, $2^{-526.1}$ and $2^{-653.7}$ for NIST levels 1, 3 and 5. This makes the decryption-failure term of the concrete QROM bound at most $2^{-\lambda}$ at $2^{64}$ queries. At level 1, the public key is 465.5 KB and the ciphertext is 33.8 KB. On an Apple M5 Pro, key generation takes 4.83 ms, encapsulation 2.21 ms and decapsulation 6.16 ms. The Rust implementation has no dependencies. It includes a `no_std` API without allocation, and a decapsulation with 3-share masking and fault countermeasures.
+3. **`BiVine-KEM` and `BiVine-PKE`.** The KEM works over $\mathbb{F}_{251}$ with a bipartite secret subspace. A ciphertext is one matrix $C = \sum_i r_i M_i + E$, where $E$ has low rank. Decryption recovers $r$ from the right kernel and from the left kernel of $O_L^T C O_R$. Either kernel is sufficient, so the decryption failure rate (DFR) is below $2^{-398.6}$, $2^{-526.1}$ and $2^{-653.7}$ for NIST levels 1, 3 and 5. This makes the decryption-failure term of the concrete QROM bound at most $2^{-\lambda}$ at $2^{64}$ queries. At level 1, the public key is 465.5 KB and the ciphertext is 33.8 KB. On a 15-core Apple M5 Pro, key generation takes 4.83 ms, encapsulation 2.21 ms and decapsulation 6.16 ms. The Rust implementation has no dependencies. It includes a `no_std` API without allocation, and a decapsulation with 3-share masking and fault countermeasures.
 4. **Machine-checked proofs.** A Lean 4 formalization proves 85 theorems in 15 modules, with no `sorry` and no custom axioms. A companion crate checks 21 Rust primitives against their Lean definitions at compile time.
 5. **Limitations.** We discuss the limits of oil-and-vinegar assumptions compared with lattices and codes.
 
@@ -372,7 +372,7 @@ We measured with `cargo run --release` in `crates/bivine-kem`, using Rust 1.101 
 
 The two machines are:
 
-- an Apple M5 Pro (ARM64, NEON, hardware SHA3, 15 cores);
+- an Apple M5 Pro, 15-core (ARM64, NEON, hardware SHA3);
 - an Intel Core i5-12400T (x86-64, AVX2, 6 cores and 12 threads).
 
 The Intel machine had some background load, so each value is the better of two runs. "Stream" expands the public matrices from the seed during each call. "Pre-exp." uses a pre-expanded key.
@@ -386,7 +386,7 @@ The Intel machine had some background load, so each value is the better of two r
 | `BiVine-KEM-192` | 1,455.7 KB | 72.8 KB | 32 B |
 | `BiVine-KEM-256` | 3,375.0 KB | 126.6 KB | 32 B |
 
-**Table 7.** Apple M5 Pro. Times in milliseconds (stream / pre-exp.).
+**Table 7.** Apple M5 Pro (15-core). Times in milliseconds (stream / pre-exp.).
 
 | Parameter set | KeyGen | Encaps | Decaps | Masked decaps | Bare-metal decaps |
 |---|---:|---:|---:|---:|---:|

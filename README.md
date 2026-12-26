@@ -33,7 +33,7 @@ See [paper section 3](paper/main.md#3-construction-of-bivine-kem-and-bivine-pke)
 | `BiVine-KEM-192` | 3 | 1,455.7 KB | 72.8 KB | 32 B |
 | `BiVine-KEM-256` | 5 | 3,375.0 KB | 126.6 KB | 32 B |
 
-### ARM64: Apple M5 Pro (NEON, hardware SHA3)
+### ARM64: Apple M5 Pro, 15-core (NEON, hardware SHA3)
 
 | Parameter set | KeyGen | Encaps | Decaps | Decaps (masked) | Decaps (bare metal) |
 |---|---:|---:|---:|---:|---:|
@@ -51,7 +51,7 @@ See [paper section 3](paper/main.md#3-construction-of-bivine-kem-and-bivine-pke)
 
 How the numbers were measured:
 
-- **Setup:** Rust 1.101 with `--release` and the default features. The `parallel` feature spreads keygen, encaps and decaps work across threads (M5 Pro: 15 cores; i5-12400T: 6 cores, 12 threads). Bare-metal decaps uses one core.
+- **Setup:** Rust 1.101 with `--release` and the default features. The `parallel` feature spreads keygen, encaps and decaps work across threads (M5 Pro 15-core; i5-12400T: 6 cores, 12 threads). Bare-metal decaps uses one core.
 - **x86-64 runs:** the machine had some background load. Each figure is the better of two runs.
 - **Encaps and decaps:** these stream the public matrices from the seed. With a pre-expanded key they are faster. At level 1, encaps takes 0.65 ms on ARM64 and 1.18 ms on x86-64, and decaps takes 4.92 ms and 8.28 ms.
 - **Masked decaps:** 3-share masking with fault checks (`decaps_masked_dfa`).
@@ -61,8 +61,7 @@ How the numbers were measured:
 **Security and correctness:**
 
 - **Estimated security:** about 134, 197 and 262 bits for the three sets, from [analysis/security_estimator.py](analysis/security_estimator.py). These are the project's own estimates.
-- **Decryption failures:** the gap $o - r_E$ is 24, 32 and 40, so the DFR is below $2^{-398}$, $2^{-526}$ and $2^{-653}$. This keeps the decryption-failure term of the concrete QROM bound below $2^{-\lambda}$ at $2^{64}$ queries ([proof notes](paper/proofs/qrom_fo_and_s2d.md)).
-- **Decryption failure rate:** below 2⁻¹⁴³ at level 1. See [paper section 3.2](paper/main.md#32-correctness-and-decryption-failure-rate).
+- **Decryption failures:** the gap $o - r_E$ is 24, 32 and 40, so the DFR is below $2^{-398}$, $2^{-526}$ and $2^{-653}$ ([paper section 3.2](paper/main.md#32-correctness-and-decryption-failure-rate)). This keeps the decryption-failure term of the concrete QROM bound below $2^{-\lambda}$ at $2^{64}$ queries ([proof notes](paper/proofs/qrom_fo_and_s2d.md)).
 
 ## Quick start
 
