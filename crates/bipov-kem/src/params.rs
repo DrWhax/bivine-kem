@@ -4,8 +4,9 @@
 //!   - Ratio r = n / o = 3 (completely eliminates Beullens' Intersection Attack),
 //!   - K <= v = n - o = 2o (keeps rectangular MinRank L(x) 100% trivial; even K for 2-way SHAKE128),
 //!   - Pure single-matrix ciphertext `ct = C ∈ F_251^{n x n}` (`ct_bytes = n * n`, zero `d` overhead),
-//!   - Dual-branch DFR <= 2^-143 (L1), 2^-175 (L3), 2^-191 (L5) — strictly tighter than ML-KEM,
-//!   - Double-KKM PQ security >= 133.1 / 193.7 / 260.3 bits cons (139.5 / 200.8 / 267.8 bits std).
+//!   - Dual-branch DFR <= 2^-143.5 (L1), 2^-159.4 (L3), 2^-191.3 (L5),
+//!   - Double-KKM PQ security >= 132.5 / 196.2 / 259.7 bits cons (139.0 / 203.3 / 267.2 bits std);
+//!     ADWXXZ-25 Stacked-W_{Sbar} 1M BW >= 132.1 / 195.9 / 259.4 bits.
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Params {
@@ -64,10 +65,19 @@ impl Params {
     };
 
     /// Validate structural invariants of a parameter set to prevent underflow/overflow
+    /// (including `u32` accumulator bounds in `axpy_u32`, matching `bipov-inlean::paramsValidate`)
     /// or degenerate instances when deserializing untrusted inputs or creating masked keys.
     #[inline]
     pub const fn validate(&self) -> bool {
-        if self.o < 1 || self.n <= self.o || self.k < 1 || self.r_e < 1 || self.r_e >= self.o {
+        if self.o < 1
+            || self.n <= self.o
+            || self.k < 1
+            || self.r_e < 1
+            || self.r_e >= self.o
+            || self.o > 1024
+            || self.n > 4096
+            || self.k > 4096
+        {
             return false;
         }
         let v = self.n - self.o;

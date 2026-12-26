@@ -29,7 +29,7 @@ This repository resolves open problems from [Crypto Note 000067 (*Oil and Vinega
 | [analysis/differential_test.py](analysis/differential_test.py) | Independent Python reference implementation for bit-exact differential testing against the Rust crate. |
 | [scripts/audit_asm.py](scripts/audit_asm.py) | Automated division-free (`0 div/idiv/udiv/sdiv`) & SIMD (NEON/AVX2) assembly audit gate run in CI. |
 | [analysis/revlex_sm_optimizer.py](analysis/revlex_sm_optimizer.py) & `analysis/redteam_attacks_*.py` | 50-attack red-team campaign (Waves 1–6): Double-KKM Support-Minors, Block-Lanczos & asymmetric Block-Wiedemann, Koszul/Derksen–Makam/Burnside/Jordan/cross-ratio/biclique `Dec-BipSS` invariants ($r=2$ broken, $r=3$ parity), lattice audit, and CHES Attack-41 DPA discovery + patched 1,000-trace TVLA (`|t|=1.82`). |
-| [.github/workflows/ci.yml](.github/workflows/ci.yml) | Automated CI: Rust feature-matrix clippy (`parallel`, `std`, `no_std`, `wasm32`), release tests, ASM audit, KAT & challenge checks, offline `bipov-inlean` (17 primitives), Lean 4 `lake build` (79 theorems), and Python differential/cryptanalysis checks. |
+| [.github/workflows/ci.yml](.github/workflows/ci.yml) | Automated CI: Rust feature-matrix clippy (`parallel`, `std`, `alloc`, pure zero-`alloc` `no_std`, `wasm32`), release tests, ASM audit, KAT & challenge checks, offline `bipov-inlean` (21 primitives), Lean 4 `lake build` (79 theorems), and Python differential/cryptanalysis checks. |
 
 ## Quickstart & Verification
 
@@ -45,7 +45,7 @@ cargo run --release
 cargo run --release -- --dudect
 python3 ../../scripts/audit_asm.py
 
-# 1b. Verify 17 compile-time Lean-verified Rust primitives against bipov-kem (zero Lean needed with vendored .inlean/)
+# 1b. Verify 21 compile-time Lean-verified Rust primitives against bipov-kem (zero Lean needed with vendored .inlean/)
 cd ../bipov-inlean
 INLEAN_OFFLINE=1 cargo test --release
 

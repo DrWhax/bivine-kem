@@ -129,11 +129,13 @@ fn test_extended_inlean_primitives_equivalence() {
         assert_eq!(barrett_u64_fold_verified(rng), Fp::from_u64(rng).value());
     }
 
-    // 3. Exhaustive fo_ct_select_byte
+    // 3. Exhaustive dual-complementary fo_ct_select_byte
     for a in 0u8..=255 {
         for b in [0u8, 1, 127, 250, 255] {
-            assert_eq!(fo_ct_select_byte_verified(a, b, 0xFF), a);
-            assert_eq!(fo_ct_select_byte_verified(a, b, 0x00), b);
+            assert_eq!(fo_ct_select_byte_verified(a, b, 0xFF), (a, a));
+            assert_eq!(fo_ct_select_byte_verified(a, b, 0x00), (b, b));
+            let (s_a, s_b) = fo_ct_select_byte_verified(a, b, 0xA5);
+            assert_eq!(s_a, s_b);
         }
     }
 

@@ -116,14 +116,14 @@ def iswRrefRowUpdate (r0 r1 f0 f1 p0 p1 rho r : UInt8) : UInt8 × UInt8 :=
   let prod := iswMul f0 f1 p0 p1 rho r
   (fpSub r0 prod.1, fpSub r1 prod.2)
 
-/-- Dual-complementary constant-time FO byte selection matching DFA Layer 3C in `masked.rs`.
+/-- Dual-complementary constant-time FO byte selection matching DFA Layer 3C/5 in `masked.rs`.
     Returns `(selA, selB)` computed by two independent constant-time bitwise encodings so
-    callers can verify `selA == selB` (fault-injection detection). -/
+    callers verify `selA == selB` for fault-injection detection. -/
 @[export fo_ct_select_byte_verified]
-def foCtSelectByte (real rej okMask : UInt8) : UInt8 :=
+def foCtSelectByte (real rej okMask : UInt8) : UInt8 × UInt8 :=
   let selA := (real &&& okMask) ||| (rej &&& (~~~okMask))
   let selB := rej ^^^ ((real ^^^ rej) &&& okMask)
-  selA &&& selB ||| (selA &&& (~~~selB))
+  (selA, selB)
 
 /-- Constant-time row-elimination inner kernel `dst - factor * piv (mod 251)`
     matching `bipov_kem::simd::ct_row_elim`. -/
@@ -578,44 +578,48 @@ theorem iswRrefRowUpdate_exact (r0 r1 f0 f1 p0 p1 rho r : UInt8)
     rw [hrew, Nat.mul_add_mod]
   rw [halg r0.toNat r1.toNat _ _ hprod0_lt hprod1_lt, hmul]
 
-theorem foCtSelectByte_sound (real rej : UInt8) :
-    foCtSelectByte real rej 255 = real ∧
-    foCtSelectByte real rej 0 = rej := by
-  have hbit : ∀ (a b c : UInt8), (a &&& b ||| a &&& (~~~b)) = a := by
-    intro a b _
+theorem foCtSelectByte_sound (real rej okMask : UInt8) :
+    (foCtSelectByte real rej okMask).1 = (foCtSelectByte real rej okMask).2 ∧
+    foCtSelectByte real rej 255 = (real, real) ∧
+    foCtSelectByte real rej 0 = (rej, rej) := by
+  have heq : ∀ m : UInt8,
+      ((real &&& m) ||| (rej &&& (~~~m))) = (rej ^^^ ((real ^^^ rej) &&& m)) := by
+    intro m
     apply UInt8.eq_of_toBitVec_eq
     apply BitVec.eq_of_getElem_eq
     intro i hi
-    simp only [UInt8.toBitVec_or, UInt8.toBitVec_and, UInt8.toBitVec_not,
-               BitVec.getElem_or, BitVec.getElem_and, BitVec.getElem_not]
-    cases a.toBitVec[i] <;> cases b.toBitVec[i] <;> rfl
-  constructor
+    simp only [UInt8.toBitVec_or, UInt8.toBitVec_and, UInt8.toBitVec_not, UInt8.toBitVec_xor,
+               BitVec.getElem_or, BitVec.getElem_and, BitVec.getElem_not, BitVec.getElem_xor]
+    cases real.toBitVec[i] <;> cases rej.toBitVec[i] <;> cases m.toBitVec[i] <;> rfl
+  refine ⟨heq okMask, ?_, ?_⟩
   · unfold foCtSelectByte
     dsimp only
-    rw [hbit _ _ real]
-    apply UInt8.eq_of_toBitVec_eq
-    apply BitVec.eq_of_getElem_eq
-    intro i hi
-    simp only [UInt8.toBitVec_or, UInt8.toBitVec_and, UInt8.toBitVec_not,
-               BitVec.getElem_or, BitVec.getElem_and, BitVec.getElem_not]
-    have h255 : (255 : UInt8).toBitVec[i] = true := by
-      have : (255 : UInt8).toBitVec = BitVec.allOnes 8 := rfl
-      rw [this, BitVec.getElem_allOnes]
-    rw [h255]
-    cases real.toBitVec[i] <;> cases rej.toBitVec[i] <;> rfl
+    have hsel : ((real &&& (255 : UInt8)) ||| (rej &&& (~~~(255 : UInt8)))) = real := by
+      apply UInt8.eq_of_toBitVec_eq
+      apply BitVec.eq_of_getElem_eq
+      intro i hi
+      simp only [UInt8.toBitVec_or, UInt8.toBitVec_and, UInt8.toBitVec_not,
+                 BitVec.getElem_or, BitVec.getElem_and, BitVec.getElem_not]
+      have h255 : (255 : UInt8).toBitVec[i] = true := by
+        have : (255 : UInt8).toBitVec = BitVec.allOnes 8 := rfl
+        rw [this, BitVec.getElem_allOnes]
+      rw [h255]
+      cases real.toBitVec[i] <;> cases rej.toBitVec[i] <;> rfl
+    rw [← heq 255, hsel]
   · unfold foCtSelectByte
     dsimp only
-    rw [hbit _ _ rej]
-    apply UInt8.eq_of_toBitVec_eq
-    apply BitVec.eq_of_getElem_eq
-    intro i hi
-    simp only [UInt8.toBitVec_or, UInt8.toBitVec_and, UInt8.toBitVec_not,
-               BitVec.getElem_or, BitVec.getElem_and, BitVec.getElem_not]
-    have h0 : (0 : UInt8).toBitVec[i] = false := by
-      have : (0 : UInt8).toBitVec = 0#8 := rfl
-      rw [this, BitVec.getElem_zero]
-    rw [h0]
-    cases real.toBitVec[i] <;> cases rej.toBitVec[i] <;> rfl
+    have hsel : ((real &&& (0 : UInt8)) ||| (rej &&& (~~~(0 : UInt8)))) = rej := by
+      apply UInt8.eq_of_toBitVec_eq
+      apply BitVec.eq_of_getElem_eq
+      intro i hi
+      simp only [UInt8.toBitVec_or, UInt8.toBitVec_and, UInt8.toBitVec_not,
+                 BitVec.getElem_or, BitVec.getElem_and, BitVec.getElem_not]
+      have h0 : (0 : UInt8).toBitVec[i] = false := by
+        have : (0 : UInt8).toBitVec = 0#8 := rfl
+        rw [this, BitVec.getElem_zero]
+      rw [h0]
+      cases real.toBitVec[i] <;> cases rej.toBitVec[i] <;> rfl
+    rw [← heq 0, hsel]
 
 theorem ctRowElimStep_exact (dst factor piv : UInt8)
     (hd : dst.toNat < 251) (hf : factor.toNat < 251) (hp : piv.toNat < 251) :

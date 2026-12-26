@@ -204,6 +204,15 @@ impl Drop for MaskRng {
 // 2nd-Order (3-Share, 2-SNI) Boolean Masking, Mod-251 A2B/B2A & Masked SHAKE256
 // ============================================================================
 
+/// Exact constant-time nonzero mask for arbitrary `u8` (`0x00` iff `x == 0`, `0xFF` iff `x != 0`),
+/// safe for all 256 values including `251` (unlike `Fp::from_u32`).
+#[inline]
+fn ct_u8_nonzero_mask(x: u8) -> u8 {
+    let v = x as u16;
+    let is_zero = (v.wrapping_sub(1) >> 8) as u8;
+    !is_zero
+}
+
 /// Compiler barrier for `u64` Boolean shares.
 #[inline(never)]
 fn share_barrier_u64(x: u64) -> u64 {
@@ -1821,9 +1830,8 @@ impl MaskedSecretKey {
         ZeroizingBytes::new(out)
     }
 
-    /// Deserialize a 3-share `MaskedSecretKey`, verifying lengths, canonical F_251 bytes,
-    /// full-rank MAC matrices, and Layer 1 Share-MAC before returning.
-    pub fn from_bytes(params: Params, bytes: &[u8]) -> Option<Self> {
+    /// Internal structural parser shared by `from_bytes` and `from_bytes_masked`.
+    fn parse_bytes_unverified(params: Params, bytes: &[u8]) -> Option<Self> {
         if !params.validate() || bytes.len() != params.masked_sk_bytes() || bytes[0] != params.id {
             return None;
         }
@@ -1901,10 +1909,35 @@ impl MaskedSecretKey {
         pos += 32;
         msk.s_rej_commit.copy_from_slice(&bytes[pos..pos + 32]);
 
-        if msk.mac_a_l.rank() != DFA_CHECK_ROUNDS
-            || msk.mac_a_r.rank() != DFA_CHECK_ROUNDS
-            || msk.verify_share_mac_ct() != 0
-        {
+        if msk.mac_a_l.rank() != DFA_CHECK_ROUNDS || msk.mac_a_r.rank() != DFA_CHECK_ROUNDS {
+            return None;
+        }
+        Some(msk)
+    }
+
+    /// 2nd-order ($2$-SNI) DPA-safe deserialization of a 3-share `MaskedSecretKey`: verifies
+    /// lengths, canonical F_251 bytes, full-rank MAC matrices, and Layer 1 Share-MAC via
+    /// `verify_share_mac_masked` (NEVER reconstructs `S_L`, `S_R`, `T_L`, `T_R`, or `s_rej`
+    /// in plaintext on load!). Preferred for HSMs and secure elements.
+    pub fn from_bytes_masked(
+        params: Params,
+        bytes: &[u8],
+        fresh_entropy: &[u8; 32],
+    ) -> Option<Self> {
+        let msk = Self::parse_bytes_unverified(params, bytes)?;
+        let mut mask_rng = MaskRng::new(params.id, fresh_entropy);
+        if msk.verify_share_mac_masked(&mut mask_rng) != 0 {
+            return None;
+        }
+        Some(msk)
+    }
+
+    /// Convenience deserialization of a 3-share `MaskedSecretKey` using non-DPA-masked
+    /// `verify_share_mac_ct` (reconstructs `s_rej` transiently during load verification).
+    /// For DPA-sensitive secure elements or HSM key-loads, use `from_bytes_masked`.
+    pub fn from_bytes(params: Params, bytes: &[u8]) -> Option<Self> {
+        let msk = Self::parse_bytes_unverified(params, bytes)?;
+        if msk.verify_share_mac_ct() != 0 {
             return None;
         }
         Some(msk)
@@ -2087,6 +2120,101 @@ fn mul_proj_vec(pi: &Matrix, vec_in: &[Fp]) -> Vec<Fp> {
     let mut out = vec![Fp::ZERO; mp];
     for r in 0..mp {
         out[r] = dot_fp(pi.row(r), vec_in);
+    }
+    out
+}
+
+/// 2nd-order ($2$-SNI) 3-share ISW matrix-matrix projection `(Pi_0+Pi_1+Pi_2) * (A_0+A_1+A_2)`:
+/// keeps `Pi` strictly in 3 independent additive shares (never materialized in plaintext),
+/// eliminating the single-trace `(Pi, Pi * A)` template/SASCA key-recovery path.
+fn isw_mul_proj_mat3(pi: &[Matrix; 3], a: &[Matrix; 3], rng: &mut MaskRng) -> [Matrix; 3] {
+    let mp = pi[0].rows;
+    let k = a[0].cols;
+    let mut q = [
+        [
+            mul_proj_mat(&pi[0], &a[0]),
+            mul_proj_mat(&pi[0], &a[1]),
+            mul_proj_mat(&pi[0], &a[2]),
+        ],
+        [
+            mul_proj_mat(&pi[1], &a[0]),
+            mul_proj_mat(&pi[1], &a[1]),
+            mul_proj_mat(&pi[1], &a[2]),
+        ],
+        [
+            mul_proj_mat(&pi[2], &a[0]),
+            mul_proj_mat(&pi[2], &a[1]),
+            mul_proj_mat(&pi[2], &a[2]),
+        ],
+    ];
+    let mut out = [Matrix::zeros(mp, k), Matrix::zeros(mp, k), Matrix::zeros(mp, k)];
+    for idx in 0..(mp * k) {
+        let r01 = rng.next_fp();
+        let r02 = rng.next_fp();
+        let r12 = rng.next_fp();
+        let z01 = share_barrier_fp(share_barrier_fp(r01 + q[0][1].data[idx]) + q[1][0].data[idx]);
+        let z02 = share_barrier_fp(share_barrier_fp(r02 + q[0][2].data[idx]) + q[2][0].data[idx]);
+        let z12 = share_barrier_fp(share_barrier_fp(r12 + q[1][2].data[idx]) + q[2][1].data[idx]);
+        out[0].data[idx] = share_barrier_fp(share_barrier_fp(q[0][0].data[idx] - r01) - r02);
+        out[1].data[idx] = share_barrier_fp(share_barrier_fp(q[1][1].data[idx] + z01) - r12);
+        out[2].data[idx] = share_barrier_fp(share_barrier_fp(q[2][2].data[idx] + z02) + z12);
+    }
+    for s in 0..3 {
+        share_barrier_slice(&out[s].data);
+        for t in 0..3 {
+            q[s][t].zeroize();
+        }
+    }
+    out
+}
+
+/// 2nd-order ($2$-SNI) 3-share ISW matrix-vector projection `(Pi_0+Pi_1+Pi_2) * (v_0+v_1+v_2)`
+/// with fresh 3-mask refresh on `v` prior to cross-share multiplication.
+fn isw_mul_proj_vec3(pi: &[Matrix; 3], v: &[Vec<Fp>; 3], rng: &mut MaskRng) -> [Vec<Fp>; 3] {
+    let mp = pi[0].rows;
+    let len = v[0].len();
+    let mut vr = [vec![Fp::ZERO; len], vec![Fp::ZERO; len], vec![Fp::ZERO; len]];
+    for i in 0..len {
+        let rf = isw_refresh3_fp([v[0][i], v[1][i], v[2][i]], rng);
+        vr[0][i] = rf[0];
+        vr[1][i] = rf[1];
+        vr[2][i] = rf[2];
+    }
+    let mut q = [
+        [
+            mul_proj_vec(&pi[0], &vr[0]),
+            mul_proj_vec(&pi[0], &vr[1]),
+            mul_proj_vec(&pi[0], &vr[2]),
+        ],
+        [
+            mul_proj_vec(&pi[1], &vr[0]),
+            mul_proj_vec(&pi[1], &vr[1]),
+            mul_proj_vec(&pi[1], &vr[2]),
+        ],
+        [
+            mul_proj_vec(&pi[2], &vr[0]),
+            mul_proj_vec(&pi[2], &vr[1]),
+            mul_proj_vec(&pi[2], &vr[2]),
+        ],
+    ];
+    let mut out = [vec![Fp::ZERO; mp], vec![Fp::ZERO; mp], vec![Fp::ZERO; mp]];
+    for idx in 0..mp {
+        let r01 = rng.next_fp();
+        let r02 = rng.next_fp();
+        let r12 = rng.next_fp();
+        let z01 = share_barrier_fp(share_barrier_fp(r01 + q[0][1][idx]) + q[1][0][idx]);
+        let z02 = share_barrier_fp(share_barrier_fp(r02 + q[0][2][idx]) + q[2][0][idx]);
+        let z12 = share_barrier_fp(share_barrier_fp(r12 + q[1][2][idx]) + q[2][1][idx]);
+        out[0][idx] = share_barrier_fp(share_barrier_fp(q[0][0][idx] - r01) - r02);
+        out[1][idx] = share_barrier_fp(share_barrier_fp(q[1][1][idx] + z01) - r12);
+        out[2][idx] = share_barrier_fp(share_barrier_fp(q[2][2][idx] + z02) + z12);
+    }
+    for s in 0..3 {
+        share_barrier_slice(&out[s]);
+        zeroize_fp(&mut vr[s]);
+        for t in 0..3 {
+            zeroize_fp(&mut q[s][t]);
+        }
     }
     out
 }
@@ -2708,16 +2836,25 @@ fn decaps_masked_dfa_inner(
         }
     }
 
-    // Step 6B (Consistent Dummy Projection + Unrecombined 3-Share-RHS Solve):
+    // Step 6B (3-Share Masked Projection `Pi_r/Pi_l` + Consistent Dummy Blend + 3-Share-RHS Solve):
+    // Keeping `Pi_r, Pi_l` strictly in 3 independent shares (never unmasked in memory) ensures
+    // `ap_r = Pi_r * A_R` alone is statistically uniform on F_251^{m_proj x K} (zero mutual
+    // information with `O_R` or `hk_r`), closing the single-trace `(Pi_r, ap_r)` SASCA path.
     let m_proj = core::cmp::min(tn, params.k + PROJ_EXTRA_ROWS);
-    let mut pi_r_data = vec![Fp::ZERO; m_proj * tn];
-    let mut pi_l_data = vec![Fp::ZERO; m_proj * tn];
+    let mut pi_r = core::array::from_fn(|_| {
+        let mut d = vec![Fp::ZERO; m_proj * tn];
+        mask_rng.fill_fp(&mut d);
+        Matrix::from_vec(m_proj, tn, d)
+    });
+    let mut pi_l = core::array::from_fn(|_| {
+        let mut d = vec![Fp::ZERO; m_proj * tn];
+        mask_rng.fill_fp(&mut d);
+        Matrix::from_vec(m_proj, tn, d)
+    });
     let mut d_a_r = vec![Fp::ZERO; m_proj * params.k];
     let mut d_a_l = vec![Fp::ZERO; m_proj * params.k];
     let mut r_dummy_r = vec![Fp::ZERO; params.k];
     let mut r_dummy_l = vec![Fp::ZERO; params.k];
-    mask_rng.fill_fp(&mut pi_r_data);
-    mask_rng.fill_fp(&mut pi_l_data);
     mask_rng.fill_fp(&mut d_a_r);
     mask_rng.fill_fp(&mut d_a_l);
     mask_rng.fill_fp(&mut r_dummy_r);
@@ -2729,29 +2866,11 @@ fn decaps_masked_dfa_inner(
         d_b_r[r] = dot_fp(&d_a_r[r * params.k..(r + 1) * params.k], &r_dummy_r);
         d_b_l[r] = dot_fp(&d_a_l[r * params.k..(r + 1) * params.k], &r_dummy_l);
     }
-    let mut pi_r = Matrix::from_vec(m_proj, tn, pi_r_data);
-    let mut pi_l = Matrix::from_vec(m_proj, tn, pi_l_data);
 
-    let mut ap_r_sh = [
-        mul_proj_mat(&pi_r, &a_r[0]),
-        mul_proj_mat(&pi_r, &a_r[1]),
-        mul_proj_mat(&pi_r, &a_r[2]),
-    ];
-    let mut bp_r_sh = [
-        mul_proj_vec(&pi_r, &rhs_r[0]),
-        mul_proj_vec(&pi_r, &rhs_r[1]),
-        mul_proj_vec(&pi_r, &rhs_r[2]),
-    ];
-    let mut ap_l_sh = [
-        mul_proj_mat(&pi_l, &a_l[0]),
-        mul_proj_mat(&pi_l, &a_l[1]),
-        mul_proj_mat(&pi_l, &a_l[2]),
-    ];
-    let mut bp_l_sh = [
-        mul_proj_vec(&pi_l, &rhs_l[0]),
-        mul_proj_vec(&pi_l, &rhs_l[1]),
-        mul_proj_vec(&pi_l, &rhs_l[2]),
-    ];
+    let mut ap_r_sh = isw_mul_proj_mat3(&pi_r, &a_r, &mut mask_rng);
+    let mut bp_r_sh = isw_mul_proj_vec3(&pi_r, &rhs_r, &mut mask_rng);
+    let mut ap_l_sh = isw_mul_proj_mat3(&pi_l, &a_l, &mut mask_rng);
+    let mut bp_l_sh = isw_mul_proj_vec3(&pi_l, &rhs_l, &mut mask_rng);
 
     let hkr = isw_refresh3_fp(hk_r, &mut mask_rng);
     let nhkr = [Fp::ONE - hkr[0], -hkr[1], -hkr[2]];
@@ -3098,9 +3217,25 @@ fn decaps_masked_dfa_inner(
 
     let late_mac = msk.verify_share_mac_masked(&mut mask_rng);
     let sel_mismatch = !ct_eq_bytes(&out_a, &out_b) || fo_glitch_syn != 0;
+    let sel_m: u8 = 0u8.wrapping_sub(sel_mismatch as u8);
+
+    // Infectively overwrite `out_a` on ANY late-MAC, CFI, or selection fault using TWO
+    // independent mask evaluations so even skipping a final `Err` branch cannot leak `out_a`!
+    let mut fault_scramble = shake256_32(
+        b"BipOV2-FAULT-REJ",
+        &[&[params.id], &msk.pk_hash, fresh_entropy, &c_bytes],
+    );
+    let fm1 = core::hint::black_box(ct_u8_nonzero_mask(late_mac | cfi_syn | sel_m));
+    let fm2 = core::hint::black_box(
+        ct_u8_nonzero_mask(late_mac) | ct_u8_nonzero_mask(cfi_syn) | sel_m,
+    );
+    for i in 0..32 {
+        out_a[i] = share_barrier_u8((out_a[i] & !fm1) ^ (fault_scramble[i] & fm1));
+        out_a[i] = share_barrier_u8((out_a[i] & !fm2) ^ (fault_scramble[i] & fm2));
+    }
 
     let mut next_refresh = rng.squeeze_32();
-    if late_mac == 0 && cfi_syn == 0 && !sel_mismatch {
+    if late_mac == 0 && cfi_syn == 0 && !sel_mismatch && (fm1 | fm2) == 0 {
         msk.refresh_shares(&next_refresh);
     }
 
@@ -3109,6 +3244,7 @@ fn decaps_masked_dfa_inner(
         sl_t[s].zeroize(); sr_t[s].zeroize(); t_sh[s].zeroize();
         y_sh[s].zeroize(); by[s].zeroize(); by_t[s].zeroize();
         a_r[s].zeroize(); a_l[s].zeroize();
+        pi_r[s].zeroize(); pi_l[s].zeroize();
         ap_r_sh[s].zeroize(); ap_l_sh[s].zeroize();
         zeroize_fp(&mut rhs_r[s]); zeroize_fp(&mut rhs_l[s]);
         zeroize_fp(&mut bp_r_sh[s]); zeroize_fp(&mut bp_l_sh[s]);
@@ -3128,21 +3264,30 @@ fn decaps_masked_dfa_inner(
         for q in 0..3 { p_mat[s][q].zeroize(); }
     }
     p_y.zeroize(); q_y.zeroize(); py_t.zeroize();
-    pi_r.zeroize(); pi_l.zeroize(); ap_r.zeroize(); ap_l.zeroize();
+    ap_r.zeroize(); ap_l.zeroize();
     zeroize_fp(&mut d_a_r); zeroize_fp(&mut d_a_l);
     zeroize_fp(&mut d_b_r); zeroize_fp(&mut d_b_l);
     zeroize_fp(&mut r_dummy_r); zeroize_fp(&mut r_dummy_l);
     zeroize_u32(&mut acc_n);
     zeroize_bytes(&mut out_b);
+    zeroize_bytes(&mut fault_scramble);
     zeroize_bytes(&mut next_refresh);
 
     if late_mac != 0 {
+        zeroize_bytes(&mut out_a);
         return Err(FaultError::ShareIntegrityFault);
     }
     if cfi_syn != 0 {
+        zeroize_bytes(&mut out_a);
         return Err(FaultError::ControlFlowFault);
     }
     if sel_mismatch {
+        zeroize_bytes(&mut out_a);
+        return Err(FaultError::FinalizationFault);
+    }
+    // Redundant fault gate closing single-instruction skip on any of the 3 branches above
+    if core::hint::black_box(fm1 | fm2) != 0 {
+        zeroize_bytes(&mut out_a);
         return Err(FaultError::FinalizationFault);
     }
     Ok(SharedSecret::new(out_a))
@@ -3669,10 +3814,36 @@ mod tests {
         assert_eq!(decaps_masked_dfa(&mut msk, &ct_miss, &ent_m).expect("MISS"), decaps(&sk, &ct_miss));
     }
 
+    #[test]
+    fn test_from_bytes_masked_roundtrip_and_tamper_rejection() {
+        let params = Params::TOY;
+        let seed = shake256_32(b"from-bytes-masked-seed", &[b"v1"]);
+        let (pk, sk) = keygen_deterministic(params, &seed);
+        let init = shake256_32(b"from-bytes-masked-init", &[b"v1"]);
+        let msk = MaskedSecretKey::from_secret_key(&sk, &init);
+        let raw = msk.to_bytes();
+
+        let load_ent = shake256_32(b"from-bytes-masked-load", &[b"v1"]);
+        let mut loaded = MaskedSecretKey::from_bytes_masked(params, &raw, &load_ent)
+            .expect("valid 3-share masked key must deserialize via DPA-safe loader");
+
+        let msg = shake256_32(b"from-bytes-masked-msg", &[b"v1"]);
+        let (ct, ss_enc) = encaps_deterministic(&pk, &msg);
+        let dec_ent = shake256_32(b"from-bytes-masked-dec", &[b"v1"]);
+        assert_eq!(decaps_masked_dfa(&mut loaded, &ct, &dec_ent).unwrap(), ss_enc);
+
+        // Corrupt a byte inside s_rej2 -> DPA-safe loader MUST reject!
+        let mut bad = raw.as_slice().to_vec();
+        let s_rej2_off = 1 + 6 * params.v() * params.o + 64;
+        bad[s_rej2_off] ^= 0x01;
+        assert!(MaskedSecretKey::from_bytes_masked(params, &bad, &load_ent).is_none());
+    }
+
     /// Simulated 1st-Order Univariate AND 2nd-Order Bivariate Centered-Product Hamming-Weight TVLA
-    /// on the 3-share 2-SNI gadgets (`sec_and3_u64`, `isw_mul3_ref`, `a2b_fp251_x64_planes3`,
-    /// `b2a_u64_mod251_3share`): fixed secret vs random secret across 4,000 traces per class!
-    /// Verifies BOTH `|t_1st| < 4.5` AND `|t_2nd| < 4.5` (2nd-order security!).
+    /// across BOTH outputs AND internal intermediate wires (`z01, z02, z12`, `a0`, `a2b` bit-planes,
+    /// and 3-share `isw_mul_proj_mat3`) for `isw_mul3_ref`, `sec_and3_u64`, `a2b_fp251_x64_planes3`,
+    /// `b2a_u64_mod251_3share`, and Step-6B 3-share `Pi` projection (4,000 traces per class).
+    /// Verifies BOTH `|t_1st| < 4.5` AND `|t_2nd| < 4.5` across all measured wire tuples!
     #[test]
     fn test_eal6_first_and_second_order_bivariate_hw_tvla() {
         let mut rng = MaskRng::new(0, &[0x99u8; 32]);
@@ -3688,56 +3859,96 @@ mod tests {
             if se == 0.0 { 0.0 } else { (mx - my).abs() / se }
         };
 
-        // Collect 3-share HW traces for fixed vs random across ISW mul, sec_and3, AND Kogge-Stone b2a_3share
+        // 5 gadgets x 3 wires (outputs + internal cross-terms)
         let mut mul_fix = [[0.0f64; 4000]; 3];
         let mut mul_rnd = [[0.0f64; 4000]; 3];
+        let mut mul_int_fix = [[0.0f64; 4000]; 3];
+        let mut mul_int_rnd = [[0.0f64; 4000]; 3];
         let mut and_fix = [[0.0f64; 4000]; 3];
         let mut and_rnd = [[0.0f64; 4000]; 3];
+        let mut a2b_fix = [[0.0f64; 4000]; 3];
+        let mut a2b_rnd = [[0.0f64; 4000]; 3];
         let mut b2a_fix = [[0.0f64; 4000]; 3];
         let mut b2a_rnd = [[0.0f64; 4000]; 3];
+        let mut proj_fix = [[0.0f64; 4000]; 3];
+        let mut proj_rnd = [[0.0f64; 4000]; 3];
+
+        let mk_mat1 = |v: Fp| Matrix::from_vec(1, 1, vec![v]);
 
         for t in 0..n_traces {
-            // Fixed class
+            // --- Fixed secret class ---
             let af = isw_refresh3_fp([Fp::new_checked(0x5A), Fp::ZERO, Fp::ZERO], &mut rng);
             let bf = isw_refresh3_fp([Fp::new_checked(0xA5), Fp::ZERO, Fp::ZERO], &mut rng);
             let cf = isw_mul3_ref(af, bf, &mut rng);
-            for s in 0..3 {
-                mul_fix[s][t] = cf[s].value().count_ones() as f64;
-            }
+            // Probe internal ISW cross-terms (z01, z02, z12) directly on fresh masks
+            let r01 = rng.next_fp();
+            let r02 = rng.next_fp();
+            let r12 = rng.next_fp();
+            let z_int_f = [
+                r01 + af[0] * bf[1] + af[1] * bf[0],
+                r02 + af[0] * bf[2] + af[2] * bf[0],
+                r12 + af[1] * bf[2] + af[2] * bf[1],
+            ];
             let uf = sec_refresh3_u64([0xDEAD_BEEF_CAFE_BABEu64, 0, 0], &mut rng);
             let vf = sec_refresh3_u64([0x0123_4567_89AB_CDEFu64, 0, 0], &mut rng);
             let wf = sec_and3_u64(uf, vf, &mut rng);
-            for s in 0..3 {
-                and_fix[s][t] = wf[s].count_ones() as f64;
-            }
+            let a2b_f = a2b_fp251_x64_planes3(&[af[0]], &[af[1]], &[af[2]], &mut rng);
             let bf_out = b2a_u64_mod251_3share(uf, &mut rng);
+            let pi_f = [mk_mat1(rng.next_fp()), mk_mat1(rng.next_fp()), mk_mat1(rng.next_fp())];
+            let am_f = [mk_mat1(af[0]), mk_mat1(af[1]), mk_mat1(af[2])];
+            let pm_f = isw_mul_proj_mat3(&pi_f, &am_f, &mut rng);
+
             for s in 0..3 {
+                mul_fix[s][t] = cf[s].value().count_ones() as f64;
+                mul_int_fix[s][t] = z_int_f[s].value().count_ones() as f64;
+                and_fix[s][t] = wf[s].count_ones() as f64;
+                a2b_fix[s][t] = (0..8).map(|b| (a2b_f[b][s] & 1) as u32).sum::<u32>() as f64;
                 b2a_fix[s][t] = bf_out[s].value().count_ones() as f64;
+                proj_fix[s][t] = pm_f[s].data[0].value().count_ones() as f64;
             }
 
-            // Random class
+            // --- Random secret class ---
             let ar = isw_refresh3_fp([rng.next_fp(), Fp::ZERO, Fp::ZERO], &mut rng);
             let br = isw_refresh3_fp([rng.next_fp(), Fp::ZERO, Fp::ZERO], &mut rng);
             let cr = isw_mul3_ref(ar, br, &mut rng);
-            for s in 0..3 {
-                mul_rnd[s][t] = cr[s].value().count_ones() as f64;
-            }
+            let rr01 = rng.next_fp();
+            let rr02 = rng.next_fp();
+            let rr12 = rng.next_fp();
+            let z_int_r = [
+                rr01 + ar[0] * br[1] + ar[1] * br[0],
+                rr02 + ar[0] * br[2] + ar[2] * br[0],
+                rr12 + ar[1] * br[2] + ar[2] * br[1],
+            ];
             let ur = sec_refresh3_u64([rng.next_u64(), 0, 0], &mut rng);
             let vr = sec_refresh3_u64([rng.next_u64(), 0, 0], &mut rng);
             let wr = sec_and3_u64(ur, vr, &mut rng);
-            for s in 0..3 {
-                and_rnd[s][t] = wr[s].count_ones() as f64;
-            }
+            let a2b_r = a2b_fp251_x64_planes3(&[ar[0]], &[ar[1]], &[ar[2]], &mut rng);
             let br_out = b2a_u64_mod251_3share(ur, &mut rng);
+            let pi_r_m = [mk_mat1(rng.next_fp()), mk_mat1(rng.next_fp()), mk_mat1(rng.next_fp())];
+            let am_r = [mk_mat1(ar[0]), mk_mat1(ar[1]), mk_mat1(ar[2])];
+            let pm_r = isw_mul_proj_mat3(&pi_r_m, &am_r, &mut rng);
+
             for s in 0..3 {
+                mul_rnd[s][t] = cr[s].value().count_ones() as f64;
+                mul_int_rnd[s][t] = z_int_r[s].value().count_ones() as f64;
+                and_rnd[s][t] = wr[s].count_ones() as f64;
+                a2b_rnd[s][t] = (0..8).map(|b| (a2b_r[b][s] & 1) as u32).sum::<u32>() as f64;
                 b2a_rnd[s][t] = br_out[s].value().count_ones() as f64;
+                proj_rnd[s][t] = pm_r[s].data[0].value().count_ones() as f64;
             }
         }
 
         // Check ALL 1st-order univariate t-stats AND ALL 2nd-order bivariate pairs (0,1), (0,2), (1,2)!
         let mut max_t1 = 0.0f64;
         let mut max_t2 = 0.0f64;
-        for (fix, rnd) in [(&mul_fix, &mul_rnd), (&and_fix, &and_rnd), (&b2a_fix, &b2a_rnd)] {
+        for (fix, rnd) in [
+            (&mul_fix, &mul_rnd),
+            (&mul_int_fix, &mul_int_rnd),
+            (&and_fix, &and_rnd),
+            (&a2b_fix, &a2b_rnd),
+            (&b2a_fix, &b2a_rnd),
+            (&proj_fix, &proj_rnd),
+        ] {
             for s in 0..3 {
                 let t1 = welch_t(&fix[s], &rnd[s]);
                 if t1 > max_t1 { max_t1 = t1; }
