@@ -10,6 +10,8 @@
 //!     ciphertexts (never leaks valid SS, always deterministic across unmasked/expanded/masked),
 //!   - Strict rejection of every single-byte tampered SecretKey / MaskedSecretKey / PkeCiphertext.
 
+const LOAD_ENT: [u8; 32] = [0x4Cu8; 32];
+
 use bipov_kem::field::Fp;
 use bipov_kem::kem::{
     Ciphertext, ExpandedPublicKey, ExpandedSecretKey, PublicKey, SecretKey, decaps,
@@ -61,7 +63,7 @@ fn fuzz_deserializers_arbitrary_and_out_of_range_bytes() {
 
         let _ = PublicKey::from_bytes(params, &buf);
         let _ = SecretKey::from_bytes(params, &buf);
-        let _ = MaskedSecretKey::from_bytes(params, &buf);
+        let _ = MaskedSecretKey::from_bytes(params, &buf, &LOAD_ENT);
         let _ = Ciphertext::from_bytes(params, &buf);
         let _ = PkeCiphertext::from_bytes(params, &buf);
     }
@@ -115,7 +117,7 @@ fn fuzz_deserializers_arbitrary_and_out_of_range_bytes() {
 
         let mut bad_msk = msk_b.as_slice().to_vec();
         bad_msk[0] ^= 0x01;
-        assert!(MaskedSecretKey::from_bytes(params, &bad_msk).is_none());
+        assert!(MaskedSecretKey::from_bytes(params, &bad_msk, &LOAD_ENT).is_none());
     }
     // Single-byte corruptions across SK (trapdoor check) and MSK (homomorphic Share-MAC check)
     for pos in (1..sk_b.len()).step_by(29) {
@@ -141,7 +143,7 @@ fn fuzz_deserializers_arbitrary_and_out_of_range_bytes() {
         let mut mutated = msk_b.as_slice().to_vec();
         mutated[pos] = (mutated[pos] + 1) % 251;
         assert!(
-            MaskedSecretKey::from_bytes(params, &mutated).is_none(),
+            MaskedSecretKey::from_bytes(params, &mutated, &LOAD_ENT).is_none(),
             "MSK Share-MAC missed corruption at {pos}!"
         );
     }
@@ -207,7 +209,7 @@ fn fuzz_crafted_rank_spectrum_and_consistency_across_all_decaps_engines() {
         for _ in 0..flips {
             let idx = (rng.next_u64() as usize) % (n * n);
             let delta = 1 + (rng.next_u64() % 250) as u8;
-            c.data[idx] += Fp::new_checked(delta);
+            c.data_mut()[idx] += Fp::new_checked(delta);
         }
         crafted.push(Ciphertext { c });
     }
@@ -230,7 +232,7 @@ fn fuzz_crafted_rank_spectrum_and_consistency_across_all_decaps_engines() {
     for i in 0..100usize {
         let mut tampered = pke_ct.clone();
         match i % 4 {
-            0 => tampered.kem_ct.c.data[i % (n * n)] += Fp::ONE,
+            0 => tampered.kem_ct.c.data_mut()[i % (n * n)] += Fp::ONE,
             1 => {
                 let blen = tampered.body.len();
                 tampered.body[i % blen] ^= 1u8 << (i % 8);

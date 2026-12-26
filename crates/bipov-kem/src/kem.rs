@@ -856,7 +856,7 @@ pub(crate) fn chunk_4aligned(k: usize, nthreads: usize) -> usize {
 /// Stream-compute `sum_{i=0}^{K-1} r[i] * M_i` over F_251 using 4-way SIMD
 /// (`expand_public_blocks_x4`: AVX2 4-lane on x86_64, 2x ARMv8.2 SHA3 on aarch64) + SIMD `axpy_u32`,
 /// automatically parallelized across CPU cores via `std::thread::scope` when `std` is enabled and `K >= 64`.
-fn compute_linear_combination(pk: &PublicKey, r: &[Fp]) -> Matrix {
+pub(crate) fn compute_linear_combination(pk: &PublicKey, r: &[Fp]) -> Matrix {
     let params = pk.params;
     let n = params.n;
     let v = params.v();
@@ -1864,7 +1864,9 @@ pub fn decaps(sk: &SecretKey, ct: &Ciphertext) -> SharedSecret {
         b"BipOV2-SS",
         &[&[params.id], &sk.pk_hash, &r_sel_bytes, &c_bytes],
     );
-    let out = SharedSecret::new(ct_select_32_mask(&ss_ok, &ss_rej, any_ok_mask));
+    let mut out_bytes = ct_select_32_mask(&ss_ok, &ss_rej, any_ok_mask);
+    let out = SharedSecret::new(out_bytes);
+    zeroize_bytes(&mut out_bytes);
 
     // Zeroize all decapsulation scratch buffers (including transposed secret copies!)
     sl_t.zeroize();
@@ -2045,7 +2047,9 @@ pub fn decaps_expanded(esk: &ExpandedSecretKey, ct: &Ciphertext) -> SharedSecret
         b"BipOV2-SS",
         &[&[params.id], &sk.pk_hash, &r_sel_bytes, &c_bytes],
     );
-    let out = SharedSecret::new(ct_select_32_mask(&ss_ok, &ss_rej, any_ok_mask));
+    let mut out_bytes = ct_select_32_mask(&ss_ok, &ss_rej, any_ok_mask);
+    let out = SharedSecret::new(out_bytes);
+    zeroize_bytes(&mut out_bytes);
 
     sl_t.zeroize();
     sr_t.zeroize();
@@ -2078,4 +2082,28 @@ pub fn decaps_expanded(esk: &ExpandedSecretKey, ct: &Ciphertext) -> SharedSecret
     zeroize_bytes(&mut ss_rej);
 
     out
+}
+
+#[cfg(all(test, feature = "std"))]
+mod tests {
+    use super::*;
+    use crate::masked::{decaps_masked_os, keygen_masked};
+
+    /// A `Ciphertext` whose matrix violates `data.len() == rows * cols` is only constructible
+    /// inside the crate; both decapsulation paths must still reject it without panicking.
+    #[test]
+    fn test_malformed_shape_ciphertext_implicit_rejection() {
+        let params = Params::TOY;
+        let (_pk, sk) = keygen(params).expect("OS keygen");
+        let bad_ct = Ciphertext {
+            c: Matrix {
+                rows: params.n,
+                cols: params.n,
+                data: vec![Fp::ZERO; 5], // intentionally wrong length
+            },
+        };
+        let _ = decaps(&sk, &bad_ct);
+        let (_pk_m, mut msk) = keygen_masked(params).expect("OS keygen_masked");
+        let _ = decaps_masked_os(&mut msk, &bad_ct).expect("malformed CT yields implicit rejection");
+    }
 }

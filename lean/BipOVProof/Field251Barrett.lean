@@ -99,7 +99,7 @@ theorem f251_inv_chain_correct :
 def csub251 (a : Nat) : Nat :=
   if a ≥ 251 then a - 251 else a
 
-/-- Exact arithmetic mirror of `Fp::from_u32` in `crates/bipov-kem/src/field.rs`. -/
+/-- Exact arithmetic mirror of `Fp::from_u32_barrett64` (64-bit targets) in `crates/bipov-kem/src/field.rs`. -/
 def barrettU32 (x : Nat) : Nat :=
   let q := (x * 17111423) / 4294967296
   let r := x - q * 251
@@ -294,5 +294,49 @@ theorem barrett_u16_exact (s : Nat) (hs : s ≤ 62750) :
   · simp only [hc, ↓reduceIte]
     rw [← hmod_r]
     omega
+
+/-- Exact arithmetic mirror of `Fp::from_u32_fold16` (32-bit targets) in
+    `crates/bipov-kem/src/field.rs`: three `2^16 ≡ 25 (mod 251)` folds, a 16-bit Barrett step,
+    and two conditional subtractions (`x >>> 16 = x / 65536`, `x &&& 0xFFFF = x % 65536`). -/
+def fold16Mod251 (x : Nat) : Nat :=
+  let y1 := (x / 65536) * 25 + x % 65536
+  let y2 := (y1 / 65536) * 25 + y1 % 65536
+  let y3 := (y2 / 65536) * 25 + y2 % 65536
+  let q := (y3 * 261) / 65536
+  csub251 (csub251 (y3 - q * 251))
+
+/--
+**Theorem `fold16_mod251_exact`:** for EVERY `x < 2^32`, `fold16Mod251 x = x % 251`, and every
+intermediate of the Rust `u32` computation stays below `2^32` (so the `Nat` model is exact:
+no wrap-around, no 64-bit multiply needed).
+-/
+theorem fold16_mod251_exact (x : Nat) (hx : x < 4294967296) :
+    fold16Mod251 x = x % 251 ∧
+    (x / 65536) * 25 + x % 65536 < 4294967296 ∧
+    ((((x / 65536) * 25 + x % 65536) / 65536) * 25 + ((x / 65536) * 25 + x % 65536) % 65536)
+      < 4294967296 := by
+  refine ⟨?_, by omega, by omega⟩
+  unfold fold16Mod251 csub251
+  dsimp only
+  repeat' split
+  all_goals omega
+
+/-- Exact arithmetic mirror of `ct_mod250_u32_fold16` (32-bit targets): `2^16 ≡ 36 (mod 250)`. -/
+def fold16Mod250 (x : Nat) : Nat :=
+  let y1 := (x / 65536) * 36 + x % 65536
+  let y2 := (y1 / 65536) * 36 + y1 % 65536
+  let y3 := (y2 / 65536) * 36 + y2 % 65536
+  let q := (y3 * 262) / 65536
+  let r := y3 - q * 250
+  let r1 := if r ≥ 250 then r - 250 else r
+  if r1 ≥ 250 then r1 - 250 else r1
+
+/-- **Theorem `fold16_mod250_exact`:** for EVERY `x < 2^32`, `fold16Mod250 x = x % 250`. -/
+theorem fold16_mod250_exact (x : Nat) (hx : x < 4294967296) :
+    fold16Mod250 x = x % 250 := by
+  unfold fold16Mod250
+  dsimp only
+  repeat' split
+  all_goals omega
 
 end BipOVProof

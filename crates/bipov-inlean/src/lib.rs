@@ -84,7 +84,7 @@ def iswMul (a0 a1 b0 b1 rho r : UInt8) : UInt8 × UInt8 :=
 /-- Core parameter-set structural invariant guard matching `bipov_kem::params::Params::validate`. -/
 @[export params_validate_verified]
 def paramsValidate (o n k r_e : UInt64) : Bool :=
-  (o >= 1) && (n > o) && (k >= 1) && (r_e >= 1) && (r_e < o) && (n - o >= 4) && (o <= 1024) && (n <= 4096) && (k <= 4096)
+  (o >= 1) && (n > o) && (k >= 1) && (r_e >= 1) && (r_e < o) && (n - o >= 4) && (k <= n - o) && (o <= 1024) && (n <= 4096) && (k <= 4096)
 
 /-- Exact full-`u64` constant-time fold mod 251 matching `bipov_kem::field::Fp::from_u64`
     (`2^32 mod 251 = 123`). -/

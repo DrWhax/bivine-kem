@@ -35,6 +35,12 @@
 //!   7. **Layer 2 — Zero-Syndrome 3-Share ISW Masked Freivalds Check (4 shuffled rounds).**
 //!   8. **Layer 3 — Triple-Encoded FO Zero Check (`primary OR`, `duplicate OR`, De Morgan
 //!      complemented `AND` of inverted bits)** closing uniform all-0/all-1 laser glitches (`Lean Theorem 79`).
+//!      The primary encoding and the duplicate/complemented pair come from two independent A2B
+//!      passes (pass B over a freshly re-shared copy of `D`) with public lane counters, so a
+//!      single loop abort cannot make all encodings agree. The reject selector of the final dual
+//!      `SecMux_32` is recomputed independently from pass B, not taken as the complement of the
+//!      accept selector (`Lean Theorem 80`), and the infective poison is keyed with fresh mask
+//!      randomness (`Lean Theorem 81`).
 //!   9. **Layer 4 — 3-Share Masked Infective Control-Flow Integrity (CFI) Rolling State Sponge:**
 //!      Absorbs 5 stage tokens across the pipeline; any skipped stage XOR-infects `r_inf`
 //!      unpredictably AND triggers `FaultError::ControlFlowFault`.
@@ -106,6 +112,34 @@ struct FaultHooks {
     fo1_dup_glitch: bool,
     fo1_comp_glitch: bool,
     skip_cfi_stage: u8, // 0 = none, 1..=5 = skip absorbing stage s
+    /// Flip one share of the accept selector `any_u` after it is computed.
+    any_glitch: bool,
+    /// Abort a zero-check loop in branch 1 before its first lane (1 = pass A, 2 = pass B).
+    zero_loop_abort: u8,
+    /// Flip one share of `fo1_cmp` AFTER the Layer-3 triple check (safe-error probe).
+    fo1_cmp_post_glitch: bool,
+}
+
+/// Little-endian encoding of public loop/progress counters absorbed into the CFI sponge, so
+/// the CFI tag attests loop completion and stage output shapes, not only stage order.
+/// 32-byte secret buffer wiped on drop (covers every early-return path).
+struct Scrub32([u8; 32]);
+
+impl Drop for Scrub32 {
+    fn drop(&mut self) {
+        zeroize_bytes(&mut self.0);
+    }
+}
+
+/// Volatile-wipe a `Copy` secret scalar/array (selector bits, masks) in place.
+#[inline]
+fn scrub<T: Copy + Default>(x: &mut T) {
+    // SAFETY: `x` is a valid, aligned, exclusive reference.
+    unsafe { core::ptr::write_volatile(x, T::default()) };
+}
+
+fn cfi_progress_bytes<const N: usize>(counts: [usize; N]) -> [[u8; 8]; N] {
+    counts.map(|c| (c as u64).to_le_bytes())
 }
 
 /// High-throughput buffered constant-time F_251 mask PRNG backed by 2-way hardware SHA3
@@ -510,25 +544,55 @@ fn a2b_fp251_bit3(a: [Fp; 3], rng: &mut MaskRng) -> [u8; 3] {
     ]
 }
 
-/// Exact 64-way bitsliced 2nd-order ($2$-SNI) triple-encoded zero-check AND infective 32-byte
-/// XOR poison on 3-share additive difference `d = [d0, d1, d2]` (`d0 + d1 + d2 mod 251`):
-///   1. `is_zero`:  primary OR-tree (`~any_nz`)
-///   2. `dup_zero`: independent freshly-refreshed OR-tree (`~dup_nz`)
-///   3. `comp_zero`: De Morgan complemented AND-tree (`AND_i (~bit_i)` directly computing `is_zero`)
-///   4. `poison`:   3-share 32-byte folded XOR of `d`
+/// Output of [`a2b_fp251_zero_and_poison3`].
+struct ZeroCheck3 {
+    /// Pass A (primary OR-tree): 3-share Boolean `d == 0`.
+    is_zero: [u8; 3],
+    /// Pass B (independent re-shared A2B, OR-tree): 3-share Boolean `d == 0`.
+    dup_zero: [u8; 3],
+    /// Pass B (De Morgan complemented AND-tree): 3-share Boolean `d == 0`.
+    cmp_zero: [u8; 3],
+    /// 3-share keyed infective poison: `fold(d) ^ (R & nonzero_B(d))` with fresh secret `R`.
+    poison: [[u8; 32]; 3],
+    /// Public count of lanes pass A actually processed (must equal `expected_len`).
+    lanes_a: usize,
+    /// Public count of lanes pass B actually processed (must equal `expected_len`).
+    lanes_b: usize,
+}
+
+/// Exact 64-way bitsliced 2nd-order ($2$-SNI) triple-encoded zero-check AND keyed infective
+/// 32-byte poison on the 3-share additive difference `d = [d0, d1, d2]` (`d0 + d1 + d2 mod 251`).
 ///
-/// Using BOTH an OR-tree and a De Morgan complemented AND-tree defeats uniform all-0 / all-1
-/// multi-spot laser glitches (`Lean Theorem 79`).
-#[allow(clippy::type_complexity)]
+/// The encodings are computed by **two independent passes** so that no single fault (one
+/// loop abort, one skipped A2B, one corrupted loop bound) can force all of them to agree:
+///   - pass A: A2B of `d` -> primary OR-tree (`is_zero`) and the XOR fold of `d`;
+///   - pass B: A2B of a freshly re-shared copy of `d`, with its own loop bound
+///     (`expected_len`, supplied by the caller) -> duplicate OR-tree (`dup_zero`) and
+///     De Morgan complemented AND-tree (`cmp_zero`).
+///
+/// Each pass returns a public lane counter; the caller must treat
+/// `lanes_a != expected_len || lanes_b != expected_len` as a fault, which catches an aborted
+/// loop even if it left its accumulators in their initial "zero" state.
+///
+/// The poison is keyed: `poison = fold(d) ^ (R & nonzero_B(d))` with `R` a fresh 3-share
+/// uniformly random 32-byte value from the mask RNG. For `d != 0` the infected value is
+/// uniform and unknown to the attacker, and it cannot cancel to zero (the unkeyed fold alone
+/// is attacker-computable and vanishes whenever `d[i] == d[i+32]`) (`Lean Theorem 81`).
+///
+/// `abort_pass` is a test-only fault hook (0 in production): 1 aborts pass A's loop, 2 aborts
+/// pass B's loop, both before the first lane.
 fn a2b_fp251_zero_and_poison3(
     d0: &[Fp],
     d1: &[Fp],
     d2: &[Fp],
+    expected_len: usize,
+    abort_pass: u8,
     rng: &mut MaskRng,
-) -> ([u8; 3], [u8; 3], [u8; 3], [[u8; 32]; 3]) {
+) -> ZeroCheck3 {
     let len = d0.len();
     assert_eq!(len, d1.len());
     assert_eq!(len, d2.len());
+    assert_eq!(len, expected_len);
 
     let mut any_nz = sec_refresh3_u64([0u64; 3], rng);
     let mut dup_nz = sec_refresh3_u64([0u64; 3], rng);
@@ -542,9 +606,12 @@ fn a2b_fp251_zero_and_poison3(
         }
     }
 
+    // ---- Pass A: primary OR-tree + XOR fold of `d` ----
+    let len_a = if abort_pass == 1 { 0 } else { len };
+    let mut lanes_a = 0usize;
     let mut idx = 0;
-    while idx < len {
-        let take = core::cmp::min(64, len - idx);
+    while idx < len_a {
+        let take = core::cmp::min(64, len_a - idx);
         let valid_mask: u64 = if take == 64 { u64::MAX } else { (1u64 << take) - 1 };
         let planes = a2b_fp251_x64_planes3(
             &d0[idx..idx + take],
@@ -552,24 +619,14 @@ fn a2b_fp251_zero_and_poison3(
             &d2[idx..idx + take],
             rng,
         );
-
         for b in 0..8 {
             let bp = [
                 share_barrier_u64(planes[b][0] & valid_mask),
                 share_barrier_u64(planes[b][1] & valid_mask),
                 share_barrier_u64(planes[b][2] & valid_mask),
             ];
-            // 1. Primary OR accumulator
             any_nz = sec_or3_u64(any_nz, bp, rng);
-            // 2. Freshly-refreshed duplicate OR accumulator
-            let bp_dup = sec_refresh3_u64(bp, rng);
-            dup_nz = sec_or3_u64(dup_nz, bp_dup, rng);
-            // 3. De Morgan complemented AND accumulator: comp_zero &= !bp
-            let bp_inv = sec_not3_u64(sec_refresh3_u64(bp, rng));
-            comp_zero = sec_and3_u64(comp_zero, bp_inv, rng);
         }
-
-        // Accumulate 3-share Boolean infective poison
         for s in 0..3 {
             for j in 0..take {
                 let mut v = 0u8;
@@ -579,7 +636,46 @@ fn a2b_fp251_zero_and_poison3(
                 poison[s][(idx + j) & 31] ^= share_barrier_u8(v);
             }
         }
+        lanes_a = core::hint::black_box(lanes_a + take);
         idx += take;
+    }
+
+    // ---- Pass B: independent A2B over a freshly re-shared copy of `d` ----
+    let mut e = [vec![Fp::ZERO; len], vec![Fp::ZERO; len], vec![Fp::ZERO; len]];
+    for i in 0..len {
+        let r = isw_refresh3_fp([d0[i], d1[i], d2[i]], rng);
+        e[0][i] = r[0];
+        e[1][i] = r[1];
+        e[2][i] = r[2];
+    }
+    let len_b = if abort_pass == 2 { 0 } else { core::hint::black_box(expected_len) };
+    let mut lanes_b = 0usize;
+    let mut idx = 0;
+    while idx < len_b {
+        let take = core::cmp::min(64, len_b - idx);
+        let valid_mask: u64 = if take == 64 { u64::MAX } else { (1u64 << take) - 1 };
+        let planes = a2b_fp251_x64_planes3(
+            &e[0][idx..idx + take],
+            &e[1][idx..idx + take],
+            &e[2][idx..idx + take],
+            rng,
+        );
+        for b in 0..8 {
+            let bp = [
+                share_barrier_u64(planes[b][0] & valid_mask),
+                share_barrier_u64(planes[b][1] & valid_mask),
+                share_barrier_u64(planes[b][2] & valid_mask),
+            ];
+            dup_nz = sec_or3_u64(dup_nz, bp, rng);
+            // De Morgan complemented AND accumulator: comp_zero &= !bp
+            let bp_inv = sec_not3_u64(sec_refresh3_u64(bp, rng));
+            comp_zero = sec_and3_u64(comp_zero, bp_inv, rng);
+        }
+        lanes_b = core::hint::black_box(lanes_b + take);
+        idx += take;
+    }
+    for s in 0..3 {
+        zeroize_fp(&mut e[s]);
     }
 
     // Fold 64 bits down to bit 0: OR-fold for any_nz/dup_nz, AND-fold for comp_zero
@@ -606,6 +702,23 @@ fn a2b_fp251_zero_and_poison3(
         comp_zero = sec_and3_u64(comp_zero, hi_cmp, rng);
     }
 
+    // Keyed poison: poison ^= R & broadcast(nonzero_B). `R = R0 ^ R1 ^ R2` is fresh, uniform and
+    // never recombined, so for d != 0 the poison is uniform and secret.
+    let nz_sel = [
+        share_barrier_u64(0u64.wrapping_sub(dup_nz[0] & 1)),
+        share_barrier_u64(0u64.wrapping_sub(dup_nz[1] & 1)),
+        share_barrier_u64(0u64.wrapping_sub(dup_nz[2] & 1)),
+    ];
+    for w in 0..4 {
+        let r_w = [rng.next_u64(), rng.next_u64(), rng.next_u64()];
+        let key = sec_and3_u64(nz_sel, r_w, rng);
+        for s in 0..3 {
+            let off = w * 8;
+            let cur = u64::from_le_bytes(poison[s][off..off + 8].try_into().unwrap());
+            poison[s][off..off + 8].copy_from_slice(&share_barrier_u64(cur ^ key[s]).to_le_bytes());
+        }
+    }
+
     let is_zero = [
         share_barrier_u8(((any_nz[0] & 1) as u8) ^ 1),
         share_barrier_u8((any_nz[1] & 1) as u8),
@@ -621,7 +734,7 @@ fn a2b_fp251_zero_and_poison3(
         share_barrier_u8((comp_zero[1] & 1) as u8),
         share_barrier_u8((comp_zero[2] & 1) as u8),
     ];
-    (is_zero, dup_zero, cmp_zero, poison)
+    ZeroCheck3 { is_zero, dup_zero, cmp_zero, poison, lanes_a, lanes_b }
 }
 
 // ============================================================================
@@ -1388,34 +1501,39 @@ fn ct_masked_right_nullspace_fixed3(
 
 /// 2nd-order (3-share, $2$-SNI) additively masked & DFA-authenticated `SecretKey` over F_251
 /// (zero plaintext secret or MAC-tag storage). Intentionally NOT `Clone` to prevent
-/// accidental duplication or reuse of unrefreshed shares across invocations.
+/// accidental duplication or reuse of unrefreshed shares across invocations; fields are
+/// crate-private so callers cannot copy, recombine, or reshape individual shares.
 #[must_use]
 pub struct MaskedSecretKey {
-    pub params: Params,
-    pub s_l0: Matrix,     // v x o
-    pub s_l1: Matrix,     // v x o
-    pub s_l2: Matrix,     // v x o
-    pub s_r0: Matrix,     // v x o
-    pub s_r1: Matrix,     // v x o
-    pub s_r2: Matrix,     // v x o
-    pub s_rej0: [u8; 32],
-    pub s_rej1: [u8; 32],
-    pub s_rej2: [u8; 32],
+    pub(crate) params: Params,
+    pub(crate) s_l0: Matrix,     // v x o
+    pub(crate) s_l1: Matrix,     // v x o
+    pub(crate) s_l2: Matrix,     // v x o
+    pub(crate) s_r0: Matrix,     // v x o
+    pub(crate) s_r1: Matrix,     // v x o
+    pub(crate) s_r2: Matrix,     // v x o
+    pub(crate) s_rej0: [u8; 32],
+    pub(crate) s_rej1: [u8; 32],
+    pub(crate) s_rej2: [u8; 32],
     /// Dense full-rank linear MAC matrices `A_L, A_R in F_251^{4 x v}` and 3-share tags
-    pub mac_a_l: Matrix,  // 4 x v
-    pub mac_a_r: Matrix,  // 4 x v
-    pub mac_t_l0: Matrix, // 4 x o
-    pub mac_t_l1: Matrix, // 4 x o
-    pub mac_t_l2: Matrix, // 4 x o
-    pub mac_t_r0: Matrix, // 4 x o
-    pub mac_t_r1: Matrix, // 4 x o
-    pub mac_t_r2: Matrix, // 4 x o
+    pub(crate) mac_a_l: Matrix,  // 4 x v
+    pub(crate) mac_a_r: Matrix,  // 4 x v
+    pub(crate) mac_t_l0: Matrix, // 4 x o
+    pub(crate) mac_t_l1: Matrix, // 4 x o
+    pub(crate) mac_t_l2: Matrix, // 4 x o
+    pub(crate) mac_t_r0: Matrix, // 4 x o
+    pub(crate) mac_t_r1: Matrix, // 4 x o
+    pub(crate) mac_t_r2: Matrix, // 4 x o
     /// Commitment authenticating `(mac_a_l, mac_a_r)` against bit-flips and zero-MAC tampering
-    pub mac_a_commit: [u8; 32],
+    pub(crate) mac_a_commit: [u8; 32],
     /// Commitment authenticating `s_rej = s_rej0 ^ s_rej1 ^ s_rej2` against persistent RAM flips
-    pub s_rej_commit: [u8; 32],
-    pub pk: PublicKey,
-    pub pk_hash: [u8; 32],
+    pub(crate) s_rej_commit: [u8; 32],
+    pub(crate) pk: PublicKey,
+    pub(crate) pk_hash: [u8; 32],
+    /// Per-key decapsulation counter mixed into every call's mask seed (with the caller's
+    /// `fresh_entropy`), so reusing an entropy value never repeats the mask stream within the
+    /// lifetime of this in-memory key. Not serialized.
+    pub(crate) call_counter: u64,
 }
 
 impl fmt::Debug for MaskedSecretKey {
@@ -1512,6 +1630,28 @@ fn compute_mac_a_commit(pk_hash: &[u8; 32], mac_a_l: &Matrix, mac_a_r: &Matrix) 
 }
 
 impl MaskedSecretKey {
+    #[inline]
+    pub fn params(&self) -> Params {
+        self.params
+    }
+
+    #[inline]
+    pub fn pk(&self) -> &PublicKey {
+        &self.pk
+    }
+
+    #[inline]
+    pub fn pk_hash(&self) -> &[u8; 32] {
+        &self.pk_hash
+    }
+
+    /// Test/fault-injection-harness hook: adds 1 to one entry of the first `S_L` share, which
+    /// the Layer 1 share-MAC must then reject. Used by `examples/fi_target.rs`.
+    #[doc(hidden)]
+    pub fn fi_corrupt_share_for_testing(&mut self) {
+        self.s_l0.data[0] += Fp::ONE;
+    }
+
     /// Convert an unmasked `SecretKey` into a 2nd-order (3-share, $2$-SNI) DPA-masked &
     /// DFA-authenticated `MaskedSecretKey` using fresh uniform randomness from `mask_seed`.
     pub fn from_secret_key(sk: &SecretKey, mask_seed: &[u8; 32]) -> Self {
@@ -1541,8 +1681,8 @@ impl MaskedSecretKey {
         xof.squeeze_fp_secret_ct(&mut tl1_data);
         xof.squeeze_fp_secret_ct(&mut tr0_data);
         xof.squeeze_fp_secret_ct(&mut tr1_data);
-        let s_rej0 = xof.squeeze_32();
-        let s_rej1 = xof.squeeze_32();
+        let mut s_rej0 = xof.squeeze_32();
+        let mut s_rej1 = xof.squeeze_32();
 
         let sl2_data: Vec<Fp> = (0..(v * o))
             .map(|i| sk.s_l.data[i] - sl0_data[i] - sl1_data[i])
@@ -1569,7 +1709,7 @@ impl MaskedSecretKey {
         let mac_a_commit = compute_mac_a_commit(&sk.pk_hash, &mac_a_l, &mac_a_r);
         let s_rej_commit = shake256_32(b"BipOV-SREJ-MAC", &[&sk.pk_hash, &sk.s_rej]);
 
-        Self {
+        let msk = Self {
             params: sk.params,
             s_l0: Matrix::from_vec(v, o, sl0_data),
             s_l1: Matrix::from_vec(v, o, sl1_data),
@@ -1592,7 +1732,13 @@ impl MaskedSecretKey {
             s_rej_commit,
             pk: sk.pk.clone(),
             pk_hash: sk.pk_hash,
-        }
+            call_counter: 0,
+        };
+        // `s_rej0/1/2` are `Copy` arrays: scrub the stack originals now that they are moved in.
+        zeroize_bytes(&mut s_rej0);
+        zeroize_bytes(&mut s_rej1);
+        zeroize_bytes(&mut s_rej2);
+        msk
     }
 
     /// Constant-time 3-share homomorphic share-integrity check (for load/unit verification).
@@ -1869,6 +2015,7 @@ impl MaskedSecretKey {
             mac_t_r2: Matrix::zeros(DFA_CHECK_ROUNDS, o),
             mac_a_commit: [0u8; 32],
             s_rej_commit: [0u8; 32],
+            call_counter: 0,
             pk,
             pk_hash,
         };
@@ -1918,8 +2065,9 @@ impl MaskedSecretKey {
     /// 2nd-order ($2$-SNI) DPA-safe deserialization of a 3-share `MaskedSecretKey`: verifies
     /// lengths, canonical F_251 bytes, full-rank MAC matrices, and Layer 1 Share-MAC via
     /// `verify_share_mac_masked` (NEVER reconstructs `S_L`, `S_R`, `T_L`, `T_R`, or `s_rej`
-    /// in plaintext on load!). Preferred for HSMs and secure elements.
-    pub fn from_bytes_masked(
+    /// in plaintext on load). `fresh_entropy` must be fresh, unpredictable randomness: it seeds
+    /// the masking of the load-time check. See also `from_bytes_os`.
+    pub fn from_bytes(
         params: Params,
         bytes: &[u8],
         fresh_entropy: &[u8; 32],
@@ -1932,10 +2080,20 @@ impl MaskedSecretKey {
         Some(msk)
     }
 
-    /// Convenience deserialization of a 3-share `MaskedSecretKey` using non-DPA-masked
-    /// `verify_share_mac_ct` (reconstructs `s_rej` transiently during load verification).
-    /// For DPA-sensitive secure elements or HSM key-loads, use `from_bytes_masked`.
-    pub fn from_bytes(params: Params, bytes: &[u8]) -> Option<Self> {
+    /// [`Self::from_bytes`] with masking entropy drawn from the OS CSPRNG.
+    #[cfg(feature = "std")]
+    pub fn from_bytes_os(params: Params, bytes: &[u8]) -> Option<Self> {
+        let mut ent = os_random_32().ok()?;
+        let msk = Self::from_bytes(params, bytes, &ent);
+        zeroize_bytes(&mut ent);
+        msk
+    }
+
+    /// **Not DPA-safe.** Deserialization whose integrity check uses the unmasked
+    /// `verify_share_mac_ct`, which recombines `s_rej` in plaintext and hashes it with unmasked
+    /// SHAKE on every load (a first-order DPA target). Only for environments with no physical
+    /// side-channel exposure (e.g. offline tooling); use [`Self::from_bytes`] everywhere else.
+    pub fn from_bytes_unmasked_check(params: Params, bytes: &[u8]) -> Option<Self> {
         let msk = Self::parse_bytes_unverified(params, bytes)?;
         if msk.verify_share_mac_ct() != 0 {
             return None;
@@ -2344,6 +2502,18 @@ fn decaps_masked_dfa_inner(
     let o = params.o;
     let t = params.kernel_vecs_for_solve();
 
+    // Per-call mask seed: binds the caller's entropy to a per-key monotonic counter, so a
+    // reused (or constant) `fresh_entropy` never repeats the mask stream, shuffles, blinding
+    // matrices, or refresh seed across calls on this key. Unpredictability still requires the
+    // caller's entropy to be secret and fresh (use `decaps_masked_os` under `std`).
+    let counter = msk.call_counter;
+    msk.call_counter = counter.wrapping_add(1);
+    let call_seed = Scrub32(shake256_32(
+        b"BipOV2-MASK-CALL-SEED",
+        &[&[params.id], &counter.to_le_bytes(), fresh_entropy],
+    ));
+    let fresh_entropy = &call_seed.0;
+
     let mut mask_rng = MaskRng::new(params.id, fresh_entropy);
 
     // Layer 4 CFI Sponge: tracks strict execution order of all 5 pipeline stages in 3 shares!
@@ -2361,7 +2531,7 @@ fn decaps_masked_dfa_inner(
     let c_bytes = ct.c.to_bytes();
 
     // Fresh Fisher-Yates permutation for Pass 1 and Pass 2 public-matrix iteration
-    let perm_k = mask_rng.fisher_yates_perm(params.k);
+    let mut perm_k = mask_rng.fisher_yates_perm(params.k);
 
     let mut rng = Shake256::new();
     rng.update(b"BipOV-MASK3-DECAPS");
@@ -2397,7 +2567,9 @@ fn decaps_masked_dfa_inner(
             zeroize_bytes(&mut ss_rej_out);
             return Err(FaultError::ShareIntegrityFault);
         }
-        return Ok(SharedSecret::new(ss_rej_out));
+        let out = SharedSecret::new(ss_rej_out);
+        zeroize_bytes(&mut ss_rej_out);
+        return Ok(out);
     }
 
     let mut p_y = ct_sample_gl_o(o, &mut rng);
@@ -2587,8 +2759,14 @@ fn decaps_masked_dfa_inner(
         zeroize_fp(&mut w_sh[s]);
         zeroize_fp(&mut w_tmp[s]);
     }
+    let s3_progress = cfi_progress_bytes([
+        xs[0].len(), xs[1].len(), xs[2].len(), ys[0].len(), ys[1].len(), ys[2].len(),
+    ]);
     if faults.skip_cfi_stage != 3 {
         cfi_xof.update_public(CFI_S3_RREF, &mut mask_rng);
+        for c in &s3_progress {
+            cfi_xof.update_public(c, &mut mask_rng);
+        }
     }
 
     // Step 6A (Shuffled 3-Share Linear System Assembly):
@@ -2880,9 +3058,9 @@ fn decaps_masked_dfa_inner(
     let mut ap_l_sh = isw_mul_proj_mat3(&pi_l, &a_l, &mut mask_rng);
     let mut bp_l_sh = isw_mul_proj_vec3(&pi_l, &rhs_l, &mut mask_rng);
 
-    let hkr = isw_refresh3_fp(hk_r, &mut mask_rng);
+    let mut hkr = isw_refresh3_fp(hk_r, &mut mask_rng);
     let nhkr = [Fp::ONE - hkr[0], -hkr[1], -hkr[2]];
-    let hkl = isw_refresh3_fp(hk_l, &mut mask_rng);
+    let mut hkl = isw_refresh3_fp(hk_l, &mut mask_rng);
     let nhkl = [Fp::ONE - hkl[0], -hkl[1], -hkl[2]];
 
     let mut ap_r = Matrix::zeros(m_proj, params.k);
@@ -2993,8 +3171,9 @@ fn decaps_masked_dfa_inner(
     #[allow(clippy::type_complexity)]
     let verify_one_masked3 = |r_sh: &[Vec<Fp>; 3],
                               sum_sh: &[Matrix; 3],
+                              abort_pass: u8,
                               mrng: &mut MaskRng|
-     -> ([Vec<u8>; 3], [u8; 3], [u8; 3], [u8; 3], [[u8; 32]; 3]) {
+     -> ([Vec<u8>; 3], ZeroCheck3) {
         let r_b = a2b_fp251_slice3(&r_sh[0], &r_sh[1], &r_sh[2], mrng);
 
         let mut xof = MaskedShake256::new(mrng);
@@ -3069,8 +3248,7 @@ fn decaps_masked_dfa_inner(
             d_sh[2][i] = share_barrier_fp(share_barrier_fp(qm[2][2].data[i] + z02) + z12 - e_hat[2][i]);
         }
 
-        let (fo, fo_dup, fo_cmp, poison) =
-            a2b_fp251_zero_and_poison3(&d_sh[0], &d_sh[1], &d_sh[2], mrng);
+        let zc = a2b_fp251_zero_and_poison3(&d_sh[0], &d_sh[1], &d_sh[2], n * n, abort_pass, mrng);
 
         for s in 0..3 {
             u_sh[s].zeroize();
@@ -3081,19 +3259,28 @@ fn decaps_masked_dfa_inner(
                 qm[s][q].zeroize();
             }
         }
-        (r_b, fo, fo_dup, fo_cmp, poison)
+        (r_b, zc)
     };
 
-    let (mut rb1, mut fo1, mut fo1_dup, mut fo1_cmp, mut p1) =
-        verify_one_masked3(&r_hat1, &sum1, &mut mask_rng);
-    let (mut rb2, fo2, fo2_dup, fo2_cmp, mut p2) =
-        verify_one_masked3(&r_hat2, &sum2, &mut mask_rng);
+    let (mut rb1, zc1) = verify_one_masked3(&r_hat1, &sum1, faults.zero_loop_abort, &mut mask_rng);
+    let (mut rb2, zc2) = verify_one_masked3(&r_hat2, &sum2, 0, &mut mask_rng);
+    let (mut fo1, mut fo1_dup, mut fo1_cmp, mut p1) =
+        (zc1.is_zero, zc1.dup_zero, zc1.cmp_zero, zc1.poison);
+    let (fo2, fo2_dup, fo2_cmp, mut p2) = (zc2.is_zero, zc2.dup_zero, zc2.cmp_zero, zc2.poison);
+    // Public loop-completion check: an aborted or truncated zero-check pass is a fault even if
+    // its accumulators were left in their initial "zero" state.
+    let nn = core::hint::black_box(n * n);
+    let lane_syn = ((zc1.lanes_a != nn) | (zc1.lanes_b != nn) | (zc2.lanes_a != nn) | (zc2.lanes_b != nn)) as u8;
     for s in 0..3 {
         sum1[s].zeroize();
         sum2[s].zeroize();
     }
+    let s4_progress = cfi_progress_bytes([zc1.lanes_a, zc1.lanes_b, zc2.lanes_a, zc2.lanes_b]);
     if faults.skip_cfi_stage != 4 {
         cfi_xof.update_public(CFI_S4_FO, &mut mask_rng);
+        for c in &s4_progress {
+            cfi_xof.update_public(c, &mut mask_rng);
+        }
     }
 
     // Apply test-only fault hooks on triple-encoded FO zero indicators
@@ -3123,7 +3310,11 @@ fn decaps_masked_dfa_inner(
         | check_eq3_bit(fo1_dup, fo1_cmp, &mut mask_rng)
         | check_eq3_bit(fo2, fo2_dup, &mut mask_rng)
         | check_eq3_bit(fo2, fo2_cmp, &mut mask_rng)
-        | check_eq3_bit(fo2_dup, fo2_cmp, &mut mask_rng);
+        | check_eq3_bit(fo2_dup, fo2_cmp, &mut mask_rng)
+        | lane_syn;
+    if faults.fo1_cmp_post_glitch {
+        fo1_cmp[0] ^= 1;
+    }
 
     if faults.skip_cfi_stage != 5 {
         cfi_xof.update_public(CFI_S5_DUAL, &mut mask_rng);
@@ -3132,7 +3323,19 @@ fn decaps_masked_dfa_inner(
     // Layer 4 CFI Finalization: compare 3-share masked CFI tag against expected 5-stage tag
     // AND fold `cfi_delta` directly into `r_inf` (infective binding)!
     let mut cfi_tag = cfi_xof.squeeze_32(&mut mask_rng);
-    let cfi_expected = shake256_32(CFI_S1_MAC, &[CFI_S2_FREIV, CFI_S3_RREF, CFI_S4_FO, CFI_S5_DUAL]);
+    // Expected tag from INDEPENDENT expected counts (`t` kernel vectors per share and branch,
+    // `n*n` zero-check lanes per pass), not from the observed counters.
+    let exp3 = cfi_progress_bytes([t; 6]);
+    let exp4 = cfi_progress_bytes([params.n * params.n; 4]);
+    let cfi_expected = shake256_32(
+        CFI_S1_MAC,
+        &[
+            CFI_S2_FREIV, CFI_S3_RREF,
+            &exp3[0], &exp3[1], &exp3[2], &exp3[3], &exp3[4], &exp3[5],
+            CFI_S4_FO, &exp4[0], &exp4[1], &exp4[2], &exp4[3],
+            CFI_S5_DUAL,
+        ],
+    );
     let mut cfi_delta = [[0u8; 32]; 3];
     let mut cfi_syn: u8 = 0;
     for i in 0..32 {
@@ -3146,37 +3349,65 @@ fn decaps_masked_dfa_inner(
     }
 
     // Fully 3-share masked Boolean combination: ok1 = hkr & fo1 & rank_ok1, ok2 = hkl & fo2 & rank_ok2
-    let hkr_b = a2b_fp251_bit3(hkr, &mut mask_rng);
-    let hkl_b = a2b_fp251_bit3(hkl, &mut mask_rng);
+    let mut hkr_b = a2b_fp251_bit3(hkr, &mut mask_rng);
+    let mut hkl_b = a2b_fp251_bit3(hkl, &mut mask_rng);
     let r1_bit = (rank_ok1 & 1) as u64;
     let r2_bit = (rank_ok2 & 1) as u64;
 
-    let ok1_u = sec_and3_u64(
+    let mut ok1_u = sec_and3_u64(
         [(hkr_b[0] as u64) & r1_bit, (hkr_b[1] as u64) & r1_bit, (hkr_b[2] as u64) & r1_bit],
         [fo1[0] as u64, fo1[1] as u64, fo1[2] as u64],
         &mut mask_rng,
     );
-    let ok2_u = sec_and3_u64(
+    let mut ok2_u = sec_and3_u64(
         [(hkl_b[0] as u64) & r2_bit, (hkl_b[1] as u64) & r2_bit, (hkl_b[2] as u64) & r2_bit],
         [fo2[0] as u64, fo2[1] as u64, fo2[2] as u64],
         &mut mask_rng,
     );
-    let any_u = sec_or3_u64(ok1_u, ok2_u, &mut mask_rng);
+    let mut any_u = sec_or3_u64(ok1_u, ok2_u, &mut mask_rng);
+    if faults.any_glitch {
+        any_u[0] ^= 1;
+    }
 
-    let ok1_m = [
+    // Independent reject selector: `nany = !ok1' & !ok2'`, recomputed from the pass-B De Morgan
+    // encodings (`fo*_cmp`) and from a second, independently re-shared A2B of `hk*`. It is NOT
+    // derived from `any_u`, so a single fault on the accept path (on `any_u`, `ok1_u`, `fo1`, or
+    // pass A) makes `out_a` and `out_b` disagree and is caught as `FinalizationFault`
+    // (`Lean Theorem 80`).
+    let mut hkr_b2 = a2b_fp251_bit3(isw_refresh3_fp(hkr, &mut mask_rng), &mut mask_rng);
+    let mut hkl_b2 = a2b_fp251_bit3(isw_refresh3_fp(hkl, &mut mask_rng), &mut mask_rng);
+    let mut nok1_u = sec_not3_u64(sec_and3_u64(
+        [(hkr_b2[0] as u64) & r1_bit, (hkr_b2[1] as u64) & r1_bit, (hkr_b2[2] as u64) & r1_bit],
+        [fo1_cmp[0] as u64, fo1_cmp[1] as u64, fo1_cmp[2] as u64],
+        &mut mask_rng,
+    ));
+    let mut nok2_u = sec_not3_u64(sec_and3_u64(
+        [(hkl_b2[0] as u64) & r2_bit, (hkl_b2[1] as u64) & r2_bit, (hkl_b2[2] as u64) & r2_bit],
+        [fo2_cmp[0] as u64, fo2_cmp[1] as u64, fo2_cmp[2] as u64],
+        &mut mask_rng,
+    ));
+    let mut nany_u = sec_and3_u64(nok1_u, nok2_u, &mut mask_rng);
+    // Late consistency check on the exact copies just consumed by the two selectors: a flip of
+    // `fo*` or `fo*_cmp` after the Layer-3 check is detected here unconditionally, so whether a
+    // fault aborts no longer depends on the secret-dependent `has_kernel & rank_ok` bits
+    // (closes the safe-error leak; `Lean Theorem 80c`).
+    let late_fo_syn = check_eq3_bit(fo1, fo1_cmp, &mut mask_rng)
+        | check_eq3_bit(fo2, fo2_cmp, &mut mask_rng);
+
+    let mut ok1_m = [
         share_barrier_u8(0u8.wrapping_sub((ok1_u[0] & 1) as u8)),
         share_barrier_u8(0u8.wrapping_sub((ok1_u[1] & 1) as u8)),
         share_barrier_u8(0u8.wrapping_sub((ok1_u[2] & 1) as u8)),
     ];
-    let any_m = [
+    let mut any_m = [
         share_barrier_u8(0u8.wrapping_sub((any_u[0] & 1) as u8)),
         share_barrier_u8(0u8.wrapping_sub((any_u[1] & 1) as u8)),
         share_barrier_u8(0u8.wrapping_sub((any_u[2] & 1) as u8)),
     ];
-    let not_any_m = [
-        share_barrier_u8(!any_m[0]),
-        share_barrier_u8(any_m[1]),
-        share_barrier_u8(any_m[2]),
+    let mut not_any_m = [
+        share_barrier_u8(0u8.wrapping_sub((nany_u[0] & 1) as u8)),
+        share_barrier_u8(0u8.wrapping_sub((nany_u[1] & 1) as u8)),
+        share_barrier_u8(0u8.wrapping_sub((nany_u[2] & 1) as u8)),
     ];
 
     // Infective binding of `r_infected`: folds poison, `not_any`, fault syndromes, AND `cfi_delta`!
@@ -3224,7 +3455,7 @@ fn decaps_masked_dfa_inner(
     }
 
     let late_mac = msk.verify_share_mac_masked(&mut mask_rng);
-    let sel_mismatch = !ct_eq_bytes(&out_a, &out_b) || fo_glitch_syn != 0;
+    let sel_mismatch = !ct_eq_bytes(&out_a, &out_b) || fo_glitch_syn != 0 || late_fo_syn != 0;
     let sel_m: u8 = 0u8.wrapping_sub(sel_mismatch as u8);
 
     // Infectively overwrite `out_a` on ANY late-MAC, CFI, or selection fault using TWO
@@ -3280,6 +3511,15 @@ fn decaps_masked_dfa_inner(
     zeroize_bytes(&mut out_b);
     zeroize_bytes(&mut fault_scramble);
     zeroize_bytes(&mut next_refresh);
+    for x in perm_k.iter_mut() {
+        scrub(x);
+    }
+    scrub(&mut hkr); scrub(&mut hkl);
+    scrub(&mut hkr_b); scrub(&mut hkl_b); scrub(&mut hkr_b2); scrub(&mut hkl_b2);
+    scrub(&mut ok1_u); scrub(&mut ok2_u); scrub(&mut any_u);
+    scrub(&mut nok1_u); scrub(&mut nok2_u); scrub(&mut nany_u);
+    scrub(&mut ok1_m); scrub(&mut any_m); scrub(&mut not_any_m);
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
 
     if late_mac != 0 {
         zeroize_bytes(&mut out_a);
@@ -3298,7 +3538,9 @@ fn decaps_masked_dfa_inner(
         zeroize_bytes(&mut out_a);
         return Err(FaultError::FinalizationFault);
     }
-    Ok(SharedSecret::new(out_a))
+    let out = SharedSecret::new(out_a);
+    zeroize_bytes(&mut out_a);
+    Ok(out)
 }
 
 /// 2nd-order ($2$-SNI) DPA-masked & 5-layer DFA/CFI-hardened decapsulation returning
@@ -3338,7 +3580,7 @@ pub fn decaps_masked(
             let c_bytes = ct.c.to_bytes();
             SharedSecret::new(shake256_32(
                 b"BipOV2-FAULT-REJ",
-                &[&[msk.params.id], &msk.pk_hash, fresh_entropy, &c_bytes],
+                &[&[msk.params.id], &msk.pk_hash, &msk.call_counter.to_le_bytes(), fresh_entropy, &c_bytes],
             ))
         }
     }
@@ -3356,7 +3598,7 @@ pub fn decaps_masked_expanded(
             let c_bytes = ct.c.to_bytes();
             SharedSecret::new(shake256_32(
                 b"BipOV2-FAULT-REJ",
-                &[&[emsk.msk.params.id], &emsk.msk.pk_hash, fresh_entropy, &c_bytes],
+                &[&[emsk.msk.params.id], &emsk.msk.pk_hash, &emsk.msk.call_counter.to_le_bytes(), fresh_entropy, &c_bytes],
             ))
         }
     }
@@ -3619,7 +3861,8 @@ mod tests {
             msk_zero.mac_a_commit =
                 compute_mac_a_commit(&msk_zero.pk_hash, &msk_zero.mac_a_l, &msk_zero.mac_a_r);
             let raw = msk_zero.to_bytes();
-            assert!(MaskedSecretKey::from_bytes(params, &raw).is_none());
+            assert!(MaskedSecretKey::from_bytes(params, &raw, &[0x33u8; 32]).is_none());
+            assert!(MaskedSecretKey::from_bytes_unmasked_check(params, &raw).is_none());
         }
     }
 
@@ -3663,20 +3906,177 @@ mod tests {
             d1[i] = m1;
             d2[i] = -(m0 + m1);
         }
-        let (z, dz, cz, p) = a2b_fp251_zero_and_poison3(&d0, &d1, &d2, &mut rng);
-        assert_eq!(z[0] ^ z[1] ^ z[2], 1);
-        assert_eq!(dz[0] ^ dz[1] ^ dz[2], 1);
-        assert_eq!(cz[0] ^ cz[1] ^ cz[2], 1);
+        let zc = a2b_fp251_zero_and_poison3(&d0, &d1, &d2, len, 0, &mut rng);
+        assert_eq!(zc.is_zero[0] ^ zc.is_zero[1] ^ zc.is_zero[2], 1);
+        assert_eq!(zc.dup_zero[0] ^ zc.dup_zero[1] ^ zc.dup_zero[2], 1);
+        assert_eq!(zc.cmp_zero[0] ^ zc.cmp_zero[1] ^ zc.cmp_zero[2], 1);
+        assert_eq!((zc.lanes_a, zc.lanes_b), (len, len));
         for i in 0..32 {
-            assert_eq!(p[0][i] ^ p[1][i] ^ p[2][i], 0);
+            assert_eq!(zc.poison[0][i] ^ zc.poison[1][i] ^ zc.poison[2][i], 0);
         }
 
         d2[136] += Fp::new_checked(42);
-        let (nz, dnz, cnz, np) = a2b_fp251_zero_and_poison3(&d0, &d1, &d2, &mut rng);
-        assert_eq!(nz[0] ^ nz[1] ^ nz[2], 0);
-        assert_eq!(dnz[0] ^ dnz[1] ^ dnz[2], 0);
-        assert_eq!(cnz[0] ^ cnz[1] ^ cnz[2], 0);
-        assert_eq!(np[0][136 & 31] ^ np[1][136 & 31] ^ np[2][136 & 31], 42);
+        let nzc = a2b_fp251_zero_and_poison3(&d0, &d1, &d2, len, 0, &mut rng);
+        assert_eq!(nzc.is_zero[0] ^ nzc.is_zero[1] ^ nzc.is_zero[2], 0);
+        assert_eq!(nzc.dup_zero[0] ^ nzc.dup_zero[1] ^ nzc.dup_zero[2], 0);
+        assert_eq!(nzc.cmp_zero[0] ^ nzc.cmp_zero[1] ^ nzc.cmp_zero[2], 0);
+        // Keyed poison: for d != 0 the poison is NOT the attacker-computable unkeyed fold
+        // (which would be 42 at byte 136 & 31 and 0 elsewhere).
+        let p: [u8; 32] = core::array::from_fn(|i| nzc.poison[0][i] ^ nzc.poison[1][i] ^ nzc.poison[2][i]);
+        let mut unkeyed = [0u8; 32];
+        unkeyed[136 & 31] = 42;
+        assert_ne!(p, unkeyed);
+    }
+
+    /// Regression for the unkeyed-poison cancellation: `d[i] == d[i+32] != 0` made the XOR fold
+    /// vanish, so the "infected" value equalled the honest one. The keyed poison must stay
+    /// nonzero, and fresh mask randomness must give a different poison each time.
+    #[test]
+    fn test_keyed_poison_never_cancels_and_is_fresh() {
+        let mut rng = MaskRng::new(0, &[0x5Au8; 32]);
+        let len = 64;
+        let mut d = vec![Fp::ZERO; len];
+        d[3] = Fp::new_checked(77);
+        d[3 + 32] = Fp::new_checked(77); // unkeyed fold: 77 ^ 77 = 0 at byte 3
+        let share = |d: &[Fp], rng: &mut MaskRng| {
+            let mut s = [vec![Fp::ZERO; len], vec![Fp::ZERO; len], vec![Fp::ZERO; len]];
+            for i in 0..len {
+                let m0 = rng.next_fp();
+                let m1 = rng.next_fp();
+                s[0][i] = m0;
+                s[1][i] = m1;
+                s[2][i] = d[i] - m0 - m1;
+            }
+            s
+        };
+        let mut seen = Vec::new();
+        for _ in 0..8 {
+            let s = share(&d, &mut rng);
+            let zc = a2b_fp251_zero_and_poison3(&s[0], &s[1], &s[2], len, 0, &mut rng);
+            assert_eq!(zc.is_zero[0] ^ zc.is_zero[1] ^ zc.is_zero[2], 0);
+            let p: [u8; 32] = core::array::from_fn(|i| zc.poison[0][i] ^ zc.poison[1][i] ^ zc.poison[2][i]);
+            assert_ne!(p, [0u8; 32], "keyed poison must not cancel for d != 0");
+            assert!(!seen.contains(&p), "keyed poison must be fresh per call");
+            seen.push(p);
+        }
+    }
+
+    /// Regression for the single-fault reject->accept bypass found in the masked-decaps audit:
+    /// (a) flipping one share of the accept selector `any_u` used to flip BOTH redundant muxes
+    /// (the reject selector was its complement) and return `Ok` with an attacker-predictable key;
+    /// (b) aborting the shared zero-check loop left all three encodings agreeing on "zero".
+    /// Each single fault must now abort with `FinalizationFault`, for valid, tampered, and
+    /// crafted `C' = sum r_i M_i + E2` ciphertexts (E2 low-rank, not derived from r).
+    #[test]
+    fn test_single_fault_selector_and_loop_abort_bypass_closed() {
+        let params = Params::TOY;
+        let seed = shake256_32(b"selector-fault-key", &[b"v1"]);
+        let (pk, sk) = keygen_deterministic(params, &seed);
+        let init_mask = shake256_32(b"selector-fault-init", &[b"v1"]);
+        let m = shake256_32(b"selector-fault-msg", &[b"v1"]);
+        let (ct, ss_enc) = encaps_deterministic(&pk, &m);
+        let ent = shake256_32(b"selector-fault-ent", &[b"v1"]);
+
+        let mut tampered = ct.clone();
+        tampered.c.data[0] += Fp::ONE;
+
+        let mut xof = Shake256::new();
+        xof.update(b"selector-fault-crafted");
+        let mut r = vec![Fp::ZERO; params.k];
+        xof.squeeze_fp_public(&mut r);
+        let mut u2 = vec![Fp::ZERO; params.n * params.r_e];
+        let mut v2 = vec![Fp::ZERO; params.n * params.r_e];
+        xof.squeeze_fp_public(&mut u2);
+        xof.squeeze_fp_public(&mut v2);
+        let e2 = Matrix::from_vec(params.n, params.r_e, u2)
+            .mul_rhs_transpose(&Matrix::from_vec(params.n, params.r_e, v2));
+        let mut sum = crate::kem::compute_linear_combination(&pk, &r);
+        for i in 0..sum.data.len() {
+            sum.data[i] += e2.data[i];
+        }
+        let crafted = Ciphertext { c: sum };
+
+        // Unfaulted: masked == unmasked on all three (valid accepts, the others reject).
+        for c in [&ct, &tampered, &crafted] {
+            let mut msk = MaskedSecretKey::from_secret_key(&sk, &init_mask);
+            let ss_m = decaps_masked_dfa_inner(&mut msk, None, c, &ent, FaultHooks::default())
+                .expect("no fault injected");
+            assert_eq!(ss_m.as_bytes(), decaps(&sk, c).as_bytes());
+        }
+        assert_eq!(
+            decaps(&sk, &ct).as_bytes(),
+            ss_enc.as_bytes(),
+            "valid ciphertext decapsulates correctly"
+        );
+
+        // Loop aborts are caught twice: by the public lane syndrome AND by the CFI tag, which now
+        // binds the lane counters; the CFI check reports first.
+        let single_faults = [
+            ("any_u share flip", FaultHooks { any_glitch: true, ..Default::default() }, FaultError::FinalizationFault),
+            ("pass A loop abort", FaultHooks { zero_loop_abort: 1, ..Default::default() }, FaultError::ControlFlowFault),
+            ("pass B loop abort", FaultHooks { zero_loop_abort: 2, ..Default::default() }, FaultError::ControlFlowFault),
+        ];
+        for (name, hooks, expected) in single_faults {
+            for (ct_name, c) in [("valid", &ct), ("tampered", &tampered), ("crafted", &crafted)] {
+                let mut msk = MaskedSecretKey::from_secret_key(&sk, &init_mask);
+                assert_eq!(
+                    decaps_masked_dfa_inner(&mut msk, None, c, &ent, hooks).map(|s| *s.as_bytes()),
+                    Err(expected),
+                    "single fault `{name}` on {ct_name} ciphertext must be detected"
+                );
+            }
+        }
+
+        // Safe-error probe: a flip of `fo1_cmp` AFTER the triple check must abort whether or not
+        // kernel recovery succeeded (crafted: has_kernel = 1; random full-rank C: has_kernel = 0),
+        // so the abort reveals nothing about the secret-dependent `has_kernel & rank_ok` bit.
+        let mut xof_r = Shake256::new();
+        xof_r.update(b"selector-fault-random-ct");
+        let mut rnd = vec![Fp::ZERO; params.n * params.n];
+        xof_r.squeeze_fp_public(&mut rnd);
+        let random_ct = Ciphertext { c: Matrix::from_vec(params.n, params.n, rnd) };
+        for (ct_name, c) in [("valid", &ct), ("crafted", &crafted), ("random", &random_ct), ("tampered", &tampered)] {
+            let mut msk = MaskedSecretKey::from_secret_key(&sk, &init_mask);
+            assert_eq!(
+                decaps_masked_dfa_inner(
+                    &mut msk,
+                    None,
+                    c,
+                    &ent,
+                    FaultHooks { fo1_cmp_post_glitch: true, ..Default::default() }
+                )
+                .map(|s| *s.as_bytes()),
+                Err(FaultError::FinalizationFault),
+                "post-check fo1_cmp flip on {ct_name} ciphertext must abort unconditionally"
+            );
+        }
+    }
+
+    /// Reusing the same `fresh_entropy` must not repeat the mask stream: the per-key counter
+    /// advances on every call and is mixed into the per-call seed; results stay correct.
+    #[test]
+    fn test_entropy_reuse_is_separated_by_call_counter() {
+        let params = Params::TOY;
+        let seed = shake256_32(b"counter-key", &[b"v1"]);
+        let (pk, sk) = keygen_deterministic(params, &seed);
+        let mut msk = MaskedSecretKey::from_secret_key(&sk, &[0x42u8; 32]);
+        let (ct, ss_enc) = encaps_deterministic(&pk, &shake256_32(b"counter-msg", &[b"v1"]));
+        let reused = [0u8; 32];
+        let mut seeds = Vec::new();
+        for i in 0..4u64 {
+            assert_eq!(msk.call_counter, i);
+            seeds.push(shake256_32(
+                b"BipOV2-MASK-CALL-SEED",
+                &[&[params.id], &i.to_le_bytes(), &reused],
+            ));
+            assert_eq!(decaps_masked_dfa(&mut msk, &ct, &reused).unwrap(), ss_enc);
+        }
+        assert_eq!(msk.call_counter, 4);
+        for a in 0..seeds.len() {
+            for b in (a + 1)..seeds.len() {
+                assert_ne!(seeds[a], seeds[b]);
+            }
+        }
     }
 
     #[test]
@@ -3832,7 +4232,7 @@ mod tests {
         let raw = msk.to_bytes();
 
         let load_ent = shake256_32(b"from-bytes-masked-load", &[b"v1"]);
-        let mut loaded = MaskedSecretKey::from_bytes_masked(params, &raw, &load_ent)
+        let mut loaded = MaskedSecretKey::from_bytes(params, &raw, &load_ent)
             .expect("valid 3-share masked key must deserialize via DPA-safe loader");
 
         let msg = shake256_32(b"from-bytes-masked-msg", &[b"v1"]);
@@ -3844,7 +4244,7 @@ mod tests {
         let mut bad = raw.as_slice().to_vec();
         let s_rej2_off = 1 + 6 * params.v() * params.o + 64;
         bad[s_rej2_off] ^= 0x01;
-        assert!(MaskedSecretKey::from_bytes_masked(params, &bad, &load_ent).is_none());
+        assert!(MaskedSecretKey::from_bytes(params, &bad, &load_ent).is_none());
     }
 
     /// Simulated 1st-Order Univariate AND 2nd-Order Bivariate Centered-Product Hamming-Weight TVLA

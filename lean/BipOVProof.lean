@@ -36,7 +36,7 @@ and post-quantum Note 000067 (zero `sorry`, zero custom axioms):
  15. `QuantumO2H`: First-principles QROM One-Way-to-Hiding (Ambainis–Hamburg–Unruh) over concrete quantum superposition states `ℤ[i]^N`: unitary oracle norm preservation, oracle difference bound, finite Hilbert Cauchy–Schwarz, & exact `q`-query O2H squared-norm bound.
 -/
 
--- Complete axiom audit across all 79 theorems:
+-- Complete axiom audit across all 85 theorems:
 #print axioms BipOVProof.Mat.bipov_keygen_orthogonality
 #print axioms BipOVProof.Mat.bipov_projection_cancels_signal
 #print axioms BipOVProof.right_kernel_exact_recovery
@@ -116,3 +116,9 @@ and post-quantum Note 000067 (zero `sorry`, zero custom axioms):
 #print axioms BipOVProof.one_bit_b2a_3share_mod_q_exact
 #print axioms BipOVProof.a2b_3share_mod251_two_step_exact
 #print axioms BipOVProof.triple_encoded_fo_dual_fault_and_cfi_sound
+#print axioms BipOVProof.independent_selector_single_fault_sound
+#print axioms BipOVProof.complement_selector_single_fault_bypass
+#print axioms BipOVProof.keyed_poison_uniform_and_noncancelling
+#print axioms BipOVProof.late_check_post_flip_detection_secret_independent
+#print axioms BipOVProof.fold16_mod251_exact
+#print axioms BipOVProof.fold16_mod250_exact

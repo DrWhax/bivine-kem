@@ -7,6 +7,19 @@
 //!
 //! Every routine is 100% bit-exact to the `alloc`/`std` reference in `crate::kem` and
 //! scrubs all caller scratchpads via volatile zeroization before returning.
+//!
+//! **Side-channel scope.** `decaps_baremetal` is constant-time but is **not DPA-masked**: it
+//! handles `S_L`, `S_R`, and `s_rej` unshared. The 2nd-order (3-share, $2$-SNI) masked and
+//! multi-layer fault-hardened decapsulation is `masked::decaps_masked_dfa`, which needs
+//! `alloc`. What this module does provide against faults is a redundant FO decision (two
+//! independent re-encryption checks with loop counters, an independently derived reject
+//! selector, and an output that falls back to the implicit-rejection key on any detected
+//! fault) plus a `ValidatedSecretKey` token that binds decapsulation to a key that passed
+//! `validate_sk_baremetal` and is re-checked on every call. The 3-share gadgets below are
+//! building blocks only; they are not wired into `decaps_baremetal`.
+//!
+//! On 32-bit targets, field reductions use 32-bit-only folding (no `UMULL`/`UMLAL`), whose
+//! timing is data-independent on Cortex-M3 (see `field::Fp::from_u32`).
 
 use crate::field::{Fp, SharedSecret, zeroize_bytes, zeroize_fp, zeroize_u32};
 use crate::params::Params;
@@ -30,6 +43,54 @@ pub enum BareMetalError {
     InvalidSecretKey,
     /// Ciphertext wire bytes failed length or canonical F_251 (`< 251`) validation.
     InvalidCiphertext,
+    /// `sk_bytes` differ from the key that produced the supplied `ValidatedSecretKey`
+    /// (storage corruption, tampering, or a token for a different key).
+    UnvalidatedSecretKey,
+    /// The redundant FO decision detected an inconsistency (fault injection or glitch).
+    /// No secret-dependent output is returned.
+    FaultDetected,
+}
+
+/// Token proving that `validate_sk_baremetal` accepted a particular secret key: a digest of
+/// the key's secret part (`S_L`, `S_R`, `s_rej`) and its public-key hash. `decaps_baremetal`
+/// requires it and recomputes the digest on every call, so a key that was never validated,
+/// or whose stored bytes changed after validation, is refused (`UnvalidatedSecretKey`).
+/// Only `validate_sk_baremetal` can construct one.
+#[must_use]
+pub struct ValidatedSecretKey {
+    params_id: u8,
+    digest: [u8; 32],
+}
+
+impl core::fmt::Debug for ValidatedSecretKey {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ValidatedSecretKey")
+            .field("params_id", &self.params_id)
+            .field("digest", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl Drop for ValidatedSecretKey {
+    fn drop(&mut self) {
+        zeroize_bytes(&mut self.digest);
+    }
+}
+
+/// Digest bound into `ValidatedSecretKey`.
+fn sk_digest(params_id: u8, sl_raw: &[u8], sr_raw: &[u8], s_rej: &[u8], pk_hash: &[u8; 32]) -> [u8; 32] {
+    shake256_32(b"BipOV2-BM-SK-DIGEST", &[&[params_id], sl_raw, sr_raw, s_rej, pk_hash])
+}
+
+/// Test-only fault hooks for `decaps_baremetal_inner` (all off in production).
+#[derive(Copy, Clone, Default)]
+struct BmFaults {
+    /// Abort FO check A of branch 1 before its first row.
+    fo_a_loop_abort: bool,
+    /// Flip branch 1's check-B result after it is computed.
+    fo_b_post_flip: bool,
+    /// Flip the accept selector after it is computed.
+    any_flip: bool,
 }
 
 /// Minimum `Fp` scratchpad length required by `keygen_baremetal`:
@@ -105,6 +166,16 @@ pub const fn decaps_scratch_u8_len(params: Params) -> usize {
 fn ct_u8_is_zero_mask(x: u8) -> u8 {
     let v = x as u16;
     (v.wrapping_sub(1) >> 8) as u8
+}
+
+/// Constant-time 32-byte equality.
+#[inline]
+fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    let mut d = 0u8;
+    for i in 0..32 {
+        d |= a[i] ^ b[i];
+    }
+    core::hint::black_box(d) == 0
 }
 
 #[inline]
@@ -495,13 +566,13 @@ pub fn encaps_baremetal(
 ///
 /// Uses the exact same caller scratchpad sizes as `keygen_baremetal` (`keygen_scratch_fp_len`,
 /// `keygen_scratch_u32_len`) and scrubs all scratchpads via volatile zeroization before returning.
-/// Callers loading untrusted or persisted `sk_bytes` should call this once before `decaps_baremetal`.
+/// Returns the `ValidatedSecretKey` token that `decaps_baremetal` requires.
 pub fn validate_sk_baremetal(
     params: Params,
     sk_bytes: &[u8],
     scratch_fp: &mut [Fp],
     scratch_u32: &mut [u32],
-) -> Result<(), BareMetalError> {
+) -> Result<ValidatedSecretKey, BareMetalError> {
     if !params.validate() {
         return Err(BareMetalError::InvalidParams);
     }
@@ -592,7 +663,12 @@ pub fn validate_sk_baremetal(
     if diff_acc != 0 {
         return Err(BareMetalError::InvalidSecretKey);
     }
-    Ok(())
+    let s_rej = &sk_bytes[1 + 2 * vo..1 + 2 * vo + 32];
+    let pk_hash = shake256_32(b"BipOV-PKHASH", &[pk_bytes]);
+    Ok(ValidatedSecretKey {
+        params_id: params.id,
+        digest: sk_digest(params.id, sl_raw, sr_raw, s_rej, &pk_hash),
+    })
 }
 
 /// Pure `#![no_std]` zero-`alloc` oblivious constant-time `BipOV-KEM v2` Decapsulation
@@ -600,15 +676,34 @@ pub fn validate_sk_baremetal(
 /// Runs BOTH kernel branches unconditionally with zero heap allocations, 100% bit-exact
 /// to `kem::decaps` for both valid and tampered ciphertexts, and scrubs all scratchpads.
 ///
-/// Callers loading untrusted or persisted `sk_bytes` should validate trapdoor consistency once
-/// via `validate_sk_baremetal` prior to decapsulation.
+/// `vsk` must come from `validate_sk_baremetal` on these exact `sk_bytes`; the binding is
+/// re-checked on every call (`UnvalidatedSecretKey` otherwise). Returns `FaultDetected` if the
+/// redundant FO decision is inconsistent; on that path the would-be output is the
+/// implicit-rejection key and it is wiped, never returned.
 pub fn decaps_baremetal(
     params: Params,
     sk_bytes: &[u8],
+    vsk: &ValidatedSecretKey,
     ct_bytes: &[u8],
     scratch_fp: &mut [Fp],
     scratch_u32: &mut [u32],
     scratch_u8: &mut [u8],
+) -> Result<SharedSecret, BareMetalError> {
+    decaps_baremetal_inner(
+        params, sk_bytes, vsk, ct_bytes, scratch_fp, scratch_u32, scratch_u8, BmFaults::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decaps_baremetal_inner(
+    params: Params,
+    sk_bytes: &[u8],
+    vsk: &ValidatedSecretKey,
+    ct_bytes: &[u8],
+    scratch_fp: &mut [Fp],
+    scratch_u32: &mut [u32],
+    scratch_u8: &mut [u8],
+    faults: BmFaults,
 ) -> Result<SharedSecret, BareMetalError> {
     if !params.validate() {
         return Err(BareMetalError::InvalidParams);
@@ -662,6 +757,12 @@ pub fn decaps_baremetal(
     let mut pk_seed = [0u8; 32];
     pk_seed.copy_from_slice(&pk_bytes[1..33]);
     let pk_hash = shake256_32(b"BipOV-PKHASH", &[pk_bytes]);
+    let mut digest = sk_digest(params.id, sl_raw, sr_raw, s_rej, &pk_hash);
+    let token_ok = ct_eq_32(&digest, &vsk.digest) & (vsk.params_id == params.id);
+    zeroize_bytes(&mut digest);
+    if !core::hint::black_box(token_ok) {
+        return Err(BareMetalError::UnvalidatedSecretKey);
+    }
     let mut ss_rej = shake256_32(
         b"BipOV2-REJ",
         &[&[params.id], &pk_hash, s_rej, ct_bytes],
@@ -864,7 +965,8 @@ pub fn decaps_baremetal(
     }
 
     // Step 6: Constant-time FO^{⊥/} re-encryption verification for BOTH branches
-    let verify_branch = |r_hat: &[Fp], acc_sum: &[u32], work_fp: &mut [Fp]| -> u8 {
+    // Returns (check A ok-mask, check B ok-mask, rows-A count, columns-B count).
+    let verify_branch = |r_hat: &[Fp], acc_sum: &[u32], work_fp: &mut [Fp], abort_a: bool| -> (u8, u8, usize, usize) {
         let nr = n * params.r_e;
         let (u_prime, w_rest) = work_fp.split_at_mut(nr);
         let (v_prime, _) = w_rest.split_at_mut(nr);
@@ -878,8 +980,11 @@ pub fn decaps_baremetal(
         xof_e.squeeze_fp_secret_ct(u_prime);
         xof_e.squeeze_fp_secret_ct(v_prime);
 
+        // Check A: row-major.
         let mut diff: u8 = 0;
-        for i in 0..n {
+        let mut cnt_a = 0usize;
+        let rows_a = if abort_a { 0 } else { n };
+        for i in 0..rows_a {
             let u_row = &u_prime[i * params.r_e..(i + 1) * params.r_e];
             for j in 0..n {
                 let v_row = &v_prime[j * params.r_e..(j + 1) * params.r_e];
@@ -887,20 +992,54 @@ pub fn decaps_baremetal(
                 let e_hat_ij = c_mat[i * n + j] - Fp::from_u32(acc_sum[i * n + j]);
                 diff |= e_prime_ij.value() ^ e_hat_ij.value();
             }
+            cnt_a = core::hint::black_box(cnt_a + 1);
         }
-        ct_u8_is_zero_mask(diff)
+        // Check B: independent column-major recomputation with its own accumulator and its own
+        // loop bound, so one loop abort / skipped accumulation cannot make both checks pass.
+        let n_b = core::hint::black_box(params.n);
+        let mut diff_b: u8 = 0;
+        let mut cnt_b = 0usize;
+        for j in 0..n_b {
+            let v_row = &v_prime[j * params.r_e..(j + 1) * params.r_e];
+            for i in 0..n_b {
+                let u_row = &u_prime[i * params.r_e..(i + 1) * params.r_e];
+                let e_prime_ij = dot_fp(u_row, v_row);
+                let e_hat_ij = c_mat[i * n + j] - Fp::from_u32(acc_sum[i * n + j]);
+                diff_b |= e_prime_ij.value() ^ e_hat_ij.value();
+            }
+            cnt_b = core::hint::black_box(cnt_b + 1);
+        }
+        (ct_u8_is_zero_mask(diff), ct_u8_is_zero_mask(diff_b), cnt_a, cnt_b)
     };
 
-    let fo_ok1 = verify_branch(r_hat1, acc1, work_fp);
-    let fo_ok2 = verify_branch(r_hat2, acc2, work_fp);
+    let (fo_ok1, mut fo_ok1b, c1a, c1b) = verify_branch(r_hat1, acc1, work_fp, faults.fo_a_loop_abort);
+    let (fo_ok2, fo_ok2b, c2a, c2b) = verify_branch(r_hat2, acc2, work_fp, false);
+    if faults.fo_b_post_flip {
+        fo_ok1b ^= 0xFF;
+    }
 
     let ok1 = has_ker_r & solve_ok1 & fo_ok1;
     let ok2 = has_ker_l & solve_ok2 & fo_ok2;
-    let any_ok = ok1 | ok2;
+    let mut any_ok = core::hint::black_box(ok1 | ok2);
+    if faults.any_flip {
+        any_ok ^= 0xFF;
+    }
+    // Independent reject selector from check B (NOT the complement of `any_ok`).
+    let nok1 = !(core::hint::black_box(has_ker_r & solve_ok1) & fo_ok1b);
+    let nok2 = !(core::hint::black_box(has_ker_l & solve_ok2) & fo_ok2b);
+    let nany = core::hint::black_box(nok1 & nok2);
+    // Fault syndrome: the selectors must be complementary, checks A and B must agree per branch
+    // (compared directly, so whether a fault aborts never depends on the has_kernel/solve bits),
+    // and every check loop must have run to completion.
+    let n_exp = core::hint::black_box(n);
+    let cnt_bad = ((c1a != n_exp) | (c1b != n_exp) | (c2a != n_exp) | (c2b != n_exp)) as u8;
+    let fault = !(any_ok ^ nany) | (fo_ok1 ^ fo_ok1b) | (fo_ok2 ^ fo_ok2b) | 0u8.wrapping_sub(cnt_bad);
+    let fault_mask = core::hint::black_box(!ct_u8_is_zero_mask(fault));
 
     // Constant-time select winning r_hat into r_hat1
+    let ok1_sel = core::hint::black_box(ok1);
     for i in 0..k {
-        r_hat1[i] = Fp::ct_select(r_hat1[i], r_hat2[i], ok1);
+        r_hat1[i] = Fp::ct_select(r_hat1[i], r_hat2[i], ok1_sel);
     }
     let mut xof_ss = Shake256::new();
     xof_ss.update(b"BipOV2-SS");
@@ -912,9 +1051,13 @@ pub fn decaps_baremetal(
     xof_ss.update(ct_bytes);
     let mut ss_ok = xof_ss.squeeze_32();
 
+    let sel = core::hint::black_box(any_ok);
     let mut out = [0u8; 32];
     for i in 0..32 {
-        out[i] = (ss_ok[i] & any_ok) | (ss_rej[i] & !any_ok);
+        out[i] = (ss_ok[i] & sel) | (ss_rej[i] & !sel);
+        // Infective fallback: on any detected fault the output is the implicit-rejection key,
+        // so even a skipped `FaultDetected` return below cannot release `ss_ok`.
+        out[i] = (out[i] & !fault_mask) | (ss_rej[i] & fault_mask);
     }
 
     zeroize_bytes(&mut ss_rej);
@@ -922,7 +1065,13 @@ pub fn decaps_baremetal(
     zeroize_fp(scratch_fp);
     zeroize_u32(scratch_u32);
     zeroize_bytes(scratch_u8);
-    Ok(SharedSecret::new(out))
+    if core::hint::black_box(fault_mask) != 0 {
+        zeroize_bytes(&mut out);
+        return Err(BareMetalError::FaultDetected);
+    }
+    let ss = SharedSecret::new(out);
+    zeroize_bytes(&mut out);
+    Ok(ss)
 }
 
 /// Zero-`alloc` 2nd-order ($2$-SNI) 3-share ISW Boolean AND on `u64` (`Lean Theorem 76`).
@@ -976,7 +1125,7 @@ mod nostd_tests {
         let mut u8s = [0u8; U8_LEN];
 
         keygen_baremetal(P, &seed, &mut pk, &mut sk, &mut fp, &mut u32s).unwrap();
-        validate_sk_baremetal(P, &sk, &mut fp, &mut u32s).unwrap();
+        let vsk = validate_sk_baremetal(P, &sk, &mut fp, &mut u32s).unwrap();
         assert!(fp.iter().all(|&x| x == Fp::ZERO));
 
         // Corrupt a single entry of R_0 inside sk -> trapdoor validator MUST reject!
@@ -984,13 +1133,13 @@ mod nostd_tests {
         let r0_off = 1 + 2 * P.v() * P.o + 32 + 33;
         bad_sk[r0_off] = (Fp::new_checked(bad_sk[r0_off]) + Fp::ONE).value();
         assert_eq!(
-            validate_sk_baremetal(P, &bad_sk, &mut fp, &mut u32s),
-            Err(BareMetalError::InvalidSecretKey)
+            validate_sk_baremetal(P, &bad_sk, &mut fp, &mut u32s).err(),
+            Some(BareMetalError::InvalidSecretKey)
         );
         assert!(fp.iter().all(|&x| x == Fp::ZERO));
 
         let ss_enc = encaps_baremetal(P, &pk, &msg, &mut ct, &mut fp, &mut u32s).unwrap();
-        let ss_dec = decaps_baremetal(P, &sk, &ct, &mut fp, &mut u32s, &mut u8s).unwrap();
+        let ss_dec = decaps_baremetal(P, &sk, &vsk, &ct, &mut fp, &mut u32s, &mut u8s).unwrap();
         assert_eq!(ss_enc, ss_dec);
         assert!(fp.iter().all(|&x| x == Fp::ZERO));
         assert!(u32s.iter().all(|&x| x == 0));
@@ -999,7 +1148,7 @@ mod nostd_tests {
         // Tampered CT -> implicit rejection (distinct from ss_enc)
         let mut bad_ct = ct;
         bad_ct[0] = (Fp::new_checked(bad_ct[0]) + Fp::ONE).value();
-        let ss_rej = decaps_baremetal(P, &sk, &bad_ct, &mut fp, &mut u32s, &mut u8s).unwrap();
+        let ss_rej = decaps_baremetal(P, &sk, &vsk, &bad_ct, &mut fp, &mut u32s, &mut u8s).unwrap();
         assert_ne!(ss_rej, ss_enc);
 
         // Normative SPEC.md §7 BipOV-Toy KAT shared secret check with zero alloc!
@@ -1066,6 +1215,8 @@ mod tests {
             assert_eq!(pk_out, pk_ref.to_bytes());
             assert_eq!(sk_out, sk_ref.to_bytes().as_slice());
             assert!(kg_fp.iter().all(|&x| x == Fp::ZERO), "keygen scratchpad must be scrubbed");
+            let vsk = validate_sk_baremetal(params, &sk_out, &mut kg_fp, &mut kg_u32)
+                .expect("freshly generated key must validate");
 
             let mut ct_out = vec![0u8; params.ct_bytes()];
             let mut enc_fp = vec![Fp::ZERO; encaps_scratch_fp_len(params)];
@@ -1082,6 +1233,7 @@ mod tests {
             let ss_dec = decaps_baremetal(
                 params,
                 &sk_out,
+                &vsk,
                 &ct_out,
                 &mut dec_fp,
                 &mut dec_u32,
@@ -1101,6 +1253,7 @@ mod tests {
             let ss_bad_bm = decaps_baremetal(
                 params,
                 &sk_out,
+                &vsk,
                 &bad_ct_bytes,
                 &mut dec_fp,
                 &mut dec_u32,
@@ -1109,6 +1262,103 @@ mod tests {
             .expect("baremetal implicit rej must succeed");
             assert_eq!(ss_bad_bm, decaps(&sk_ref, &bad_ct_ref));
             assert_ne!(ss_bad_bm, ss_ref);
+        }
+    }
+
+    /// `decaps_baremetal` must refuse keys whose bytes changed after `validate_sk_baremetal`
+    /// (previously a corrupted R_0 entry silently produced a wrong key, and a corrupted S_L
+    /// entry was silently accepted), and tokens issued for a different key.
+    #[test]
+    fn test_baremetal_validated_key_token_binding() {
+        let p = Params::TOY;
+        let mut pk = vec![0u8; p.pk_bytes()];
+        let mut sk = vec![0u8; p.sk_bytes()];
+        let mut ct = vec![0u8; p.ct_bytes()];
+        let mut kg_fp = vec![Fp::ZERO; keygen_scratch_fp_len(p)];
+        let mut kg_u32 = vec![0u32; keygen_scratch_u32_len(p)];
+        let mut fp = vec![Fp::ZERO; decaps_scratch_fp_len(p)];
+        let mut u32s = vec![0u32; decaps_scratch_u32_len(p)];
+        let mut u8s = vec![0u8; decaps_scratch_u8_len(p)];
+        keygen_baremetal(p, &[0x31u8; 32], &mut pk, &mut sk, &mut kg_fp, &mut kg_u32).unwrap();
+        let vsk = validate_sk_baremetal(p, &sk, &mut kg_fp, &mut kg_u32).unwrap();
+        let mut enc_fp = vec![Fp::ZERO; encaps_scratch_fp_len(p)];
+        let mut enc_u32 = vec![0u32; encaps_scratch_u32_len(p)];
+        let _ss = encaps_baremetal(p, &pk, &[0x32u8; 32], &mut ct, &mut enc_fp, &mut enc_u32).unwrap();
+        assert!(decaps_baremetal(p, &sk, &vsk, &ct, &mut fp, &mut u32s, &mut u8s).is_ok());
+
+        let vo = p.v() * p.o;
+        let r0_off = 1 + 2 * vo + 32 + 33;
+        for off in [r0_off, 1 /* S_L[0] */, 1 + vo /* S_R[0] */, 1 + 2 * vo /* s_rej[0] */] {
+            let mut bad = sk.clone();
+            bad[off] = if off == 1 + 2 * vo { bad[off] ^ 1 } else { (Fp::new_checked(bad[off]) + Fp::ONE).value() };
+            assert_eq!(
+                decaps_baremetal(p, &bad, &vsk, &ct, &mut fp, &mut u32s, &mut u8s),
+                Err(BareMetalError::UnvalidatedSecretKey),
+                "key modified at byte {off} after validation must be refused"
+            );
+        }
+
+        let mut sk2 = vec![0u8; p.sk_bytes()];
+        let mut pk2 = vec![0u8; p.pk_bytes()];
+        keygen_baremetal(p, &[0x33u8; 32], &mut pk2, &mut sk2, &mut kg_fp, &mut kg_u32).unwrap();
+        let vsk2 = validate_sk_baremetal(p, &sk2, &mut kg_fp, &mut kg_u32).unwrap();
+        assert_eq!(
+            decaps_baremetal(p, &sk, &vsk2, &ct, &mut fp, &mut u32s, &mut u8s),
+            Err(BareMetalError::UnvalidatedSecretKey)
+        );
+    }
+
+    /// Single faults on the FO decision (check-A loop abort, post-check flip of check B, flip of
+    /// the accept selector) must abort with `FaultDetected` for valid, tampered, and random
+    /// ciphertexts alike (so the abort does not reveal the kernel/solve bits), with scrubbed
+    /// scratchpads.
+    #[test]
+    fn test_baremetal_redundant_fo_decision_single_faults() {
+        let p = Params::TOY;
+        let mut pk = vec![0u8; p.pk_bytes()];
+        let mut sk = vec![0u8; p.sk_bytes()];
+        let mut ct = vec![0u8; p.ct_bytes()];
+        let mut kg_fp = vec![Fp::ZERO; keygen_scratch_fp_len(p)];
+        let mut kg_u32 = vec![0u32; keygen_scratch_u32_len(p)];
+        let mut fp = vec![Fp::ZERO; decaps_scratch_fp_len(p)];
+        let mut u32s = vec![0u32; decaps_scratch_u32_len(p)];
+        let mut u8s = vec![0u8; decaps_scratch_u8_len(p)];
+        keygen_baremetal(p, &[0x41u8; 32], &mut pk, &mut sk, &mut kg_fp, &mut kg_u32).unwrap();
+        let vsk = validate_sk_baremetal(p, &sk, &mut kg_fp, &mut kg_u32).unwrap();
+        let mut enc_fp = vec![Fp::ZERO; encaps_scratch_fp_len(p)];
+        let mut enc_u32 = vec![0u32; encaps_scratch_u32_len(p)];
+        let ss_enc = encaps_baremetal(p, &pk, &[0x42u8; 32], &mut ct, &mut enc_fp, &mut enc_u32).unwrap();
+
+        let mut tampered = ct.clone();
+        tampered[0] = (Fp::new_checked(tampered[0]) + Fp::ONE).value();
+        let mut random = vec![0u8; p.ct_bytes()];
+        let mut x = Shake256::new();
+        x.update(b"bm-random-ct");
+        let mut rf = vec![Fp::ZERO; p.ct_bytes()];
+        x.squeeze_fp_public(&mut rf);
+        for (d, f) in random.iter_mut().zip(rf.iter()) {
+            *d = f.value();
+        }
+
+        let ok = decaps_baremetal_inner(p, &sk, &vsk, &ct, &mut fp, &mut u32s, &mut u8s, BmFaults::default());
+        assert_eq!(ok.unwrap(), ss_enc);
+
+        let cases = [
+            ("check-A loop abort", BmFaults { fo_a_loop_abort: true, ..Default::default() }),
+            ("check-B post flip", BmFaults { fo_b_post_flip: true, ..Default::default() }),
+            ("accept selector flip", BmFaults { any_flip: true, ..Default::default() }),
+        ];
+        for (name, f) in cases {
+            for (ct_name, c) in [("valid", &ct), ("tampered", &tampered), ("random", &random)] {
+                assert_eq!(
+                    decaps_baremetal_inner(p, &sk, &vsk, c, &mut fp, &mut u32s, &mut u8s, f),
+                    Err(BareMetalError::FaultDetected),
+                    "single fault `{name}` on {ct_name} ciphertext must be detected"
+                );
+                assert!(fp.iter().all(|&v| v == Fp::ZERO));
+                assert!(u32s.iter().all(|&v| v == 0));
+                assert!(u8s.iter().all(|&v| v == 0));
+            }
         }
     }
 
@@ -1139,6 +1389,9 @@ mod tests {
             Err(BareMetalError::ScratchpadTooSmall)
         );
         keygen_baremetal(p, &seed, &mut pk, &mut sk, &mut fp, &mut u32s).unwrap();
+        let mut kg_fp = vec![Fp::ZERO; keygen_scratch_fp_len(p)];
+        let mut kg_u32 = vec![0u32; keygen_scratch_u32_len(p)];
+        let vsk = validate_sk_baremetal(p, &sk, &mut kg_fp, &mut kg_u32).unwrap();
 
         let mut bad_pk = pk.clone();
         bad_pk[33] = 251;
@@ -1147,23 +1400,23 @@ mod tests {
             Err(BareMetalError::InvalidPublicKey)
         );
         let ss_e = encaps_baremetal(p, &pk, &m, &mut ct, &mut fp, &mut u32s).unwrap();
-        let ss_d = decaps_baremetal(p, &sk, &ct, &mut fp, &mut u32s, &mut u8s).unwrap();
+        let ss_d = decaps_baremetal(p, &sk, &vsk, &ct, &mut fp, &mut u32s, &mut u8s).unwrap();
         assert_eq!(ss_e, ss_d);
 
         let mut bad_ct = ct.clone();
         bad_ct[0] = 255;
         assert_eq!(
-            decaps_baremetal(p, &sk, &bad_ct, &mut fp, &mut u32s, &mut u8s),
+            decaps_baremetal(p, &sk, &vsk, &bad_ct, &mut fp, &mut u32s, &mut u8s),
             Err(BareMetalError::InvalidCiphertext)
         );
         let mut bad_sk = sk.clone();
         bad_sk[1] = 252;
         assert_eq!(
-            decaps_baremetal(p, &bad_sk, &ct, &mut fp, &mut u32s, &mut u8s),
+            decaps_baremetal(p, &bad_sk, &vsk, &ct, &mut fp, &mut u32s, &mut u8s),
             Err(BareMetalError::InvalidSecretKey)
         );
         assert_eq!(
-            decaps_baremetal(p, &sk, &ct, &mut fp[..10], &mut u32s, &mut u8s),
+            decaps_baremetal(p, &sk, &vsk, &ct, &mut fp[..10], &mut u32s, &mut u8s),
             Err(BareMetalError::ScratchpadTooSmall)
         );
 

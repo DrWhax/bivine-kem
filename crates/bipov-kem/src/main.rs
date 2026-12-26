@@ -112,7 +112,7 @@ fn bench_params(params: Params, iters: usize) {
     let dec = decrypt(&sk, &pke_ct, aad).expect("PKE decryption must succeed");
     assert_eq!(dec.as_slice(), msg);
 
-    pke_ct.kem_ct.c.data[0] += Fp::ONE;
+    pke_ct.kem_ct.c.data_mut()[0] += Fp::ONE;
     assert!(decrypt(&sk, &pke_ct, aad).is_none(), "Tampered CT must fail!");
 
     println!(
@@ -144,7 +144,7 @@ fn run_dudect(params: Params, samples: usize) {
     let mut ct_invalid = Ciphertext {
         c: ct_valid.c.clone(),
     };
-    ct_invalid.c.data[0] += Fp::ONE;
+    ct_invalid.c.data_mut()[0] += Fp::ONE;
     assert_eq!(decaps(&sk, &ct_valid), ss_valid);
     assert_ne!(decaps(&sk, &ct_invalid), ss_valid);
 
@@ -216,7 +216,7 @@ fn run_dudect_masked(params: Params, samples: usize) {
     let mut ct_invalid = Ciphertext {
         c: ct_valid.c.clone(),
     };
-    ct_invalid.c.data[0] += Fp::ONE;
+    ct_invalid.c.data_mut()[0] += Fp::ONE;
     let ent0 = shake256_32(b"dudect-ent", &[b"check0"]);
     assert_eq!(decaps_masked_dfa(&mut msk, &ct_valid, &ent0).unwrap(), ss_valid);
     assert_ne!(decaps_masked_dfa(&mut msk, &ct_invalid, &ent0).unwrap(), ss_valid);
@@ -290,7 +290,7 @@ fn run_dudect_masked_expanded(params: Params, samples: usize) {
     let mut ct_invalid = Ciphertext {
         c: ct_valid.c.clone(),
     };
-    ct_invalid.c.data[0] += Fp::ONE;
+    ct_invalid.c.data_mut()[0] += Fp::ONE;
     let ent0 = shake256_32(b"dudect-expent", &[b"check0"]);
     assert_eq!(decaps_masked_expanded_dfa(&mut emsk, &ct_valid, &ent0).unwrap(), ss_valid);
     assert_ne!(decaps_masked_expanded_dfa(&mut emsk, &ct_invalid, &ent0).unwrap(), ss_valid);

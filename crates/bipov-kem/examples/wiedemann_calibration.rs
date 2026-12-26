@@ -910,7 +910,7 @@ fn main() {
     let ms31 = expand_pk_full(chal31, &pk31.pk_seed, &pk31.r_blocks);
 
     let t_build = Instant::now();
-    let (csr31, num_c31, _minors31) = build_sm_b1_csr(chal31, &ms31, &ct31.c.data, 11, 0x1337);
+    let (csr31, num_c31, _minors31) = build_sm_b1_csr(chal31, &ms31, ct31.c.data(), 11, 0x1337);
     let build_ms = t_build.elapsed().as_secs_f64() * 1000.0;
     let m31 = csr31.ncols;
     let avg_nnz31 = csr31.nnz() as f64 / m31 as f64;
@@ -970,7 +970,7 @@ fn main() {
     // ------------------------------------------------------------------------
     let t_b31ac = Instant::now();
     let (csr31_ac, num_c31_ac) =
-        build_sm_b1_annihilator_colex_csr(chal31, &ms31, &ct31.c.data, 11, 295, 0xAC31);
+        build_sm_b1_annihilator_colex_csr(chal31, &ms31, ct31.c.data(), 11, 295, 0xAC31);
     let b31ac_ms = t_b31ac.elapsed().as_secs_f64() * 1000.0;
     let m31_ac = csr31_ac.ncols;
     let avg_nnz31_ac = csr31_ac.nnz() as f64 / m31_ac as f64;
@@ -1027,7 +1027,7 @@ fn main() {
     let ms_b2 = expand_pk_full(b2_p, &pk_b2.pk_seed, &pk_b2.r_blocks);
 
     let t_bb2 = Instant::now();
-    let (csr_b2, num_c_b2) = build_sm_b2_csr(b2_p, &ms_b2, &ct_b2.c.data, 8, 0xB200);
+    let (csr_b2, num_c_b2) = build_sm_b2_csr(b2_p, &ms_b2, ct_b2.c.data(), 8, 0xB200);
     let bb2_ms = t_bb2.elapsed().as_secs_f64() * 1000.0;
     let m_b2_dim = csr_b2.ncols;
     let avg_nnz_b2 = csr_b2.nnz() as f64 / m_b2_dim as f64;
@@ -1074,7 +1074,7 @@ fn main() {
     //          3,528 x 3,528 (1.44x fewer cols) AND mix=1 (2x sparser SpMV!)
     // ------------------------------------------------------------------------
     let t_brev = Instant::now();
-    let (csr_rev, num_c_rev) = build_sm_b2_revlex_csr(b2_p, &ms_b2, &ct_b2.c.data, 8, 6, 0xB206);
+    let (csr_rev, num_c_rev) = build_sm_b2_revlex_csr(b2_p, &ms_b2, ct_b2.c.data(), 8, 6, 0xB206);
     let brev_ms = t_brev.elapsed().as_secs_f64() * 1000.0;
     let m_rev_dim = csr_rev.ncols;
     let avg_nnz_rev = csr_rev.nnz() as f64 / m_rev_dim as f64;
@@ -1126,7 +1126,7 @@ fn main() {
     let t_b37 = Instant::now();
     let mut p37_cal = chal37;
     p37_cal.k = chal37.k - 1;
-    let (csr37_14, _, _) = build_sm_b1_csr(p37_cal, &ms37[1..], &ct37.c.data, 14, 0x3737);
+    let (csr37_14, _, _) = build_sm_b1_csr(p37_cal, &ms37[1..], ct37.c.data(), 14, 0x3737);
     let b37_ms = t_b37.elapsed().as_secs_f64() * 1000.0;
     let m37 = csr37_14.ncols;
     let sample_iters = 200usize;
@@ -1162,7 +1162,7 @@ fn main() {
 
     // 3B. n'=15, a=0 zero-guessing exact full system (160,875 x 160,875, 180,180 raw eqs!)
     let t_b37_15 = Instant::now();
-    let (csr37_15, num_c37_15, _) = build_sm_b1_csr(chal37, &ms37, &ct37.c.data, 15, 0x3715);
+    let (csr37_15, num_c37_15, _) = build_sm_b1_csr(chal37, &ms37, ct37.c.data(), 15, 0x3715);
     let b37_15_ms = t_b37_15.elapsed().as_secs_f64() * 1000.0;
     let m37_15 = csr37_15.ncols;
     let iters_15 = 80usize;

@@ -1218,7 +1218,7 @@ fn main() {
             k: p.k,
             r_e: p.r_e,
             ms,
-            c: ct.c.data.clone(),
+            c: ct.c.data().to_vec(),
             r_secret: vec![],
             o_l: None,
             o_r: None,

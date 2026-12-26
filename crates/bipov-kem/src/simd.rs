@@ -14,7 +14,9 @@ pub fn dot_fp_scalar(a: &[Fp], b: &[Fp]) -> Fp {
     assert_eq!(a.len(), b.len());
     let mut acc: u64 = 0;
     for i in 0..a.len() {
-        acc += (a[i].value() as u64) * (b[i].value() as u64);
+        // 32x32->32 product (<= 62_500) widened for the add: avoids a 64-bit multiply
+        // (`UMULL`, variable-time on Cortex-M3) on 32-bit targets.
+        acc += ((a[i].value() as u32) * (b[i].value() as u32)) as u64;
     }
     Fp::from_u64(acc)
 }

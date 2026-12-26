@@ -62,7 +62,7 @@ fn generate_kat_text() -> String {
 
             let msk = MaskedSecretKey::from_secret_key(&sk2, &mask_seed);
             let msk_bytes = msk.to_bytes();
-            let mut msk2 = MaskedSecretKey::from_bytes(params, &msk_bytes).expect("MSK roundtrip");
+            let mut msk2 = MaskedSecretKey::from_bytes(params, &msk_bytes, &ent).expect("MSK roundtrip");
             let ss_mdec = decaps_masked_dfa(&mut msk2, &ct2, &ent).expect("Masked DFA decaps");
             assert_eq!(ss_enc, ss_mdec, "KAT masked decaps mismatch!");
 

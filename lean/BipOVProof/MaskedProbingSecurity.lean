@@ -916,7 +916,7 @@ theorem a2b_mod251_add5_exact (a b : Nat) (ha : a < 251) (hb : b < 251) :
   · simp only [h, ↓reduceIte]; omega
   · simp only [h, ↓reduceIte]; omega
 
-/-! ## 7. EAL5/6 (`AVA_VAN.5`) 3-Share 2nd-Order ($2$-SNI) & Infective-CFI Theorems (76–79) -/
+/-! ## 7. EAL5/6 (`AVA_VAN.5`) 3-Share 2nd-Order ($2$-SNI) & Infective-CFI Theorems (76–81, 80c) -/
 
 /-- Exact count of mask triples `(r01, r02, r12) : Bool × Bool × Bool` satisfying `p`. -/
 def bool3Count (p : Bool → Bool → Bool → Bool) : Nat :=
@@ -1104,6 +1104,104 @@ theorem triple_encoded_fo_dual_fault_and_cfi_sound :
       let n_flips := (if e1 then 1 else 0) + (if e2 then 1 else 0) + (if e3 then 1 else 0)
       (e1 = false ∧ e2 = false ∧ e3 = false ∧ cfi_fault = false → syn = false) ∧
       ((1 ≤ n_flips ∧ n_flips ≤ 2) ∨ cfi_fault = true → syn = true) := by
+  decide
+
+/-- Bool → Nat indicator used for fault counting. -/
+def bit (b : Bool) : Nat := if b then 1 else 0
+
+/-- **Theorem 80 (`independent_selector_single_fault_sound`):**
+    Single-fault soundness of the FO decision stage of `decaps_masked_dfa` after the
+    round-4 audit fix (`crates/bipov-kem/src/masked.rs`), modelled on the 3-share-recombined
+    Boolean values. Two dual-kernel branches with public preconditions `pre1, pre2`
+    (`has_kernel ∧ rank_ok`) and true zero-check validity bits `v1, v2`. Branch 1 is exposed to
+    every single fault of the model (branch 2 is symmetric):
+      * `abA`: pass-A loop abort (primary encoding stuck at its initial "zero" state, lane
+        counter short), `abB`: pass-B loop abort (both pass-B encodings stuck at "zero", lane
+        counter short) — common-mode faults the old shared loop could not detect;
+      * `pA`, `pC`: flips of `fo1` / `fo1_cmp` after the triple-encoded consistency check;
+      * `eOk`, `eAny`: flips of `ok1_u` / `any_u` on the accept path; `eN`: flip of `nany_u`.
+    The accept selector `any` uses pass A; the reject selector `nany` is recomputed
+    independently from pass B's De Morgan encoding. The two `SecMux_32` outputs agree iff
+    `any = !nany`; disagreement or a nonzero syndrome is a `FinalizationFault`.
+    Claim: with no fault nothing fires and the decision is honest; under ANY single fault
+    either the fault is detected or the returned decision equals the honest one. -/
+theorem independent_selector_single_fault_sound :
+    ∀ pre1 pre2 v1 v2 abA abB pA pC eOk eAny eN : Bool,
+      let fA := v1 || abA
+      let fD := v1 || abB
+      let fC := v1 || abB
+      let laneA := !abA
+      let laneB := !abB
+      let syn := xor fA fD || xor fA fC || xor fD fC || !laneA || !laneB
+      let ok1 := xor (pre1 && xor fA pA) eOk
+      let ok2 := pre2 && v2
+      let any := xor (ok1 || ok2) eAny
+      let nany := xor (!(pre1 && xor fC pC) && !(pre2 && v2)) eN
+      let mismatch := any == nany
+      let detected := syn || mismatch
+      let honest := (pre1 && v1) || (pre2 && v2)
+      let nf := bit abA + bit abB + bit pA + bit pC + bit eOk + bit eAny + bit eN
+      (nf = 0 → detected = false ∧ any = honest) ∧
+      (nf = 1 → detected = true ∨ any = honest) := by
+  decide
+
+/-- **Theorem 80b (`complement_selector_single_fault_bypass`):**
+    Machine-checked counterexample documenting the pre-fix design, where the reject selector
+    was the complement of the accept selector (`nany := !any`) and all three zero-check
+    encodings shared ONE loop with no lane counter. For an invalid ciphertext whose kernel
+    recovery succeeds (`pre1 = true`, `v1 = false`):
+      (i)  one flip of `any` is undetected and turns reject into accept;
+      (ii) one loop abort (all encodings stuck at "zero") is undetected and accepts. -/
+theorem complement_selector_single_fault_bypass :
+    (let pre1 := true; let v1 := false; let eAny := true
+     let f := v1
+     let syn := xor f f || xor f f || xor f f
+     let any := xor (pre1 && f) eAny
+     let nany := !any
+     let detected := syn || (any == nany)
+     detected = false ∧ any ≠ (pre1 && v1)) ∧
+    (let pre1 := true; let v1 := false; let abort := true
+     let f := v1 || abort
+     let syn := xor f f || xor f f || xor f f
+     let any := pre1 && f
+     let nany := !any
+     let detected := syn || (any == nany)
+     detected = false ∧ any ≠ (pre1 && v1)) := by
+  decide
+
+/-- **Theorem 81 (`keyed_poison_uniform_and_noncancelling`):**
+    Per-bit model of the keyed infective poison `poison = fold(D) ^ (R & nonzero(D))` of
+    `a2b_fp251_zero_and_poison3`, with `R` a fresh uniform secret bit:
+      1. if `D ≠ 0`, for EVERY (attacker-known) fold bit `f` and every target `t`, exactly `1`
+         of the `2` values of `R` gives poison `t` — the poison is uniform, so it is
+         unpredictable and cancels to `0` only with probability `1/2` per bit (`2^-256` over 32
+         bytes), independently of `D` (the unkeyed fold cancelled whenever `D[i] = D[i+32]`);
+      2. if `D = 0`, the poison is exactly `fold(D) = 0` for every `R` (honest path unchanged). -/
+theorem keyed_poison_uniform_and_noncancelling :
+    (∀ f t : Bool, boolCount (fun r => xor f (r && true) == t) = 1) ∧
+    (∀ r : Bool, xor false (r && false) = false) := by
+  decide
+
+/-- **Theorem 80c (`late_check_post_flip_detection_secret_independent`):**
+    The late consistency check (`masked.rs`: `late_fo_syn` compares the exact `fo*` and
+    `fo*_cmp` copies consumed by the two selectors; `baremetal.rs`: `fo_ok* ^ fo_ok*b`) makes
+    detection of a post-check flip of either encoding UNCONDITIONAL: for every value of the
+    secret-dependent precondition bits `pre1, pre2` and validity bits `v1, v2`, a single flip
+    `pA` or `pC` is detected, and with no flip nothing fires. Hence whether decapsulation
+    aborts reveals nothing about `has_kernel ∧ rank_ok` (no safe-error leak), whereas the
+    selector-mismatch test alone fires only when `pre1 = true`. -/
+theorem late_check_post_flip_detection_secret_independent :
+    ∀ pre1 pre2 v1 v2 pA pC : Bool,
+      let fA := xor v1 pA
+      let fC := xor v1 pC
+      let any := (pre1 && fA) || (pre2 && v2)
+      let nany := !(pre1 && fC) && !(pre2 && v2)
+      let late := xor fA fC
+      let detected := late || (any == nany)
+      ((pA = false ∧ pC = false) → detected = false) ∧
+      ((xor pA pC) = true → detected = true) ∧
+      -- without the late check, detection of a `pC` flip depends on the secret bit `pre1`:
+      ((pA = false ∧ pC = true ∧ pre1 = false) → (any == nany) = false) := by
   decide
 
 end BipOVProof

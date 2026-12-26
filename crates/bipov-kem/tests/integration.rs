@@ -67,7 +67,7 @@ fn test_secret_subspace_orthogonality_invariant() {
         // Assert O_L^T * M_i * O_R == 0 identically
         let prod = ol_t.mul(&m).mul(&o_r);
         assert!(
-            prod.data.iter().all(|x| x.value() == 0),
+            prod.data().iter().all(|x| x.value() == 0),
             "O_L^T * M_{idx} * O_R != 0!"
         );
     }
@@ -112,7 +112,7 @@ fn test_cca_implicit_rejection_on_tampering() {
 
     // 1. Tamper single entry in C
     let mut ct_bad_c = ct.clone();
-    ct_bad_c.c.data[17] += Fp::ONE;
+    ct_bad_c.c.data_mut()[17] += Fp::ONE;
     let ss_bad_c = decaps(&sk, &ct_bad_c);
     assert_ne!(ss_bad_c, ss_valid);
     assert_ne!(ss_bad_c, [0u8; 32]);
@@ -121,7 +121,7 @@ fn test_cca_implicit_rejection_on_tampering() {
 
     // 2. Tamper another entry in C -> distinct implicit rejection key
     let mut ct_bad_c2 = ct.clone();
-    ct_bad_c2.c.data[0] += Fp::ONE;
+    ct_bad_c2.c.data_mut()[0] += Fp::ONE;
     let ss_bad_c2 = decaps(&sk, &ct_bad_c2);
     assert_ne!(ss_bad_c2, ss_valid);
     assert_ne!(ss_bad_c2, ss_bad_c);
@@ -160,7 +160,7 @@ fn test_pke_aead_properties() {
 
     // Tampered KEM ciphertext -> implicit rejection -> wrong DEM keys -> MAC fails
     let mut ct_kem = ct.clone();
-    ct_kem.kem_ct.c.data[0] += Fp::ONE;
+    ct_kem.kem_ct.c.data_mut()[0] += Fp::ONE;
     assert!(decrypt(&sk, &ct_kem, aad).is_none());
 }
 
@@ -209,7 +209,7 @@ fn test_constant_time_linalg_matches_reference() {
     let a = Matrix::from_vec(18, 10, a_data);
     let mut x_true = vec![Fp::ZERO; 10];
     xof.squeeze_fp_public(&mut x_true);
-    let b = a.mul(&Matrix::from_vec(10, 1, x_true.clone())).data;
+    let b = a.mul(&Matrix::from_vec(10, 1, x_true.clone())).data().to_vec();
 
     let (x_ct, ok_ct) = Matrix::ct_solve_unique(&a, &b);
     assert_eq!(ok_ct, 0xFF);
@@ -234,7 +234,7 @@ fn test_constant_time_linalg_matches_reference() {
     let mut ns_mat = Matrix::zeros(3, 12);
     for (r, w) in ns_ct.iter().enumerate() {
         let prod = y.mul(&Matrix::from_vec(12, 1, w.clone()));
-        assert!(prod.data.iter().all(|e| e.value() == 0));
+        assert!(prod.data().iter().all(|e| e.value() == 0));
         for (c, &wc) in w.iter().enumerate() {
             ns_mat.set(r, c, wc);
         }
@@ -415,13 +415,13 @@ fn test_randomized_os_csprng_apis_and_key_serialization() {
         let (pk_m, msk) = keygen_masked(params).expect("OS keygen_masked must succeed");
         let msk_bytes = msk.to_bytes();
         assert_eq!(msk_bytes.len(), params.masked_sk_bytes());
-        let mut msk2 = MaskedSecretKey::from_bytes(params, &msk_bytes).expect("MSK roundtrip");
+        let mut msk2 = MaskedSecretKey::from_bytes(params, &msk_bytes, &[0x4Cu8; 32]).expect("MSK roundtrip");
 
         // Flip 1 byte in serialized MaskedSecretKey share -> MUST be rejected by Share-MAC!
         let mut bad_msk_bytes = msk_bytes.as_slice().to_vec();
         bad_msk_bytes[5] = (bad_msk_bytes[5] + 1) % 251;
         assert!(
-            MaskedSecretKey::from_bytes(params, &bad_msk_bytes).is_none(),
+            MaskedSecretKey::from_bytes(params, &bad_msk_bytes, &[0x4Cu8; 32]).is_none(),
             "Corrupted MaskedSecretKey bytes must fail homomorphic Share-MAC on load!"
         );
 
@@ -451,7 +451,7 @@ fn test_randomized_os_csprng_apis_and_key_serialization() {
 #[test]
 fn test_adversarial_hardening_regressions() {
     use bipov_kem::kem::{Ciphertext, PublicKey, SecretKey, keygen};
-    use bipov_kem::masked::{MaskedSecretKey, decaps_masked_os, keygen_masked};
+    use bipov_kem::masked::{MaskedSecretKey, keygen_masked};
     use bipov_kem::pke::PkeCiphertext;
 
     let params = Params::TOY;
@@ -505,22 +505,15 @@ fn test_adversarial_hardening_regressions() {
     assert!(!bad_params_4.validate());
     assert!(PublicKey::from_bytes(bad_params_1, &[99; 64]).is_none());
     assert!(SecretKey::from_bytes(bad_params_1, &[99; 64]).is_none());
-    assert!(MaskedSecretKey::from_bytes(bad_params_3, &[97; 64]).is_none());
+    assert!(MaskedSecretKey::from_bytes(bad_params_3, &[97; 64], &[0x4Cu8; 32]).is_none());
     assert!(PublicKey::from_bytes(bad_params_4, &[96; 64]).is_none());
     assert!(Ciphertext::from_bytes(bad_params_2, &[0; 1000]).is_none());
     assert!(PkeCiphertext::from_bytes(bad_params_1, &[0; 200]).is_none());
 
-    // 3. Malformed Ciphertext with mismatched data.len() must not panic in decaps or decaps_masked
-    let bad_ct = Ciphertext {
-        c: Matrix {
-            rows: params.n,
-            cols: params.n,
-            data: vec![Fp::ZERO; 5], // intentionally wrong length!
-        },
-    };
-    let _ = decaps(&sk, &bad_ct);
-    let (_pk_m, mut msk) = keygen_masked(params).expect("OS keygen_masked");
-    let _ = decaps_masked_os(&mut msk, &bad_ct).expect("malformed CT yields implicit rejection");
+    // 3. Malformed Ciphertext with mismatched data.len(): `Matrix` fields are crate-private, so
+    // this state is unconstructible from outside the crate. The defensive decaps checks are
+    // covered by `kem::tests::test_malformed_shape_ciphertext_implicit_rejection`.
+    let (_pk_m, msk) = keygen_masked(params).expect("OS keygen_masked");
 
     // 4. Redacted Debug formatting never prints raw secret data
     let sk_dbg = format!("{sk:?}");
@@ -567,7 +560,7 @@ fn test_expanded_keys_bit_exact_to_streaming() {
 
         // Tampered CT must yield bit-exact identical implicit rejection key across ALL 4 engines!
         let mut ct_bad = ct_stream.clone();
-        ct_bad.c.data[0] += Fp::ONE;
+        ct_bad.c.data_mut()[0] += Fp::ONE;
         let rej_stream = decaps(&sk, &ct_bad);
         let rej_exp = decaps_expanded(&esk, &ct_bad);
         let rej_mask = decaps_masked_dfa(&mut msk, &ct_bad, &ent).unwrap();

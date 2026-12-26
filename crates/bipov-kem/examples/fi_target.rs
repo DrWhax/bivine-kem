@@ -25,7 +25,7 @@ fn probe_decaps_bad_ct() -> i32 {
     let msg = shake256_32(b"binary-fi-target-msg", &[b"v1"]);
     let (ct, ss_enc) = encaps_deterministic(&pk, &msg);
     let mut bad_ct = ct.clone();
-    bad_ct.c.data[0] += Fp::ONE;
+    bad_ct.c.data_mut()[0] += Fp::ONE;
     let ent = shake256_32(b"binary-fi-target-ent", &[b"v1"]);
 
     match decaps_masked_dfa(&mut msk, &bad_ct, &ent) {
@@ -53,7 +53,7 @@ fn probe_decaps_corrupt_share() -> i32 {
     let init_mask = shake256_32(b"binary-fi-target-mask", &[b"v1"]);
     let mut msk = MaskedSecretKey::from_secret_key(&sk, &init_mask);
     // Inject a persistent 1-field-element fault into share 0 of S_L
-    msk.s_l0.data[0] += Fp::ONE;
+    msk.fi_corrupt_share_for_testing();
 
     let msg = shake256_32(b"binary-fi-target-msg", &[b"v1"]);
     let (ct, ss_enc) = encaps_deterministic(&pk, &msg);

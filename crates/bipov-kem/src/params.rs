@@ -81,7 +81,11 @@ impl Params {
             return false;
         }
         let v = self.n - self.o;
-        if v < 4 {
+        // `k <= v`: decapsulation's kernel-recovery solve needs `K` unknowns against at most
+        // `t*n` equations and recovers the message only when `K <= v`; larger `K` panicked
+        // (out-of-bounds in `ct_solve_unique_nostd`) or silently failed. All standard sets
+        // satisfy it (TOY: 20 <= 20, L1/L3/L5: K <= v).
+        if v < 4 || self.k > v {
             return false;
         }
         // Guard against usize overflow in pk_bytes / ct_bytes / sk_bytes / masked_sk_bytes

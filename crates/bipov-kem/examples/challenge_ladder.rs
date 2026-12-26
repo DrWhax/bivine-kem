@@ -172,7 +172,7 @@ fn verify_subspace_solution(pk: &PublicKey, ol: &Matrix, or_: &Matrix) -> bool {
     let n = p.n;
     let v = p.v();
     let o = p.o;
-    if ol.rows != n || ol.cols != o || or_.rows != n || or_.cols != o {
+    if ol.rows() != n || ol.cols() != o || or_.rows() != n || or_.cols() != o {
         return false;
     }
     if ol.rank() != o || or_.rank() != o {

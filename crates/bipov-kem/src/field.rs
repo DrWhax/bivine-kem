@@ -31,17 +31,52 @@ impl Fp {
         }
     }
 
-    /// Construct directly from a canonical `v < 251` (panics in debug if `v >= 251`).
+    /// Construct directly from a canonical `v < 251` (panics if `v >= 251`, in all build profiles).
     #[inline]
     pub const fn new_checked(v: u8) -> Self {
         assert!(v < Q_U8, "Fp value out of range (>= 251)");
         Self(v)
     }
 
-    /// Reduce a `u32` modulo 251 in constant time using Barrett reduction.
-    /// Exact for all `x: u32`.
+    /// Reduce a `u32` modulo 251 in constant time. Exact for all `x: u32`.
+    ///
+    /// On 64-bit targets this is a 64-bit Barrett reduction (`Lean Theorem barrett_u32_exact`).
+    /// On 32-bit targets it uses [`Self::from_u32_fold16`], which needs only 32x32->32-bit
+    /// multiplies: a 64-bit product would compile to `UMULL`/`UMLAL`, whose latency on
+    /// Cortex-M3 depends on the operand values (early termination), leaking secret data.
     #[inline]
     pub const fn from_u32(x: u32) -> Self {
+        #[cfg(not(target_pointer_width = "64"))]
+        {
+            Self::from_u32_fold16(x)
+        }
+        #[cfg(target_pointer_width = "64")]
+        {
+            Self::from_u32_barrett64(x)
+        }
+    }
+
+    /// 32-bit-only constant-time reduction mod 251 (exact for all `x: u32`;
+    /// `Lean Theorem fold16_mod251_exact`). Uses `2^16 = 25 (mod 251)` to fold
+    /// `x -> 25*hi + lo` three times (`x < 2^32 -> < 1_703_401 -> < 66_161 -> < 65_561`), then a
+    /// 16-bit Barrett step `q = (y * 261) >> 16` (`y * 261 < 2^25`) leaving `r` in `0..=501`, and
+    /// two branchless conditional subtractions. Every multiply is by a small constant with a
+    /// 32-bit result (`MUL`, single-cycle and data-independent on Cortex-M3).
+    #[inline]
+    pub const fn from_u32_fold16(x: u32) -> Self {
+        let y1 = (x >> 16) * 25 + (x & 0xFFFF);
+        let y2 = (y1 >> 16) * 25 + (y1 & 0xFFFF);
+        let y3 = (y2 >> 16) * 25 + (y2 & 0xFFFF);
+        let q = (y3 * 261) >> 16;
+        let r = y3 - q * 251;
+        let r1 = Self::csub_u32(r, 251);
+        let r2 = Self::csub_u32(r1, 251);
+        Self(r2 as u8)
+    }
+
+    /// 64-bit Barrett reduction mod 251 (exact for all `x: u32`; `Lean Theorem barrett_u32_exact`).
+    #[inline]
+    pub const fn from_u32_barrett64(x: u32) -> Self {
         // 2^32 / 251 = 17111423.49003984 -> use 64-bit product with ceil(2^32/251) or floor
         // Floor: m = floor(2^32 / 251) = 17111423.
         // Wait: for x up to u32::MAX, q = ((x as u64) * 17111423) >> 32 satisfies
@@ -255,6 +290,36 @@ pub const fn ct_nonzero_fp_from_u64(x: u64) -> Fp {
 
 #[inline]
 const fn ct_mod250_u32(x: u32) -> u32 {
+    #[cfg(not(target_pointer_width = "64"))]
+    {
+        ct_mod250_u32_fold16(x)
+    }
+    #[cfg(target_pointer_width = "64")]
+    {
+        ct_mod250_u32_barrett64(x)
+    }
+}
+
+/// 32-bit-only constant-time reduction mod 250 (exact for all `x: u32`;
+/// `Lean Theorem fold16_mod250_exact`), using `2^16 = 36 (mod 250)`:
+/// `x -> 36*hi + lo` three times (`< 2_424_796 -> < 66_832 -> < 65_572`), then
+/// `q = (y * 262) >> 16` (`y * 262 < 2^25`) leaving `r` in `0..=499`, and two conditional
+/// subtractions. No 64-bit multiply (see `Fp::from_u32`).
+#[cfg_attr(target_pointer_width = "64", allow(dead_code))]
+#[inline]
+pub(crate) const fn ct_mod250_u32_fold16(x: u32) -> u32 {
+    let y1 = (x >> 16) * 36 + (x & 0xFFFF);
+    let y2 = (y1 >> 16) * 36 + (y1 & 0xFFFF);
+    let y3 = (y2 >> 16) * 36 + (y2 & 0xFFFF);
+    let q = (y3 * 262) >> 16;
+    let r = y3 - q * 250;
+    let r1 = Fp::csub_u32(r, 250);
+    Fp::csub_u32(r1, 250)
+}
+
+#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
+#[inline]
+pub(crate) const fn ct_mod250_u32_barrett64(x: u32) -> u32 {
     let q = ((x as u64) * 17_179_869u64) >> 32;
     let r = (x as u64) - q * 250u64;
     let r1 = Fp::csub_u64(r, 250u64);
@@ -461,6 +526,57 @@ mod tests {
         ] {
             assert_eq!(Fp::from_u64(x).value(), (x % Q_U64) as u8);
             assert_eq!(ct_nonzero_fp_from_u64(x).value(), ((x % 250) + 1) as u8);
+        }
+    }
+}
+
+#[cfg(test)]
+mod fold16_tests {
+    use super::*;
+
+    fn check(x: u32) {
+        assert_eq!(Fp::from_u32_fold16(x).value() as u32, x % 251, "fold16 mod 251 at {x}");
+        assert_eq!(Fp::from_u32_barrett64(x).value() as u32, x % 251, "barrett64 mod 251 at {x}");
+        assert_eq!(ct_mod250_u32_fold16(x), x % 250, "fold16 mod 250 at {x}");
+        assert_eq!(ct_mod250_u32_barrett64(x), x % 250, "barrett64 mod 250 at {x}");
+    }
+
+    /// Edge cases around every fold/Barrett boundary plus 2^20 pseudo-random inputs.
+    #[test]
+    fn test_32bit_only_reductions_match_modulo() {
+        let edges = [0u32, 1, 249, 250, 251, 252, 500, 501, 502, 65_535, 65_536, 65_560, 65_561,
+            66_160, 66_161, 1_703_400, 1_703_401, u32::MAX - 1, u32::MAX];
+        for &x in &edges {
+            check(x);
+        }
+        for k in 0..32 {
+            let p = 1u32 << k;
+            for x in [p.wrapping_sub(1), p, p.wrapping_add(1)] {
+                check(x);
+            }
+        }
+        let mut st = 0x9E37_79B9_7F4A_7C15u64;
+        for _ in 0..(1 << 20) {
+            st ^= st << 13;
+            st ^= st >> 7;
+            st ^= st << 17;
+            check(st as u32);
+            check((st >> 32) as u32);
+        }
+    }
+
+    /// Exhaustive over all 2^32 inputs (~10-30 s in release): `cargo test --release -- --ignored`.
+    #[test]
+    #[ignore]
+    fn test_32bit_only_reductions_exhaustive() {
+        let mut x: u32 = 0;
+        loop {
+            assert_eq!(Fp::from_u32_fold16(x).value() as u32, x % 251);
+            assert_eq!(ct_mod250_u32_fold16(x), x % 250);
+            if x == u32::MAX {
+                break;
+            }
+            x += 1;
         }
     }
 }

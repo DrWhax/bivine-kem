@@ -10,14 +10,48 @@ use crate::field::{Fp, zeroize_bytes, zeroize_fp};
 use crate::simd::{ct_cswap_slice, ct_elim_or_write, ct_row_elim, ct_select_into, dot_fp};
 
 /// Row-major dense matrix over F_251.
+///
+/// Invariant: `data.len() == rows * cols`. Fields are crate-private so external callers can
+/// only build a `Matrix` through checked constructors (`zeros`, `from_vec`, `from_bytes`);
+/// `data_mut` hands out a fixed-length slice, so the invariant cannot be broken from outside.
+/// Matrices may hold secret material (transposed key copies, kernel vectors), so the buffer
+/// is wiped on drop.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Matrix {
-    pub rows: usize,
-    pub cols: usize,
-    pub data: Vec<Fp>,
+    pub(crate) rows: usize,
+    pub(crate) cols: usize,
+    pub(crate) data: Vec<Fp>,
+}
+
+impl Drop for Matrix {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
 }
 
 impl Matrix {
+    #[inline]
+    pub fn rows(&self) -> usize {
+        self.rows
+    }
+
+    #[inline]
+    pub fn cols(&self) -> usize {
+        self.cols
+    }
+
+    /// Row-major entries (`rows * cols` elements).
+    #[inline]
+    pub fn data(&self) -> &[Fp] {
+        &self.data
+    }
+
+    /// Mutable row-major entries. The slice length is fixed, preserving the shape invariant.
+    #[inline]
+    pub fn data_mut(&mut self) -> &mut [Fp] {
+        &mut self.data
+    }
+
     pub fn zeros(rows: usize, cols: usize) -> Self {
         Self {
             rows,
