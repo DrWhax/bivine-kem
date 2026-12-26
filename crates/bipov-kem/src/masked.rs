@@ -2380,8 +2380,11 @@ fn decaps_masked_dfa_inner(
     };
 
     if ct.c.rows != n || ct.c.cols != n || ct.c.data.len() != n * n {
+        let late_mac = msk.verify_share_mac_masked(&mut mask_rng);
         let mut next_refresh = rng.squeeze_32();
-        msk.refresh_shares(&next_refresh);
+        if late_mac == 0 {
+            msk.refresh_shares(&next_refresh);
+        }
         zeroize_bytes(&mut next_refresh);
         let mut ss_rej_out = [0u8; 32];
         for i in 0..32 {
@@ -2389,6 +2392,10 @@ fn decaps_masked_dfa_inner(
         }
         for s in 0..3 {
             zeroize_bytes(&mut ss_rej[s]);
+        }
+        if late_mac != 0 {
+            zeroize_bytes(&mut ss_rej_out);
+            return Err(FaultError::ShareIntegrityFault);
         }
         return Ok(SharedSecret::new(ss_rej_out));
     }
@@ -2610,6 +2617,7 @@ fn decaps_masked_dfa_inner(
     let mut a_l = [Matrix::zeros(tn, params.k), Matrix::zeros(tn, params.k), Matrix::zeros(tn, params.k)];
 
     if let Some(ms) = expanded_ms {
+        assert_eq!(ms.len(), params.k, "expanded public key matrix count mismatch");
         let fill_col_mat = |idx: usize,
                             m_mat: &Matrix,
                             xs_share: &[Vec<Fp>],

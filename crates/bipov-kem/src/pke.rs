@@ -147,7 +147,8 @@ pub fn decrypt(sk: &SecretKey, ct: &PkeCiphertext, aad: &[u8]) -> Option<Vec<u8>
     decrypt_with_ss(sk.params.id, &sk.pk_hash, ss.as_bytes(), ct, aad)
 }
 
-/// First-order DPA-masked & 4-layer DFA-hardened PKE decryption (caller-supplied entropy).
+/// 2nd-order (3-share, $2$-SNI) DPA-masked & 5-layer infective-CFI DFA-hardened PKE decryption
+/// (caller-supplied entropy).
 pub fn decrypt_masked_dfa(
     msk: &mut MaskedSecretKey,
     ct: &PkeCiphertext,
@@ -158,7 +159,8 @@ pub fn decrypt_masked_dfa(
     Ok(decrypt_with_ss(msk.params.id, &msk.pk_hash, ss.as_bytes(), ct, aad))
 }
 
-/// First-order DPA-masked & 4-layer DFA-hardened PKE decryption using OS CSPRNG entropy.
+/// 2nd-order (3-share, $2$-SNI) DPA-masked & 5-layer infective-CFI DFA-hardened PKE decryption
+/// using OS CSPRNG entropy.
 #[cfg(feature = "std")]
 pub fn decrypt_masked(
     msk: &mut MaskedSecretKey,
@@ -178,13 +180,14 @@ fn decrypt_with_ss(
 ) -> Option<Vec<u8>> {
     let kem_ct_bytes = ct.kem_ct.to_bytes();
     let (mut k_enc, mut k_mac) = derive_dem_keys(params_id, pk_hash, ss, &kem_ct_bytes);
-    let expected_tag = compute_tag(params_id, pk_hash, &k_mac, &kem_ct_bytes, aad, &ct.body);
+    let mut expected_tag = compute_tag(params_id, pk_hash, &k_mac, &kem_ct_bytes, aad, &ct.body);
     let valid = ct_eq_bytes(&ct.tag, &expected_tag);
     let out = if valid {
         Some(xor_keystream(&k_enc, &ct.body))
     } else {
         None
     };
+    zeroize_bytes(&mut expected_tag);
     zeroize_bytes(&mut k_enc);
     zeroize_bytes(&mut k_mac);
     out

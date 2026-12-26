@@ -26,11 +26,12 @@ jobs:
           cargo clippy --lib --no-default-features --features alloc -- -D warnings
           cargo clippy --lib --no-default-features --features std -- -D warnings
           cargo check --lib --no-default-features --target wasm32-unknown-unknown
-      - name: Release unit & integration tests (parallel + std-only)
+      - name: Release unit & integration tests (parallel + std-only + pure no_std zero-alloc)
         working-directory: crates/bipov-kem
         run: |
           cargo test --release
           cargo test --release --lib --no-default-features --features std
+          cargo test --release --lib --no-default-features
       - name: Assembly audit (0 div/idiv/udiv/sdiv + SIMD vector emission)
         run: |
           if [ "${{ runner.os }}" = "Linux" ]; then

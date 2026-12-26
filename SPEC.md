@@ -3,7 +3,7 @@
 **Version:** 2.0  
 **Field:** $\mathbb{F}_{251}$ (`q = 251`, prime, 1 byte per element)  
 **Design:** Zero-Structure Bipartite Oil-and-Vinegar Secret Subspace + MinRank KEM ($\mathsf{FO}^{\not\perp}$) & Cramer–Shoup KEM-DEM PKE  
-**Reference Implementation:** [crates/bipov-kem/](crates/bipov-kem/) (Rust, `#![no_std] + alloc`, zero external dependencies)  
+**Reference Implementation:** [crates/bipov-kem/](crates/bipov-kem/) (Rust, pure `#![no_std]` zero-`alloc` `baremetal` API + `#![no_std] + alloc` / `std` / `parallel`, zero external dependencies)  
 **Independent Reference:** [analysis/differential_test.py](analysis/differential_test.py) (Python 3)
 
 ---
@@ -173,7 +173,7 @@ On deserialization, implementations **MUST** check `rank(mac_a_l) == 4`, `rank(m
 5. **Constant-Time FO Re-Encryption Check (Both Branches):** For $b \in \{1, 2\}$, compute $\hat{E}_b = C - \sum_i \hat{r}_b[i] M_i$, re-derive $(U'_b, V'_b)$ from `"BipOV2-E" || id || pk_hash || r_hat_b`, set `fo_ok_b = ct_eq(U'_b (V'_b)^T, E_hat_b)`, and `ok_b = has_b & solve_ok_b & fo_ok_b`.
 6. Constant-time select `r_sel = ct_select(r_hat_1, r_hat_2, ok_1)`, compute `ss_ok = SHAKE256("BipOV2-SS" || id || pk_hash || r_sel || C_bytes, 32)`, and return `ct_select(ss_ok, ss_rej, ok_1 | ok_2)`.
 
-*Masked DPA/DFA implementation (`decaps_masked_dfa`):* Keeps all shares masked end-to-end without unmasking `s_rej`, `solve_ok`, `r_hat`, `U'`, `V'`, `E'`, `fo_ok`, `ok_b`, or `ss_ok` — using consistent dummy blending (`d_b = D_A * r_dummy`), 2-share-RHS Gauss–Jordan (`ct_solve_masked_rhs`), 64-way bitsliced mod-251 A2B (`+5` overflow), Boolean-masked `Keccak-f[1600]` (`MaskedShake256`), Goubin+Kogge-Stone `b2a_u64_mod251`, ISW `U'V'^T - E_hat`, and dual complementary `SecMux_32`. Bit-exact to unmasked `KEM.Decaps`.
+*Masked DPA/DFA implementation (`decaps_masked_dfa`):* Keeps all shares in **2nd-order (3-share, $2$-SNI)** representation end-to-end without unmasking `S_L`, `S_R`, `s_rej`, `Pi_r`/`Pi_l`, `solve_ok`, `r_hat`, `U'`, `V'`, `E'`, `fo_ok`, `ok_b`, or `ss_ok` — using Barthe-et-al. 3-mask refreshes, 3-share ISW masked RREF (`isw_simd_mac3`), division-free Fisher–Yates loop shuffling, 3-share `Pi_r`/`Pi_l` ISW projection + consistent dummy blending, 3-share-RHS Gauss–Jordan (`ct_solve_masked_rhs_3share`), 64-way bitsliced 2-step mod-251 3-share A2B (`+5` overflow), 3-share Boolean-masked `Keccak-f[1600]` (`MaskedShake256`), 3-share Kogge–Stone `b2a_u64_mod251_3share`, 3-share ISW `U'V'^T - E_hat`, triple-encoded De Morgan FO checks, 5-stage 3-share infective CFI sponge, infective `late_mac`, and dual complementary 3-share `SecMux_32`. Bit-exact to unmasked `KEM.Decaps`.
 
 ### 6.5 `PKE.Encrypt_Derand(pk, plaintext, aad, m)` & `PKE.Decrypt(sk, pke_ct, aad)`
 - **Encrypt:** `(kem_ct, ss) = KEM.Encaps_Derand(pk, m)`; `(k_enc, k_mac) = SHAKE256("BipOV-DEM" || id || pk_hash || ss || LE64(|kem_ct|) || kem_ct, 64)`; `body = plaintext ⊕ SHAKE256("BipOV-STREAM" || k_enc, |plaintext|)`; `tag = SHAKE256("BipOV-MAC" || id || pk_hash || k_mac || LE64(|kem_ct|) || kem_ct || LE64(|aad|) || aad || LE64(|body|) || body, 32)`. Output `(kem_ct, tag, body)`.

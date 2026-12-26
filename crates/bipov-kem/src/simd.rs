@@ -625,10 +625,11 @@ pub fn ct_select_into(dst: &mut [Fp], if_true: &[Fp], mask: u8) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "alloc"))]
 mod tests {
     use super::*;
     use crate::xof::Shake256;
+    use alloc::vec;
 
     /// Bit-exact differential verification of EVERY NEON SIMD kernel against scalar reference
     /// across tail-misaligned lengths (1, 15, 16, 17, 56, 112, 168, 288) and extreme values (0, 250).

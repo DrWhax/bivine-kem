@@ -120,6 +120,7 @@ fn keccak_f1600(s: &mut [u64; 25]) {
         a[24] = b24 ^ ((!b20) & b21);
     }
     *s = a;
+    zeroize_u64(&mut a);
 }
 
 /// Streaming SHAKE256 sponge. Automatically zeroizes its internal Keccak state
@@ -1290,7 +1291,7 @@ impl Shake128x4 {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "alloc"))]
 mod tests {
     use super::*;
     use alloc::vec;

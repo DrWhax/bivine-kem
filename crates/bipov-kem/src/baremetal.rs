@@ -488,10 +488,120 @@ pub fn encaps_baremetal(
     Ok(ss)
 }
 
+/// Pure `#![no_std]` zero-`alloc` secret-key validator enforcing `SPEC.md` §5.2:
+/// checks `params.validate()`, wire lengths, parameter `id`, embedded `pk_bytes`, canonical
+/// F_251 (`< 251`) bytes across `(S_L, S_R, R_0..R_{K-1})`, AND full bipartite trapdoor
+/// consistency `R_idx == -((S_L^T L_idx + Q_idx) S_R + S_L^T P_idx)` for every `idx ∈ 0..K`.
+///
+/// Uses the exact same caller scratchpad sizes as `keygen_baremetal` (`keygen_scratch_fp_len`,
+/// `keygen_scratch_u32_len`) and scrubs all scratchpads via volatile zeroization before returning.
+/// Callers loading untrusted or persisted `sk_bytes` should call this once before `decaps_baremetal`.
+pub fn validate_sk_baremetal(
+    params: Params,
+    sk_bytes: &[u8],
+    scratch_fp: &mut [Fp],
+    scratch_u32: &mut [u32],
+) -> Result<(), BareMetalError> {
+    if !params.validate() {
+        return Err(BareMetalError::InvalidParams);
+    }
+    if sk_bytes.len() != params.sk_bytes() || sk_bytes[0] != params.id {
+        return Err(BareMetalError::InvalidSecretKey);
+    }
+    if scratch_fp.len() < keygen_scratch_fp_len(params)
+        || scratch_u32.len() < keygen_scratch_u32_len(params)
+    {
+        return Err(BareMetalError::ScratchpadTooSmall);
+    }
+
+    let v = params.v();
+    let o = params.o;
+    let vo = v * o;
+    let vv = v * v;
+    let oo = o * o;
+
+    let sl_raw = &sk_bytes[1..1 + vo];
+    let sr_raw = &sk_bytes[1 + vo..1 + 2 * vo];
+    let pk_bytes = &sk_bytes[1 + 2 * vo + 32..];
+    if pk_bytes.len() != params.pk_bytes() || pk_bytes[0] != params.id {
+        return Err(BareMetalError::InvalidSecretKey);
+    }
+
+    let mut bad: u8 = 0;
+    for &b in sl_raw.iter().chain(sr_raw.iter()).chain(pk_bytes[33..].iter()) {
+        bad |= (b >= 251) as u8;
+    }
+    if bad != 0 {
+        return Err(BareMetalError::InvalidSecretKey);
+    }
+
+    let mut pk_seed = [0u8; 32];
+    pk_seed.copy_from_slice(&pk_bytes[1..33]);
+
+    let (s_l, rest) = scratch_fp.split_at_mut(vo);
+    let (s_r, rest) = rest.split_at_mut(vo);
+    let (sl_t, rest) = rest.split_at_mut(vo);
+    let (sr_t, rest) = rest.split_at_mut(vo);
+    let (l_buf, rest) = rest.split_at_mut(vv);
+    let (p_buf, rest) = rest.split_at_mut(vo);
+    let (q_buf, rest) = rest.split_at_mut(vo);
+    let (tmp_ov, _) = rest.split_at_mut(vo);
+    let (acc_v, rest_u) = scratch_u32.split_at_mut(v);
+    let (acc_o, _) = rest_u.split_at_mut(o);
+
+    for i in 0..vo {
+        s_l[i] = Fp::new_checked(sl_raw[i]);
+        s_r[i] = Fp::new_checked(sr_raw[i]);
+    }
+    for r in 0..v {
+        for c in 0..o {
+            sl_t[c * v + r] = s_l[r * o + c];
+            sr_t[c * v + r] = s_r[r * o + c];
+        }
+    }
+
+    let mut diff_acc: u8 = 0;
+    for idx in 0..params.k {
+        expand_public_blocks_nostd(params, &pk_seed, idx, l_buf, p_buf, q_buf);
+        let r_exp = &pk_bytes[33 + idx * oo..33 + (idx + 1) * oo];
+
+        for row in 0..o {
+            let sl_row = &sl_t[row * v..(row + 1) * v];
+            acc_v.fill(0);
+            acc_o.fill(0);
+            for t_i in 0..v {
+                let coeff = sl_row[t_i].value();
+                axpy_u32(acc_v, coeff, &l_buf[t_i * v..(t_i + 1) * v]);
+                axpy_u32(acc_o, coeff, &p_buf[t_i * o..(t_i + 1) * o]);
+            }
+            let tmp_row = &mut tmp_ov[row * v..(row + 1) * v];
+            let q_row = &q_buf[row * v..(row + 1) * v];
+            for col in 0..v {
+                tmp_row[col] = Fp::from_u32(acc_v[col]) + q_row[col];
+            }
+            for col in 0..o {
+                let prod = dot_fp(tmp_row, &sr_t[col * v..(col + 1) * v]);
+                let val = -(prod + Fp::from_u32(acc_o[col]));
+                diff_acc |= val.value() ^ r_exp[row * o + col];
+            }
+        }
+    }
+
+    zeroize_fp(scratch_fp);
+    zeroize_u32(scratch_u32);
+    if diff_acc != 0 {
+        return Err(BareMetalError::InvalidSecretKey);
+    }
+    Ok(())
+}
+
 /// Pure `#![no_std]` zero-`alloc` oblivious constant-time `BipOV-KEM v2` Decapsulation
 /// reading canonical `sk_bytes` (`params.sk_bytes()`) and `ct_bytes` (`params.ct_bytes()`).
 /// Runs BOTH kernel branches unconditionally with zero heap allocations, 100% bit-exact
 /// to `kem::decaps` for both valid and tampered ciphertexts, and scrubs all scratchpads.
+///
+/// Callers loading untrusted or persisted `sk_bytes` should validate trapdoor consistency once
+/// via `validate_sk_baremetal` prior to decapsulation.
 pub fn decaps_baremetal(
     params: Params,
     sk_bytes: &[u8],
@@ -534,15 +644,19 @@ pub fn decaps_baremetal(
     if pk_bytes.len() != params.pk_bytes() || pk_bytes[0] != params.id {
         return Err(BareMetalError::InvalidSecretKey);
     }
+    let mut bad_sk: u8 = 0;
     for &b in sl_raw.iter().chain(sr_raw.iter()).chain(pk_bytes[33..].iter()) {
-        if b >= 251 {
-            return Err(BareMetalError::InvalidSecretKey);
-        }
+        bad_sk |= (b >= 251) as u8;
     }
+    if bad_sk != 0 {
+        return Err(BareMetalError::InvalidSecretKey);
+    }
+    let mut bad_ct: u8 = 0;
     for &b in ct_bytes {
-        if b >= 251 {
-            return Err(BareMetalError::InvalidCiphertext);
-        }
+        bad_ct |= (b >= 251) as u8;
+    }
+    if bad_ct != 0 {
+        return Err(BareMetalError::InvalidCiphertext);
     }
 
     let mut pk_seed = [0u8; 32];
@@ -834,6 +948,93 @@ pub fn isw_refresh3_fp_nostd(a: [Fp; 3], r01: Fp, r02: Fp, r12: Fp) -> [Fp; 3] {
         bb(bb(a[1] - r01) + r12),
         bb(bb(a[2] - r02) - r12),
     ]
+}
+
+/// Pure zero-`alloc` stack-only test suite that executes even under
+/// `cargo test --release --lib --no-default-features` (ZERO `alloc`, ZERO heap!).
+#[cfg(test)]
+mod nostd_tests {
+    use super::*;
+
+    #[test]
+    fn test_pure_nostd_zero_alloc_stack_kem_and_sk_validation() {
+        const P: Params = Params::TOY;
+        const PK_LEN: usize = P.pk_bytes();
+        const SK_LEN: usize = P.sk_bytes();
+        const CT_LEN: usize = P.ct_bytes();
+        const FP_LEN: usize = decaps_scratch_fp_len(P);
+        const U32_LEN: usize = decaps_scratch_u32_len(P);
+        const U8_LEN: usize = decaps_scratch_u8_len(P);
+
+        let seed = [0xA5u8; 32];
+        let msg = [0x5Au8; 32];
+        let mut pk = [0u8; PK_LEN];
+        let mut sk = [0u8; SK_LEN];
+        let mut ct = [0u8; CT_LEN];
+        let mut fp = [Fp::ZERO; FP_LEN];
+        let mut u32s = [0u32; U32_LEN];
+        let mut u8s = [0u8; U8_LEN];
+
+        keygen_baremetal(P, &seed, &mut pk, &mut sk, &mut fp, &mut u32s).unwrap();
+        validate_sk_baremetal(P, &sk, &mut fp, &mut u32s).unwrap();
+        assert!(fp.iter().all(|&x| x == Fp::ZERO));
+
+        // Corrupt a single entry of R_0 inside sk -> trapdoor validator MUST reject!
+        let mut bad_sk = sk;
+        let r0_off = 1 + 2 * P.v() * P.o + 32 + 33;
+        bad_sk[r0_off] = (Fp::new_checked(bad_sk[r0_off]) + Fp::ONE).value();
+        assert_eq!(
+            validate_sk_baremetal(P, &bad_sk, &mut fp, &mut u32s),
+            Err(BareMetalError::InvalidSecretKey)
+        );
+        assert!(fp.iter().all(|&x| x == Fp::ZERO));
+
+        let ss_enc = encaps_baremetal(P, &pk, &msg, &mut ct, &mut fp, &mut u32s).unwrap();
+        let ss_dec = decaps_baremetal(P, &sk, &ct, &mut fp, &mut u32s, &mut u8s).unwrap();
+        assert_eq!(ss_enc, ss_dec);
+        assert!(fp.iter().all(|&x| x == Fp::ZERO));
+        assert!(u32s.iter().all(|&x| x == 0));
+        assert!(u8s.iter().all(|&x| x == 0));
+
+        // Tampered CT -> implicit rejection (distinct from ss_enc)
+        let mut bad_ct = ct;
+        bad_ct[0] = (Fp::new_checked(bad_ct[0]) + Fp::ONE).value();
+        let ss_rej = decaps_baremetal(P, &sk, &bad_ct, &mut fp, &mut u32s, &mut u8s).unwrap();
+        assert_ne!(ss_rej, ss_enc);
+
+        // Normative SPEC.md §7 BipOV-Toy KAT shared secret check with zero alloc!
+        let expected_ss: [u8; 32] = [
+            0x60, 0xb2, 0x19, 0x51, 0x0d, 0x1d, 0x75, 0x24,
+            0xe2, 0xd6, 0xcb, 0x52, 0xbe, 0x1c, 0xe4, 0x36,
+            0xd1, 0x54, 0xe0, 0x74, 0xe5, 0xe4, 0xe9, 0x82,
+            0x6f, 0xcc, 0x51, 0x1d, 0xd6, 0x06, 0xfb, 0x2f,
+        ];
+        assert_eq!(ss_dec, expected_ss);
+
+        // Zero-alloc 3-share gadgets
+        let c_u = sec_and3_u64_nostd(
+            [0x1234_5678, 0xCAFE_BABE, 0x0F0F_F0F0],
+            [0xFEDC_BA98, 0x1122_3344, 0x99AA_BBCC],
+            0x1357_9BDF,
+            0xAAAA_BBBB,
+            0x5555_6666,
+        );
+        assert_eq!(
+            c_u[0] ^ c_u[1] ^ c_u[2],
+            (0x1234_5678u64 ^ 0xCAFE_BABE ^ 0x0F0F_F0F0)
+                & (0xFEDC_BA98u64 ^ 0x1122_3344 ^ 0x99AA_BBCC)
+        );
+        let y_fp = isw_refresh3_fp_nostd(
+            [Fp::new_checked(73), Fp::new_checked(199), Fp::new_checked(241)],
+            Fp::new_checked(17),
+            Fp::new_checked(88),
+            Fp::new_checked(203),
+        );
+        assert_eq!(
+            y_fp[0] + y_fp[1] + y_fp[2],
+            Fp::new_checked(73) + Fp::new_checked(199) + Fp::new_checked(241)
+        );
+    }
 }
 
 #[cfg(all(test, feature = "alloc"))]
