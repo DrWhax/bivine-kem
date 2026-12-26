@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 r"""
-Wave-5 Deep Red-Team Suite (Attacks 42-45) Against Hardened BipOV-KEM (r_E = 38 / 58 / 79):
+Wave-5 Deep Red-Team Suite (Attacks 42-45) Against Hardened BiVine-KEM (r_E = 38 / 58 / 79):
 
   Attack 42 (Dec-MinRank):   Asymmetric Block-Wiedemann (m = alpha * n, Kaltofen/Thome):
                              empirical verification of m=4, n=1 over F_251 (2.25*M SpMVs in
@@ -43,7 +43,7 @@ def run_attack_41():
     print("\n=== ATTACK 41 (masked.rs CHES BREAK!): Chosen-CT 1st-Order DPA on solve_ok1 & r_hat1 ===")
     q = 251
     rng = random.Random(4141)
-    # Reproduce the EXACT Step-6B + ct_solve_unique + r_hat1 logic of crates/bipov-kem/src/masked.rs!
+    # Reproduce the EXACT Step-6B + ct_solve_unique + r_hat1 logic of crates/bivine-kem/src/masked.rs!
     # In masked.rs (lines 1660-1725):
     #   - If rank(Y) == o (hk_r = 0): ap_r = D_A (random), bp_r = D_b + D_A * r_shift (INCONSISTENT!)
     #       -> solve_ok1 = 0x00, r_hat1 = uniform random (HW ~ 4.0/byte, changes every trace!)
@@ -51,7 +51,7 @@ def run_attack_41():
     #       ker(Y) has w with V*^T (O_R w) = 0 -> E* x = 0 -> C* x = 0 (CONSISTENT with r = 0!!)
     #       -> solve_ok1 = 0xFF, r_hat1 = [0, 0, ..., 0] (HW == 0.0 on ALL K bytes, IDENTICAL every trace!!)
     #   - Even if (D_A, D_b) is fixed to be consistent (closing solve_ok1), unmasked r_hat1 = 0 vs
-    #     random r_dummy STILL leaks 100%-SNR across 2 traces at FO Pass 2 / SHAKE256("BipOV2-E")!
+    #     random r_dummy STILL leaks 100%-SNR across 2 traces at FO Pass 2 / SHAKE256("BiVine2-E")!
     o, K = 4, 8
     n, v = 3 * o, 2 * o
     SL = [[rng.randrange(q) for _ in range(o)] for _ in range(v)]
@@ -129,7 +129,7 @@ def run_attack_41():
     print(f"       HIT gives solve_ok1=0xFF & r_hat1=0x00..00 (HW=0, 100% SNR!) -> RECOVERED 100% OF (O_L, O_R) in {traces} traces!")
     print("  [41B Root Cause & Fix]:")
     print("       1) Immediate fix: make dummy (D_A, D_b) CONSISTENT (D_b = D_A * r_dummy) so solve_ok1 is ALWAYS 0xFF.")
-    print("       2) Fundamental FO limit: unmasking r_hat1 before SHAKE256('BipOV2-E') still distinguishes deterministic")
+    print("       2) Fundamental FO limit: unmasking r_hat1 before SHAKE256('BiVine2-E') still distinguishes deterministic")
     print("          r_hat1=0 (HIT) vs random r_dummy (MISS) across 2 traces unless FO Pass 2 + Keccak are also masked!")
 
 
@@ -201,12 +201,12 @@ def run_attack_42():
     print(f"  [42A Empirical m=4, n=1] M={M}: EXACT kernel recovered in {seq_len} Krylov + {eval_spmvs} Eval = {tot_spmvs} SpMVs")
     print(f"       ({tot_spmvs/M:.2f}*M vs 3.00*M scalar Wiedemann! With O(M^2) RAM cache: {seq_len/M:.2f}*M SpMVs!)")
 
-    # 42B: Hardened BipOV-KEM-128 / 192 / 256 bounds under O(M)-mem (2*M) vs unbounded-RAM (1*M)!
+    # 42B: Hardened BiVine-KEM-128 / 192 / 256 bounds under O(M)-mem (2*M) vs unbounded-RAM (1*M)!
     print("  [42B Hardened L1/L3/L5 Bounds] (Double-KKM + Asymmetric Block-Wiedemann):")
     for name, o, n, K, rE in [
-        ("BipOV-KEM-128", 46, 138, 88, 38),
-        ("BipOV-KEM-192", 68, 204, 132, 58),
-        ("BipOV-KEM-256 (rE=79)", 90, 270, 180, 79),
+        ("BiVine-KEM-128", 46, 138, 88, 38),
+        ("BiVine-KEM-192", 68, 204, 132, 58),
+        ("BiVine-KEM-256 (rE=79)", 90, 270, 180, 79),
     ]:
         c_wied, c_gemm, c_std, _ = double_kkm_support_minors_cost(n, n, K, rE, 251, max_b=8)
         c_2m = c_wied - math.log2(3.0 / 2.0)  # O(M) memory: 2*M SpMVs
@@ -267,10 +267,10 @@ def run_attack_43():
 def run_attack_44():
     print("\n=== ATTACK 44 (Dec-BipSS): Bipartite Graph G_M 2-WL Twin-Vertex Key Recovery over F_3 ===")
     q = 3
-    o, K = 2, 6  # K > 4 ensures K*o^2 > 2*o*(n-o) = 4*o^2 (unique Grassmannian biclique; real BipOV has K=104..200 >> 4)
+    o, K = 2, 6  # K > 4 ensures K*o^2 > 2*o*(n-o) = 4*o^2 (unique Grassmannian biclique; real BiVine has K=104..200 >> 4)
     n, v = 3 * o, 2 * o  # n=6, v=4
     rng = random.Random(4444)
-    # Construct exact BipOV key over F_3 with known O_L, O_R
+    # Construct exact BiVine key over F_3 with known O_L, O_R
     SL = [[rng.randrange(q) for _ in range(o)] for _ in range(v)]
     SR = [[rng.randrange(q) for _ in range(o)] for _ in range(v)]
     OL = [SL[r][:] for r in range(v)] + [[1 if r == c else 0 for c in range(o)] for r in range(o)]
@@ -393,7 +393,7 @@ def run_attack_44():
     print(f"  [44A Live F_3 Break] o={o}, n={n}, K={K} (|P^5(F_3)|=364):")
     print(f"       BipSS exact (o,o)-bicliques = {len(found_bicliques)} (twin bucket size={twin_sz}) vs Uniform = {uni_bicliques} -> RECOVERED 100% EXACT (O_L, O_R)!!")
     print("  [44B Asymptotic Cost] Finding a twin pair in P^{3o-1}(F_251) requires hitting P(O_R) (density q^{-2o}):")
-    for name, o_p in [("BipOV-KEM-128", 46), ("BipOV-KEM-192", 68), ("BipOV-KEM-256", 90)]:
+    for name, o_p in [("BiVine-KEM-128", 46), ("BiVine-KEM-192", 68), ("BiVine-KEM-256", 90)]:
         cl_bits = 2 * o_p * math.log2(251)
         pq_bits = o_p * math.log2(251)
         print(f"    {name}: classical = {cl_bits:.1f} bits | Grover = {pq_bits:.1f} bits (2x harder than Kipnis-Shamir!)")
@@ -419,7 +419,7 @@ def run_attack_45():
 
 def main():
     print("=" * 90)
-    print("WAVE-5 DEEP RED-TEAM SUITE (Attacks 41-45) ON HARDENED BipOV-KEM (r_E = 38 / 58 / 79)")
+    print("WAVE-5 DEEP RED-TEAM SUITE (Attacks 41-45) ON HARDENED BiVine-KEM (r_E = 38 / 58 / 79)")
     print("=" * 90)
     run_attack_41()
     run_attack_42()

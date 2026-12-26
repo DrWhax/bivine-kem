@@ -3,7 +3,7 @@ r"""
 Adversarial Hunt for Novel Attacks on Dec-BipSS and Dec-MinRank.
 
 Tests 6 genuinely new algebraic, tensor, invariant, and statistical attack avenues
-that have NOT been previously tested against BipOV-KEM (r = n/o = 3, K <= 2o):
+that have NOT been previously tested against BiVine-KEM (r = n/o = 3, K <= 2o):
 
   Attack 1 (Dec-BipSS): Determinant-Polynomial Catalecticant / Hankel & Jacobian Syzygy Rank
                         of f(alpha) = det(sum alpha_i M_i) on 3- and 4-variable sub-pencils.
@@ -607,7 +607,7 @@ def run_attack_5():
     C_valid, _, _ = gen_minrank_ct(Ms_bip, r_e, q, rng)
     C_rand = gen_uniform(n, 1, q, rng)[0]
 
-    print(f"  Sweep Support-Minors b=1 rank across n' for BipOV (o={o}, n={n}, K={K}, rE={r_e}):")
+    print(f"  Sweep Support-Minors b=1 rank across n' for BiVine (o={o}, n={n}, K={K}, rE={r_e}):")
     for n_prime in range(r_e + 1, 8):
         rv, nr, nc = sm_b1_rank(Ms_bip, C_valid, n_prime, r_e, q)
         rr, _, _ = sm_b1_rank(Ms_bip, C_rand, n_prime, r_e, q)

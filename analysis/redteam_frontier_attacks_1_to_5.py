@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Frontier Cryptanalysis Suite (Frontiers 1–5) on Hardened BipOV-KEM-128 / 192 / 256 (r_E = 38 / 58 / 79):
+Frontier Cryptanalysis Suite (Frontiers 1–5) on Hardened BiVine-KEM-128 / 192 / 256 (r_E = 38 / 58 / 79):
 
   Frontier 1 — Plücker Ideal & Grassmannian Solver on Gr(r_E, n'):
     1A. Live F_251 experiment: Plücker-augmented Support-Minors (bi-degree (d_c=2, b)) &
@@ -31,7 +31,7 @@ Frontier Cryptanalysis Suite (Frontiers 1–5) on Hardened BipOV-KEM-128 / 192 /
   Frontier 5 — Rectangular MM Exponent omega(1, kappa, 1) & 3-Way omega(1, kappa, gamma) Sensitivity:
     5A. Exact comparison of W_all (kappa ~= 0.50) vs Stacked-W_{Sbar} (kappa ~= 0.57) and 3-way
         convexity bound on omega(1, kappa, gamma).
-    5B. Exact sensitivity curve of BipOV-KEM-128/192/256 from WXXZ-24 (alpha=0.3213) through
+    5B. Exact sensitivity curve of BiVine-KEM-128/192/256 from WXXZ-24 (alpha=0.3213) through
         ADWXXZ-25 (omega=2.371177) to alpha >= 0.578 (hitting the 131.47/192.12/258.66-bit floor
         WITHOUT needing the full omega = 2.000 conjecture!).
 """
@@ -50,9 +50,9 @@ from security_estimator import double_kkm_support_minors_cost, support_minors_co
 
 
 TIERS = [
-    ("BipOV-KEM-128", 46, 138, 88, 38, 128),
-    ("BipOV-KEM-192", 68, 204, 132, 58, 192),
-    ("BipOV-KEM-256", 90, 270, 180, 79, 256),
+    ("BiVine-KEM-128", 46, 138, 88, 38, 128),
+    ("BiVine-KEM-192", 68, 204, 132, 58, 192),
+    ("BiVine-KEM-256", 90, 270, 180, 79, 256),
 ]
 Q = 251
 BL_SHIFT = math.log2(3.0 / 2.0)

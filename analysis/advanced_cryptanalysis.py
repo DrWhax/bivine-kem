@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """
-Advanced Cryptanalysis & Quantum Resource Audit Suite for BipOV-KEM.
+Advanced Cryptanalysis & Quantum Resource Audit Suite for BiVine-KEM.
 
 Implements four deep empirical & analytical security tests:
-  1. Empirical b = 3 Support-Minors Macaulay Rank Parity (BipOV-KEM vs Uniform Random).
+  1. Empirical b = 3 Support-Minors Macaulay Rank Parity (BiVine-KEM vs Uniform Random).
   2. Empirical Merz-Ran / Exterior Contraction Audit comparing Bipartite
      (Lambda^{d_L} V' x Lambda^{d_R} W') vs Alternating (Lambda^d V'), confirming
      exact Pieri-rule dimension squaring and planted-tensor kernel membership.
   3. Empirical Multi-Ciphertext Joint Rank & Subspace Correlation Audit across Q ciphertexts.
   4. Concrete NIST MAXDEPTH Quantum Resource Estimator (logical qubits, T-gates,
      circuit depth under MAXDEPTH = 2^40, 2^64, 2^96) for Grover-Kernel and
-     Grover-Hybrid-Support-Minors on BipOV-KEM-128 / 192 / 256.
+     Grover-Hybrid-Support-Minors on BiVine-KEM-128 / 192 / 256.
 """
 
 import itertools
@@ -118,7 +118,7 @@ def gen_alt_key(rng, n, o, K, p=Q):
 
 
 def test_b3_support_minors_parity(rng):
-    print("[ADV-1] Empirical Support-Minors b=3 Macaulay Rank Parity: BipOV-KEM vs Uniform Random")
+    print("[ADV-1] Empirical Support-Minors b=3 Macaulay Rank Parity: BiVine-KEM vs Uniform Random")
     # Toy instance: o=2, n=6 (r=3), K=4 (=v), r_E=1, projecting to n'=3, 4 columns
     # Cubic monomials in K+1=5 vars: C(5+3-1, 3) = C(7, 3) = 35
     # With r_E=1, n'=3 => 35*3 = 105 cols; n'=4 => 35*4 = 140 cols
@@ -169,8 +169,8 @@ def test_b3_support_minors_parity(rng):
             rk_u, _, _ = sm_b3_rank(Ms_uni, C_uni, n_prime)
             b_rks.append(rk_b)
             u_rks.append(rk_u)
-        assert b_rks == u_rks, f"b=3 mismatch: BipOV={b_rks} vs Uniform={u_rks}"
-        print(f"  n'={n_prime} (rows={nr:3d}, cols={nc:3d}): BipOV b=3 ranks={b_rks} == Uniform ranks={u_rks} (ker={nc - b_rks[0]})")
+        assert b_rks == u_rks, f"b=3 mismatch: BiVine={b_rks} vs Uniform={u_rks}"
+        print(f"  n'={n_prime} (rows={nr:3d}, cols={nc:3d}): BiVine b=3 ranks={b_rks} == Uniform ranks={u_rks} (ker={nc - b_rks[0]})")
 
 
 def test_bipartite_vs_alternating_contraction(rng):
@@ -280,8 +280,8 @@ def test_multi_ciphertext_correlation(rng):
     dim_bip = mat_rank(flat_bip, Q)
     dim_uni = mat_rank(flat_uni, Q)
     assert dim_bip == dim_uni == K + 8
-    print(f"  span(PK, C_1..C_8) dim: BipOV={dim_bip} == Uniform={dim_uni} (full {K + 8})")
-    print(f"  Avg rank of 20 random CT linear combos: BipOV={sum(bip_combo_rks)/20:.2f}, Uniform={sum(uni_combo_rks)/20:.2f}")
+    print(f"  span(PK, C_1..C_8) dim: BiVine={dim_bip} == Uniform={dim_uni} (full {K + 8})")
+    print(f"  Avg rank of 20 random CT linear combos: BiVine={sum(bip_combo_rks)/20:.2f}, Uniform={sum(uni_combo_rks)/20:.2f}")
     assert min(bip_combo_rks) >= n - 2
 
 
@@ -295,9 +295,9 @@ def nist_maxdepth_quantum_estimator():
 
     # Params: (name, NIST_L, q, o, n, K, r_E, sm_bits_cons)
     sets = [
-        ("BipOV-KEM-128", 1, 251, 56, 168, 112, 44, 156.0),
-        ("BipOV-KEM-192", 3, 251, 72, 216, 144, 60, 206.8),
-        ("BipOV-KEM-256", 5, 251, 96, 288, 192, 80, 270.2),
+        ("BiVine-KEM-128", 1, 251, 56, 168, 112, 44, 156.0),
+        ("BiVine-KEM-192", 3, 251, 72, 216, 144, 60, 206.8),
+        ("BiVine-KEM-256", 5, 251, 96, 288, 192, 80, 270.2),
     ]
     d_oracle_log2 = 14.0  # conservative depth of one F_251 Gaussian elimination check
     g_oracle_log2 = 22.0  # conservative gate count of one F_251 linear solve oracle

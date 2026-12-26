@@ -1,8 +1,8 @@
 # Concrete QROM $\mathsf{FO}^{\not\perp}$ IND-CCA2 Bound and Single-Stage Bipartite Search-to-Decision Theorem
 
-## 1. Concrete QROM $\mathsf{FO}^{\not\perp}$ IND-CCA2 Security Bound for `BipOV-KEM`
+## 1. Concrete QROM $\mathsf{FO}^{\not\perp}$ IND-CCA2 Security Bound for `BiVine-KEM`
 
-Let $\mathsf{PKE}_{\text{BipOV}}$ be the deterministic inner PKE underlying `BipOV-KEM`:
+Let $\mathsf{PKE}_{\text{BiVine}}$ be the deterministic inner PKE underlying `BiVine-KEM`:
 - Public key: $\mathsf{pk} = (M_0, \dots, M_{K-1}) \sim \mathcal{Z}_{\text{bip}}(o; n, K)$ over $\mathbb{F}_q$ ($q = 251$, $n = 3o$, $K = v = 2o$).
 - Encryption of seed $m \in \{0, 1\}^{256}$ with random oracle $G$: derive $(r, U, V) = G(\mathsf{pk\_hash}, m)$ (1-shot fixed schedule), output $C = \sum_{i=0}^{K-1} r_i M_i + U V^T$ and $d = m \oplus H_{\text{mask}}(r, U V^T, C)$.
 - Decryption: dual-branch branchless constant-time Gauss–Jordan recovery on $Y = O_L^T C O_R$ (and $Y^T$), unmasking $\hat{m}$, re-deriving $(r', U', V') = G(\mathsf{pk\_hash}, \hat{m})$, and checking `ct_has_full_col_rank(U') & ct_has_full_col_rank(V') & (r' == r_hat) & (U'(V')^T == E_hat)`.
@@ -11,7 +11,7 @@ Let $\mathsf{PKE}_{\text{BipOV}}$ be the deterministic inner PKE underlying `Bip
 For a fixed public key $(M_0, \dots, M_{K-1})$ of full linear-space dimension $K$, two distinct pairs $(r, E) \neq (r', E')$ with $\mathrm{rank}(E), \mathrm{rank}(E') \le r_E$ collide iff $\sum_i (r_i - r'_i) M_i = E' - E$, which has rank at most $2 r_E$.
 Since the number of $n \times n$ matrices of rank $\le 2 r_E$ is at most $q^{2 r_E (2n - 2r_E)}$ out of $q^{n^2}$ matrices, a union bound over all $q^K - 1$ nonzero linear combinations gives:
 $$\gamma_{\text{inj}} = \Pr_{\mathsf{pk}}\!\left[\exists (r, E) \neq (r', E') : \sum_i r_i M_i + E = \sum_i r'_i M_i + E'\right] \le q^{K + 2 r_E (2n - 2r_E) - n^2}.$$
-WAIT: Check the exponent for `BipOV-KEM-128` ($n = 168, K = 112, r_E = 44$):
+WAIT: Check the exponent for `BiVine-KEM-128` ($n = 168, K = 112, r_E = 44$):
 - $2 r_E = 88$, $2 r_E(2n - 2r_E) = 88 \times 248 = 21{,}824$, while $n^2 = 28{,}224$!
 - Exponent: $112 + 21{,}824 - 28{,}224 = -6{,}288$!
 - Thus $\gamma_{\text{inj}} \le 251^{-6288} < 2^{-50{,}100}$ (and $< 2^{-75{,}000}$ for L3, $< 2^{-135{,}000}$ for L5)!
@@ -19,21 +19,21 @@ WAIT: Check the exponent for `BipOV-KEM-128` ($n = 168, K = 112, r_E = 44$):
 ### 1.2 Exact Dual-Branch Correctness Bound ($\delta_{\text{DFR}}$)
 Decapsulation fails on honest $(r, U, V)$ only if:
 1. Either $U$ or $V$ fails 1-shot full column rank in $\mathbb{F}_q^{n \times r_E}$: probability $\le 2 \cdot \frac{q}{q-1} q^{-(n - r_E + 1)} < 2^{-990}$ (L1),
-2. **BOTH** $O_L^T U$ AND $O_R^T V$ fail full column rank $r_E$ (independent events over $\Omega_1 \times \Omega_2$, formally proved in `BipOVProof.ProbDFR`): probability $\le \left(\frac{q}{q-1}\right)^2 q^{-2(o - r_E + 1)}$,
+2. **BOTH** $O_L^T U$ AND $O_R^T V$ fail full column rank $r_E$ (independent events over $\Omega_1 \times \Omega_2$, formally proved in `BiVineProof.ProbDFR`): probability $\le \left(\frac{q}{q-1}\right)^2 q^{-2(o - r_E + 1)}$,
 3. The $(3v \times K)$ overdetermined linear system ($3K$ equations in $K$ unknowns) drops rank: probability $\le q^{-(2K + 1)} < 2^{-1780}$.
 
 Hence:
-$$\delta_{\text{DFR}} \le \begin{cases} 2^{-207.2} & \text{BipOV-KEM-128 / 192 } (o - r_E = 12), \\ 2^{-271.0} & \text{BipOV-KEM-256 } (o - r_E = 16). \end{cases}$$
+$$\delta_{\text{DFR}} \le \begin{cases} 2^{-207.2} & \text{BiVine-KEM-128 / 192 } (o - r_E = 12), \\ 2^{-271.0} & \text{BiVine-KEM-256 } (o - r_E = 16). \end{cases}$$
 
 ### 1.3 Concrete QROM IND-CCA2 Theorem
-Applying the Jiang–Zhang–Chen–Wang–Ma (CRYPTO 2018) / Bindel–Hamburg–Hövelmanns–Hülsing–Persichetti (TCC 2019) QROM $\mathsf{FO}^{\not\perp}$ theorem (whose abstract game-hopping skeleton is machine-checked in `BipOVProof.QROMFO`):
+Applying the Jiang–Zhang–Chen–Wang–Ma (CRYPTO 2018) / Bindel–Hamburg–Hövelmanns–Hülsing–Persichetti (TCC 2019) QROM $\mathsf{FO}^{\not\perp}$ theorem (whose abstract game-hopping skeleton is machine-checked in `BiVineProof.QROMFO`):
 
-**Theorem (Concrete QROM IND-CCA2 of `BipOV-KEM`).** *For any quantum adversary $\mathcal{A}$ making at most $q_G, q_H$ quantum random-oracle queries and $q_D$ classical decapsulation queries (with total hash queries $q = q_G + q_H + q_D$), there exists a quantum OW-CPA adversary $\mathcal{B}$ of comparable running time such that:*
-$$\mathrm{Adv}_{\text{IND-CCA2}}^{\text{BipOV-KEM}}(\mathcal{A}) \le 2 q \sqrt{\mathrm{Adv}_{\text{OW-CPA}}^{\text{BipOV}}(\mathcal{B})} + 4 q \sqrt{\delta_{\text{DFR}}} + \gamma_{\text{inj}} + \frac{q_D}{2^{256}}.$$
-Moreover, by our machine-checked `BipOVProof.bipov_kem_cpa_composition`, $\mathrm{Adv}_{\text{OW-CPA}}^{\text{BipOV}}(\mathcal{B}) \le \mathrm{Adv}_{\text{Dec-BipSS}}(\mathcal{B}_1) + \mathrm{Adv}_{\text{Dec-MinRank}}(\mathcal{B}_2) + 2^{-256}$.
+**Theorem (Concrete QROM IND-CCA2 of `BiVine-KEM`).** *For any quantum adversary $\mathcal{A}$ making at most $q_G, q_H$ quantum random-oracle queries and $q_D$ classical decapsulation queries (with total hash queries $q = q_G + q_H + q_D$), there exists a quantum OW-CPA adversary $\mathcal{B}$ of comparable running time such that:*
+$$\mathrm{Adv}_{\text{IND-CCA2}}^{\text{BiVine-KEM}}(\mathcal{A}) \le 2 q \sqrt{\mathrm{Adv}_{\text{OW-CPA}}^{\text{BiVine}}(\mathcal{B})} + 4 q \sqrt{\delta_{\text{DFR}}} + \gamma_{\text{inj}} + \frac{q_D}{2^{256}}.$$
+Moreover, by our machine-checked `BiVineProof.bivine_kem_cpa_composition`, $\mathrm{Adv}_{\text{OW-CPA}}^{\text{BiVine}}(\mathcal{B}) \le \mathrm{Adv}_{\text{Dec-BipSS}}(\mathcal{B}_1) + \mathrm{Adv}_{\text{Dec-MinRank}}(\mathcal{B}_2) + 2^{-256}$.
 
 **Concrete Evaluation at $q = 2^{64}$ (NIST QROM query budget):**
-- For `BipOV-KEM-128` ($\delta_{\text{DFR}} < 2^{-207.2}$): $4 q \sqrt{\delta_{\text{DFR}}} < 2^{2 + 64 - 103.6} = 2^{-37.6}$ (negligible; and for `BipOV-KEM-256`, $4 q \sqrt{\delta_{\text{DFR}}} < 2^{-69.5}$!).
+- For `BiVine-KEM-128` ($\delta_{\text{DFR}} < 2^{-207.2}$): $4 q \sqrt{\delta_{\text{DFR}}} < 2^{2 + 64 - 103.6} = 2^{-37.6}$ (negligible; and for `BiVine-KEM-256`, $4 q \sqrt{\delta_{\text{DFR}}} < 2^{-69.5}$!).
 - The injectivity term $\gamma_{\text{inj}} < 2^{-50{,}100}$ is completely negligible.
 
 ---
@@ -66,14 +66,14 @@ Notice why the Cauchy–Schwarz lifting reduction above does **not** directly pr
 
 ## 3. Exact $v = 0$ Rank-1 Hybrid Transition Theorem & Codimension-$d$ Membership Barrier
 
-Can we attack the $v = 0$ Search-to-Decision problem directly on $\mathcal{Z}_{\text{bip}}(o; n, K)$ **without any dimension enlargement**? We prove an exact algebraic transition theorem (whose algebraic core is machine-checked in `BipOVProof.Rank1S2D`) that **completely resolves $v = 0$ S2D for low-index hybrids $d = O(1)$** and **pinpoints the exact black-box $\Omega(q^d)$ barrier for general $d = \Theta(o)$**.
+Can we attack the $v = 0$ Search-to-Decision problem directly on $\mathcal{Z}_{\text{bip}}(o; n, K)$ **without any dimension enlargement**? We prove an exact algebraic transition theorem (whose algebraic core is machine-checked in `BiVineProof.Rank1S2D`) that **completely resolves $v = 0$ S2D for low-index hybrids $d = O(1)$** and **pinpoints the exact black-box $\Omega(q^d)$ barrier for general $d = \Theta(o)$**.
 
 ### 3.1 The Subspace-Dimension Hybrid Family $\{\mathcal{H}_d\}_{d=0}^{o}$
 For each $d \in \{0, 1, \dots, o\}$, define $\mathcal{H}_d$ over $(\mathbb{F}_q^{n \times n})^K$ by sampling a uniform $o$-dimensional left subspace $O_L \subset \mathbb{F}_q^n$, an independent uniform $d$-dimensional right subspace $O_R^{(d)} \subset \mathbb{F}_q^n$, and $K$ matrices $M_0, \dots, M_{K-1} \stackrel{\$}{\leftarrow} \{M \in \mathbb{F}_q^{n \times n} : O_L^T M O_R^{(d)} = 0\}$.
-- $\mathcal{H}_o = \mathcal{Z}_{\text{bip}}(o; n, K)$ (real BipOV public key),
+- $\mathcal{H}_o = \mathcal{Z}_{\text{bip}}(o; n, K)$ (real BiVine public key),
 - $\mathcal{H}_0 = \mathcal{U}(n \times n)^K$ (uniform random matrices).
 
-By `BipOVProof.rank1_hybrid_adjacent_gap`, any distinguisher $\mathcal{D}$ with advantage $\varepsilon$ between $\mathcal{H}_o$ and $\mathcal{H}_0$ has advantage $\varepsilon_d \ge \varepsilon / o$ on at least one adjacent pair $(\mathcal{H}_d, \mathcal{H}_{d-1})$ ($1 \le d \le o$).
+By `BiVineProof.rank1_hybrid_adjacent_gap`, any distinguisher $\mathcal{D}$ with advantage $\varepsilon$ between $\mathcal{H}_o$ and $\mathcal{H}_0$ has advantage $\varepsilon_d \ge \varepsilon / o$ on at least one adjacent pair $(\mathcal{H}_d, \mathcal{H}_{d-1})$ ($1 \le d \le o$).
 
 ### 3.2 Theorem (Exact Zero-Error $v = 0$ Rank-1 Hybrid Transition)
 *Fix any instance $\mathbf{M} = (M_0, \dots, M_{K-1}) \sim \mathcal{H}_d$ with hidden subspaces $(O_L, O_R^{(d)})$, and fix any nonzero probe vector $b \in \mathbb{F}_q^n \setminus \{0\}$. Sample $a_0, \dots, a_{K-1} \stackrel{\$}{\leftarrow} \mathbb{F}_q^n$ and $P, Q \stackrel{\$}{\leftarrow} \mathrm{GL}_n(\mathbb{F}_q)$ independently and uniformly, and form the **un-enlarged ($v = 0$) rank-1 perturbed tuple**:*
@@ -83,8 +83,8 @@ $$\mathbf{M}'(b) = \bigl(P (M_0 + a_0 b^T) Q, \;\dots,\; P (M_{K-1} + a_{K-1} b^
 2. **If $b \notin (O_R^{(d)})^\perp$ ($b^T O_R^{(d)} \neq 0$):** $\mathbf{M}'(b) \equiv \mathcal{H}_{d-1}$ identically!
 
 **Proof.**
-- *Case 1 ($b^T O_R^{(d)} = 0$):* By `BipOVProof.rank1_perturbation_preserves_subspace`, $O_L^T (M_i + a_i b^T) O_R^{(d)} = O_L^T M_i O_R^{(d)} = 0$ for all $i$. Since adding $a_i b^T$ translates $M_i$ within the linear space $\{M : O_L^T M O_R^{(d)} = 0\}$ on which $M_i$ is already conditionally uniform, $(M_i + a_i b^T)_i$ has the exact same conditional distribution given $(O_L, O_R^{(d)})$; re-randomizing by $(P, Q) \sim \mathrm{GL}_n(\mathbb{F}_q)^2$ yields $\mathcal{H}_d$ identically.
-- *Case 2 ($b^T O_R^{(d)} \neq 0$):* The hyperplane intersection $O_R' := O_R^{(d)} \cap b^\perp$ has exact dimension $d - 1$. Pick $e_d \in O_R^{(d)}$ with $b^T e_d = 1$ so $O_R^{(d)} = O_R' \oplus \operatorname{span}(e_d)$. By `BipOVProof.rank1_perturbation_drops_dim_exact`:
+- *Case 1 ($b^T O_R^{(d)} = 0$):* By `BiVineProof.rank1_perturbation_preserves_subspace`, $O_L^T (M_i + a_i b^T) O_R^{(d)} = O_L^T M_i O_R^{(d)} = 0$ for all $i$. Since adding $a_i b^T$ translates $M_i$ within the linear space $\{M : O_L^T M O_R^{(d)} = 0\}$ on which $M_i$ is already conditionally uniform, $(M_i + a_i b^T)_i$ has the exact same conditional distribution given $(O_L, O_R^{(d)})$; re-randomizing by $(P, Q) \sim \mathrm{GL}_n(\mathbb{F}_q)^2$ yields $\mathcal{H}_d$ identically.
+- *Case 2 ($b^T O_R^{(d)} \neq 0$):* The hyperplane intersection $O_R' := O_R^{(d)} \cap b^\perp$ has exact dimension $d - 1$. Pick $e_d \in O_R^{(d)}$ with $b^T e_d = 1$ so $O_R^{(d)} = O_R' \oplus \operatorname{span}(e_d)$. By `BiVineProof.rank1_perturbation_drops_dim_exact`:
   - $O_L^T (M_i + a_i b^T) O_R' = 0$ for all $i$, AND
   - $O_L^T (M_i + a_i b^T) e_d = O_L^T a_i$.
   Because $\operatorname{rank}(O_L) = o$ and $a_i \stackrel{\$}{\leftarrow} \mathbb{F}_q^n$ is independent uniform, $O_L^T a_i$ is independently uniform over $\mathbb{F}_q^o$. In a basis adapted to $(O_L, O_R' \oplus \operatorname{span}(e_d))$, every entry of $M_i$ *outside* the $o \times d$ zero block is already independently uniform, so adding the remaining entries of $a_i b^T$ leaves them jointly uniform and independent of $O_L^T a_i$. Thus $(M_i + a_i b^T)_i$ is conditionally uniform over $\{M : O_L^T M O_R' = 0\}$, and re-randomizing by $(P, Q) \sim \mathrm{GL}_n(\mathbb{F}_q)^2$ produces $\mathcal{H}_{d-1}$ with **zero statistical error**. $\square$

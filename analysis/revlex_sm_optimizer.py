@@ -309,13 +309,13 @@ def main():
     print("=" * 90)
     verify_empirically()
 
-    print("\n=== 2. Tightened Double-KKM Security Bounds on BipOV-KEM-128 / 192 / 256 ===")
+    print("\n=== 2. Tightened Double-KKM Security Bounds on BiVine-KEM-128 / 192 / 256 ===")
     for name, o, n, k, r_e in [
-        ("BipOV-KEM-128", 46, 138, 88, 38),
-        ("BipOV-KEM-192", 68, 204, 132, 58),
-        ("BipOV-KEM-256", 90, 270, 180, 77),
-        ("BipOV-KEM-256 (if rE=78)", 90, 270, 180, 78),
-        ("BipOV-KEM-256 (if rE=79)", 90, 270, 180, 79),
+        ("BiVine-KEM-128", 46, 138, 88, 38),
+        ("BiVine-KEM-192", 68, 204, 132, 58),
+        ("BiVine-KEM-256", 90, 270, 180, 77),
+        ("BiVine-KEM-256 (if rE=78)", 90, 270, 180, 78),
+        ("BiVine-KEM-256 (if rE=79)", 90, 270, 180, 79),
     ]:
         std_cons, std_full, std_info = support_minors_cost(n, n, k, r_e, 251, quantum=True, max_b=5, max_delta=4)
         best, _ = double_kkm_opt(n, k, r_e, max_b=8)

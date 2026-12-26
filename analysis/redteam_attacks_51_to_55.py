@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Wave-7 Deep Red-Team Suite (Attacks 51–55) on Hardened BipOV-KEM (r_E = 38 / 58 / 79)
-and Patched Full-Masked FO Pass 2 (`crates/bipov-kem/src/masked.rs`):
+Wave-7 Deep Red-Team Suite (Attacks 51–55) on Hardened BiVine-KEM (r_E = 38 / 58 / 79)
+and Patched Full-Masked FO Pass 2 (`crates/bivine-kem/src/masked.rs`):
 
   Attack 51 (Dec-MinRank):  Grover & Classical Hybrid r-Guessing (K -> K - a) + Double-KKM + Block-Lanczos Sweep
   Attack 52 (Dec-BipSS):    EXACT Closed-Form Singular-Determinant Distinguisher Theorem at r = 3:
@@ -9,7 +9,7 @@ and Patched Full-Masked FO Pass 2 (`crates/bipov-kem/src/masked.rs`):
                             (Live empirical verification over F_2 and F_3 + exact asymptotics on F_251!)
   Attack 53 (Dec-BipSS):    Full Corank Stratification (corank = 0..n) & Exact TV / Hellinger Distance at r = 3
   Attack 54 (Dec-BipSS):    Prime-Field Quadratic-Residue / Legendre-Symbol Audit (det M mod 251):
-                            breaks symmetric UOV in 1 determinant vs exact 50/50 parity for bipartite BipOV-KEM!
+                            breaks symmetric UOV in 1 determinant vs exact 50/50 parity for bipartite BiVine-KEM!
   Attack 55 (Side-Channel): Full-Wire 1st-Order TVLA of Patched Masked `Keccak-f[1600]` Chi & `a2b_fp251`
                             (specifically probing cross-terms `(!b0[i1]) & b1[i2]` and `ge0 & d1` across 2,000 traces!)
 """
@@ -112,9 +112,9 @@ def run_attack_51():
     log2_q = math.log2(251)
     bl_shift = math.log2(3.0 / 2.0)  # Block-Lanczos 2M vs Wiedemann 3M (-0.585 bits)
     for name, n_p, K_p, rE_p in [
-        ("BipOV-KEM-128", 138, 88, 38),
-        ("BipOV-KEM-192", 204, 132, 58),
-        ("BipOV-KEM-256 (rE=79)", 270, 180, 79),
+        ("BiVine-KEM-128", 138, 88, 38),
+        ("BiVine-KEM-192", 204, 132, 58),
+        ("BiVine-KEM-256 (rE=79)", 270, 180, 79),
     ]:
         c0_w, _, c0_s, info0 = double_kkm_support_minors_cost(n_p, n_p, K_p, rE_p, 251, max_b=8)
         base_cons = c0_w - bl_shift
@@ -202,9 +202,9 @@ def run_attack_52():
         )
         assert abs(emp_b - th_bip) < 0.015 and abs(emp_u - th_uni) < 0.015
 
-    print("  [52B Asymptotic Sample Complexity on Real BipOV-KEM (F_251, r=3)]:")
+    print("  [52B Asymptotic Sample Complexity on Real BiVine-KEM (F_251, r=3)]:")
     print("       Exact singular bias Delta ~= (1 - q^-1)^... * q^{-(o+1)} => samples N ~= 1/Delta^2 ~= q^{2(o+1)}:")
-    for name, o_p in [("BipOV-KEM-128", 46), ("BipOV-KEM-192", 68), ("BipOV-KEM-256", 90)]:
+    for name, o_p in [("BiVine-KEM-128", 46), ("BiVine-KEM-192", 68), ("BiVine-KEM-256", 90)]:
         # Exact log2(|Delta|) using log1p expansion: Delta = P_uni * (1 - prod_{o+1..2o}(1-q^-i)/prod_{2o+1..3o}(1-q^-i))
         # Dominant term: P_uni * q^{-(o+1)} where P_uni ~= 1 - 1/251 - 1/251^2
         p_uni = 1.0 - 1.0 / 251.0 - 1.0 / (251.0 ** 2)
@@ -256,7 +256,7 @@ def legendre(a, p):
 
 
 def run_attack_54():
-    print("\n=== ATTACK 54 (Dec-BipSS): Legendre-Symbol (det M / 251) Audit — Symmetric UOV vs Bipartite BipOV ===")
+    print("\n=== ATTACK 54 (Dec-BipSS): Legendre-Symbol (det M / 251) Audit — Symmetric UOV vs Bipartite BiVine ===")
     q = 251
     rng = random.Random(5454)
     trials = 2000
@@ -274,8 +274,8 @@ def run_attack_54():
     )
     assert qr_sym == nz_sym
 
-    # 2. Bipartite BipOV at r=2 (o=2, n=4) AND r=3 (o=2, n=6): O_L != O_R breaks M=M^T symmetry!
-    for label, o, r_ratio in [("Bipartite BipOV r=2 (o=2, n=4)", 2, 2), ("Bipartite BipOV r=3 (o=2, n=6)", 2, 3)]:
+    # 2. Bipartite BiVine at r=2 (o=2, n=4) AND r=3 (o=2, n=6): O_L != O_R breaks M=M^T symmetry!
+    for label, o, r_ratio in [("Bipartite BiVine r=2 (o=2, n=4)", 2, 2), ("Bipartite BiVine r=3 (o=2, n=6)", 2, 3)]:
         qr_b, nz_b = 0, 0
         for _ in range(trials):
             d = mat_det(gen_single_bipss_mat(o, q, rng, r_ratio=r_ratio), q)
@@ -387,7 +387,7 @@ def run_attack_55():
 
 def main():
     print("=" * 94)
-    print("WAVE-7 DEEP RED-TEAM SUITE (Attacks 51–55) ON HARDENED BipOV-KEM & PATCHED masked.rs")
+    print("WAVE-7 DEEP RED-TEAM SUITE (Attacks 51–55) ON HARDENED BiVine-KEM & PATCHED masked.rs")
     print("=" * 94)
     run_attack_51()
     run_attack_52()

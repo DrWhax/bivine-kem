@@ -1,6 +1,6 @@
-name = "BipOVProof"
+name = "BiVineProof"
 version = "0.1.0"
-defaultTargets = ["BipOVProof"]
+defaultTargets = ["BiVineProof"]
 
 [[lean_lib]]
-name = "BipOVProof"
+name = "BiVineProof"

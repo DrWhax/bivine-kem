@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Wave-9 Novel Attack Research Suite (Attacks 61–65) on Hardened BipOV-KEM (r_E = 38 / 58 / 79):
+Wave-9 Novel Attack Research Suite (Attacks 61–65) on Hardened BiVine-KEM (r_E = 38 / 58 / 79):
 
   Attack 61 (Dec-BipSS):    Inverse-Matrix / Harmonic Space M^{-1} = span(M_0^{-1}, ..., M_{K-1}^{-1}):
                             proves r=2 collapses into a dual BipSS instance (0% irred / parabolic Burnside
@@ -129,9 +129,9 @@ def run_attack_62():
     # Stacking s vectors y_1..y_s in O_L (normalized to [s_j; e_j]) gives an (s*K) x n matrix
     # of rank <= v = 2o, linear in N_var = s*v unknowns! (Transpose: n x (s*K), rank v, N_var = s*v)
     for name, o_p, n_p, K_p in [
-        ("BipOV-KEM-128", 46, 138, 88),
-        ("BipOV-KEM-192", 68, 204, 132),
-        ("BipOV-KEM-256", 90, 270, 180),
+        ("BiVine-KEM-128", 46, 138, 88),
+        ("BiVine-KEM-192", 68, 204, 132),
+        ("BiVine-KEM-256", 90, 270, 180),
     ]:
         v_p = n_p - o_p
         best_s = (1e9, 0, 0)
@@ -198,7 +198,7 @@ def run_attack_63():
     print(f"  Single `Fp::from_u64` (2^64 mod 251 = {rem}): exact TV = 2^{log2_tv1:.2f} | max |DFT(t)| = 2^{log2_dft1:.2f}")
     # Under product U_{i,l} * V_{j,l} mod 251: multiplicative bias <= (q-1)*max_dft^2? Actually exact convolution on F_251*:
     # Even conservatively bounding product DFT by max_dft^2, summing r_E independent products raises DFT to (max_dft^2)^{r_E}!
-    for name, K_p, rE_p in [("BipOV-KEM-128", 88, 38), ("BipOV-KEM-192", 132, 58), ("BipOV-KEM-256", 180, 79)]:
+    for name, K_p, rE_p in [("BiVine-KEM-128", 88, 38), ("BiVine-KEM-192", 132, 58), ("BiVine-KEM-256", 180, 79)]:
         log2_sum_r = K_p * log2_dft1
         log2_e_entry = (2 * rE_p) * log2_dft1
         print(
@@ -298,7 +298,7 @@ def run_attack_65():
     q = 251
     rng = random.Random(6565)
     o, n, v = 3, 9, 6
-    # Compare K = v = 6 (BipOV-KEM rule K <= v) vs K = v + 1 = 7 (violates rule!)
+    # Compare K = v = 6 (BiVine-KEM rule K <= v) vs K = v + 1 = 7 (violates rule!)
     for K in [v, v + 1]:
         Ms, SL, SR = gen_bipss(o, K, q, rng, r_ratio=3)
         OR_0 = [SR[r][0] for r in range(v)] + [1, 0, 0]
@@ -319,7 +319,7 @@ def run_attack_65():
 
 def main():
     print("=" * 94)
-    print("WAVE-9 NOVEL ATTACK RESEARCH SUITE (Attacks 61–65) ON HARDENED BipOV-KEM (r_E = 38 / 58 / 79)")
+    print("WAVE-9 NOVEL ATTACK RESEARCH SUITE (Attacks 61–65) ON HARDENED BiVine-KEM (r_E = 38 / 58 / 79)")
     print("=" * 94)
     run_attack_61()
     run_attack_62()

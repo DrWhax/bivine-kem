@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Non-Linear Cryptanalysis of the Simultaneous Rank-Relaxed Subspace Problem SRSP(n, o, r_E, T):
-  Given T >= T_info = ceil(2*o*v / (o - r_E)^2) ciphertexts C_1, ..., C_T (e.g. T = 88 for BipOV-KEM-128),
+  Given T >= T_info = ceil(2*o*v / (o - r_E)^2) ciphertexts C_1, ..., C_T (e.g. T = 88 for BiVine-KEM-128),
   find (O_L, O_R) such that rank(O_L^T C_t O_R) <= r_E for all t = 1..T WITHOUT expanding degree-2(r_E+1) minors!
 
 Investigates 4 concrete non-linear approaches:
@@ -9,7 +9,7 @@ Investigates 4 concrete non-linear approaches:
      projection / local search / simulated annealing fails completely unless dim(U cap O_L) > r_E).
   2. Quadratic (Degree-2) & Trilinear (Degree-3) Kernel-Witness Modeling (dropping algebraic
      degree from 2(r_E+1) = 90 all the way down to degree 2 and degree 3!) + exact Macaulay/F4
-     regularity degree & complexity bounds on BipOV-KEM-128 / 192 / 256.
+     regularity degree & complexity bounds on BiVine-KEM-128 / 192 / 256.
   3. Empirical Macaulay XL test on the actual Kernel-Witness system at small scale (o=2, n=4, r_E=1)
      and verification of the exact rank-drop landscape dim(U cap O_L) = d -> rank = min(o, r_E + o - d).
   4. Multi-CT Elimination & Shared-Subspace Coupling analysis.
@@ -23,7 +23,7 @@ import random
 from typing import List, Tuple
 
 from challenge_breaker import (
-    generate_bipov_instance,
+    generate_bivine_instance,
     mat_mul,
     mat_T,
     rref_and_nullspace,
@@ -66,12 +66,12 @@ def test_flat_landscape_theorem() -> None:
     print("           rank(U^T C_t O_R) = min(o, r_E + o - d) generically.")
     print("           Hence the rank objective is 100% FLAT (rank == o, ZERO gradient/signal!) whenever d <= r_E!")
     q = 251
-    o, n, K, r_e = 10, 30, 20, 6  # BipOV-Toy parameters!
-    inst = generate_bipov_instance(o=o, n=n, K=K, r_E=r_e, q=q, seed=91001)
+    o, n, K, r_e = 10, 30, 20, 6  # BiVine-Toy parameters!
+    inst = generate_bivine_instance(o=o, n=n, K=K, r_E=r_e, q=q, seed=91001)
     O_L, O_R, C = inst["O_L"], inst["O_R"], inst["C"]
     rng = random.Random(91002)
 
-    print(f"\n  Testing on BipOV-Toy (o={o}, n={n}, r_E={r_e}): overlap d = dim(U cap O_L) from 0 to {o}:")
+    print(f"\n  Testing on BiVine-Toy (o={o}, n={n}, r_E={r_e}): overlap d = dim(U cap O_L) from 0 to {o}:")
     for d in range(0, o + 1):
         # Construct trial U of dim o sharing exact `d` columns with O_L and (o - d) random columns
         U_cols = [[O_L[r][c] for r in range(n)] for c in range(d)]
@@ -85,12 +85,12 @@ def test_flat_landscape_theorem() -> None:
         signal = "FLAT PLATEAU (NO SIGNAL)" if rk == o else f"BASIN! rank drop = -{o - rk}"
         print(f"    overlap d={d:2d}/{o} -> rank(U^T C O_R) = {rk:2d} (predicted min(o, rE+o-d)={pred:2d}) | {signal}")
 
-    print("\n  Probability of hitting the rank-drop basin (d >= r_E + 1) by random sampling on BipOV-KEM:")
+    print("\n  Probability of hitting the rank-drop basin (d >= r_E + 1) by random sampling on BiVine-KEM:")
     for name, q_p, o_p, n_p, r_p in [
-        ("BipOV-Toy",     251, 10,  30,  6),
-        ("BipOV-KEM-128", 251, 56, 168, 44),
-        ("BipOV-KEM-192", 251, 72, 216, 60),
-        ("BipOV-KEM-256", 251, 96, 288, 80),
+        ("BiVine-Toy",     251, 10,  30,  6),
+        ("BiVine-KEM-128", 251, 56, 168, 44),
+        ("BiVine-KEM-192", 251, 72, 216, 60),
+        ("BiVine-KEM-256", 251, 96, 288, 80),
     ]:
         # Pr[dim(U cap O_L) >= d] ~ q^{-d * (n - 2o + d)} = q^{-d * (o + d)} for n = 3o
         d_min = r_p + 1
@@ -109,10 +109,10 @@ def analyze_kernel_witness_systems() -> None:
     print("    - Fixed-Left / Hybrid:  guessing a entries of S_L or using T >= T_info CTs.")
 
     for name, q_p, o_p, n_p, r_p in [
-        ("BipOV-Toy",     251, 10,  30,  6),
-        ("BipOV-KEM-128", 251, 56, 168, 44),
-        ("BipOV-KEM-192", 251, 72, 216, 60),
-        ("BipOV-KEM-256", 251, 96, 288, 80),
+        ("BiVine-Toy",     251, 10,  30,  6),
+        ("BiVine-KEM-128", 251, 56, 168, 44),
+        ("BiVine-KEM-192", 251, 72, 216, 60),
+        ("BiVine-KEM-256", 251, 96, 288, 80),
     ]:
         v_p = n_p - o_p
         s = o_p - r_p  # kernel dim per CT (12 for L1/L3, 16 for L5)
@@ -171,7 +171,7 @@ def test_small_nonlinear_witness_macaulay() -> None:
     # Let's check exact Macaulay rank at degree 3 (linearizing cubic monomials) for T = 4, 5, 6 CTs!
     q = 251
     o, n, v, K, r_e = 2, 3, 1, 2, 1
-    inst = generate_bipov_instance(o=o, n=n, K=K, r_E=r_e, q=q, seed=92001)
+    inst = generate_bivine_instance(o=o, n=n, K=K, r_E=r_e, q=q, seed=92001)
     O_L, O_R, Ms = inst["O_L"], inst["O_R"], inst["Ms"]
     rng = random.Random(92002)
 
@@ -225,7 +225,7 @@ def main() -> None:
     analyze_kernel_witness_systems()
     test_small_nonlinear_witness_macaulay()
     print("\n" + "=" * 110)
-    print("VERDICT ON NON-LINEAR SRSP (T ~ 88 CIPHERTEXTS) AGAINST BipOV-KEM-128:")
+    print("VERDICT ON NON-LINEAR SRSP (T ~ 88 CIPHERTEXTS) AGAINST BiVine-KEM-128:")
     print("  1. Alternating/Local-Search over F_251: BLOCKED by exact Flat-Landscape Barrier (rank == o everywhere")
     print("     outside a 2^-36,230 basin where dim(U cap O_L) >= 45). Zero finite-field gradient.")
     print("  2. Kernel-Witness Gröbner/XL (dropping degree 90 -> degree 2 or 3): Adding per-CT kernel witnesses")

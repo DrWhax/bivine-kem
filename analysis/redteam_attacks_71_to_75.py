@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Wave-11 Deep Attack-Optimization Suite (Attacks 71–75) on Dec-MinRank (`BipOV-KEM-128 / 192 / 256`):
+Wave-11 Deep Attack-Optimization Suite (Attacks 71–75) on Dec-MinRank (`BiVine-KEM-128 / 192 / 256`):
 
   Attack 71: Coupled / Non-Product Double-KKM & Affine-Truncation Audit (empirically testing
              whether non-product per-monomial Colex subsets beat Cartesian Double-KKM on b=2!)
@@ -271,9 +271,9 @@ def run_attack_72():
     print("\n=== ATTACK 72 (MinRank Opt!): PARTIAL-SYZYGY REVLEX DOUBLE-KKM + BLOCK-LANCZOS ===")
     bl_shift = math.log2(3.0 / 2.0)
     for name, n_p, K_p, rE_p in [
-        ("BipOV-KEM-128", 138, 88, 38),
-        ("BipOV-KEM-192", 204, 132, 58),
-        ("BipOV-KEM-256 (rE=79)", 270, 180, 79),
+        ("BiVine-KEM-128", 138, 88, 38),
+        ("BiVine-KEM-192", 204, 132, 58),
+        ("BiVine-KEM-256 (rE=79)", 270, 180, 79),
     ]:
         cw0, _, cs0, inf0 = double_kkm_support_minors_cost(n_p, n_p, K_p, rE_p, 251, max_b=8)
         base_bl = cw0 - bl_shift
@@ -295,10 +295,10 @@ def run_attack_73():
     print("  Annihilating col 0 of all K matrices leaves m_eff = n - K rows with effective rank r_E - 1:")
     bl_shift = math.log2(3.0 / 2.0)
     for name, n_p, K_p, rE_p in [
-        ("BipOV-Toy (n=30,K=20,rE=6)", 30, 20, 6),
-        ("BipOV-KEM-128 (n=138,K=88,rE=38)", 138, 88, 38),
-        ("BipOV-KEM-192 (n=204,K=132,rE=58)", 204, 132, 58),
-        ("BipOV-KEM-256 (n=270,K=180,rE=79)", 270, 180, 79),
+        ("BiVine-Toy (n=30,K=20,rE=6)", 30, 20, 6),
+        ("BiVine-KEM-128 (n=138,K=88,rE=38)", 138, 88, 38),
+        ("BiVine-KEM-192 (n=204,K=132,rE=58)", 204, 132, 58),
+        ("BiVine-KEM-256 (n=270,K=180,rE=79)", 270, 180, 79),
     ]:
         cw0, _, cs0, inf0 = double_kkm_support_minors_cost(n_p, n_p, K_p, rE_p, 251, max_b=8)
         base_bl = cw0 - bl_shift
@@ -323,9 +323,9 @@ def run_attack_74():
     print("  For every (col, S) with col not in S, contracting W_col (m x kp) * V_{col,S} (kp x L) is a dense GEMM")
     print("  with L >> kp EVEN AT B = 1 (O(M) RAM!), realizing Fast-MM speedups on `std` Support-Minors:")
     for name, n_p, K_p, rE_p in [
-        ("BipOV-KEM-128", 138, 88, 38),
-        ("BipOV-KEM-192", 204, 132, 58),
-        ("BipOV-KEM-256 (rE=79)", 270, 180, 79),
+        ("BiVine-KEM-128", 138, 88, 38),
+        ("BiVine-KEM-192", 204, 132, 58),
+        ("BiVine-KEM-256 (rE=79)", 270, 180, 79),
     ]:
         kp = K_p + 1
         cw, cg, cs, inf = double_kkm_support_minors_cost(n_p, n_p, K_p, rE_p, 251, max_b=8)
@@ -348,9 +348,9 @@ def run_attack_74():
 def run_attack_75():
     print("\n=== ATTACK 75 (Sensitivity): Hardened L1/L3/L5 Margin Curve under Sharpest Partial-Syz Double-KKM + BL ===")
     for name, n_p, K_p, rE_p, target in [
-        ("BipOV-KEM-128", 138, 88, 38, 128),
-        ("BipOV-KEM-192", 204, 132, 58, 192),
-        ("BipOV-KEM-256", 270, 180, 79, 256),
+        ("BiVine-KEM-128", 138, 88, 38, 128),
+        ("BiVine-KEM-192", 204, 132, 58, 192),
+        ("BiVine-KEM-256", 270, 180, 79, 256),
     ]:
         row = []
         for dr in [-1, 0, +1]:
@@ -362,7 +362,7 @@ def run_attack_75():
 
 def main():
     print("=" * 96)
-    print("WAVE-11 ATTACK-OPTIMIZATION SUITE (Attacks 71–75) ON HARDENED BipOV-KEM (r_E = 38 / 58 / 79)")
+    print("WAVE-11 ATTACK-OPTIMIZATION SUITE (Attacks 71–75) ON HARDENED BiVine-KEM (r_E = 38 / 58 / 79)")
     print("=" * 96)
     run_attack_71()
     run_attack_72()

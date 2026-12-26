@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Novel Cryptanalysis Suite — Avenues 1 through 4 for Standalone BipOV-KEM.
+Novel Cryptanalysis Suite — Avenues 1 through 4 for Standalone BiVine-KEM.
 
 Implements genuine mathematical + empirical red-team experiments across 4 novel
 attack surfaces targeting Unstructured Bipartite Secret Subspace + MinRank:
@@ -19,14 +19,14 @@ attack surfaces targeting Unstructured Bipartite Secret Subspace + MinRank:
     3A: NOVEL Multi-Ciphertext Compound-Matrix Key-Recovery Attack:
         Since rank(O_L^T C_t O_R) <= r_E, EVERY ciphertext annihilates (wedge^{r_E+1} O_L) x (wedge^{r_E+1} O_R)
         under (wedge^{r_E+1} C_t)! Demonstrates ACTUAL end-to-end key recovery from ciphertexts ALONE at r_E=1,
-        then evaluates exact complexity on BipOV-KEM-128/192/256.
+        then evaluates exact complexity on BiVine-KEM-128/192/256.
     3B: Appended-Pencil Dual MinRank [M_0 x | ... | M_{K-1} x | C x] rank-parity audit.
 
   AVENUE 4 — Non-Commutative Rank / Operator Scaling / Shrunk-Subspace Theory:
     4A: Empirical Wong / Ivanyos-Qiao-Subrahmanyam blow-up rank test (M tensor I_d for d=1,2,3)
         at r = 1.75 (shrunk!), r = 2.0, r = 2.5, r = 3.0.
     4B: Exact Grassmannian probability optimization of Hybrid Random-Restriction + IQS Shrunk-Subspace
-        attack on BipOV-KEM-128 / 192 / 256 (classical & Grover quantum).
+        attack on BiVine-KEM-128 / 192 / 256 (classical & Grover quantum).
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ from typing import List, Optional, Tuple
 from challenge_breaker import (
     charpoly_via_krylov,
     det_small,
-    generate_bipov_instance,
+    generate_bivine_instance,
     inv_mod,
     mat_inv,
     mat_mul,
@@ -110,8 +110,8 @@ def run_avenue_1() -> None:
         bip_roots, uni_roots = 0, 0
         rng = random.Random(1000 + o * 100 + n)
         for s in range(N):
-            # BipOV sample
-            inst = generate_bipov_instance(o=o, n=n, K=K, r_E=1, q=q, seed=10000 + s * 7 + n)
+            # BiVine sample
+            inst = generate_bivine_instance(o=o, n=n, K=K, r_E=1, q=q, seed=10000 + s * 7 + n)
             m0i = mat_inv(inst["Ms"][0], q)
             if m0i is not None:
                 W = mat_mul(m0i, inst["Ms"][1], q)
@@ -141,8 +141,8 @@ def run_avenue_1() -> None:
         z = (p_b - p_u) / se
         verdict = "STRONG DISTINGUISHER!" if abs(z) > 3.5 else "INDISTINGUISHABLE (|z| < 3.5)"
         print(
-            f"  o={o} n={n:2d} (r={n/o:.2f}) | irred: BipOV={p_b:.3f} vs Unif={p_u:.3f} (z={z:+5.2f}) | "
-            f"mean_roots: BipOV={bip_roots/N:.2f} vs Unif={uni_roots/N:.2f} | {verdict}"
+            f"  o={o} n={n:2d} (r={n/o:.2f}) | irred: BiVine={p_b:.3f} vs Unif={p_u:.3f} (z={z:+5.2f}) | "
+            f"mean_roots: BiVine={bip_roots/N:.2f} vs Unif={uni_roots/N:.2f} | {verdict}"
         )
 
     # --- D2: Pencil Singularity & Corank-2 Spectrum over small q=7 (amplifies any q^{-1}/q^{-2} bias!) ---
@@ -154,7 +154,7 @@ def run_avenue_1() -> None:
         rng = random.Random(2000 + n)
         b_c1 = b_c2 = u_c1 = u_c2 = 0
         for s in range(N_s):
-            inst = generate_bipov_instance(o=o, n=n, K=K, r_E=1, q=q_s, seed=20000 + s * 11 + n)
+            inst = generate_bivine_instance(o=o, n=n, K=K, r_E=1, q=q_s, seed=20000 + s * 11 + n)
             M0, M1 = inst["Ms"][0], inst["Ms"][1]
             U0, U1 = gen_uniform_matrices(n, 2, q_s, rng)
             for lam in range(q_s):
@@ -191,7 +191,7 @@ def run_avenue_1() -> None:
         hist_u = [0] * q_t
         cnt_b = cnt_u = 0
         for s in range(N_t):
-            inst = generate_bipov_instance(o=o, n=n, K=K, r_E=1, q=q_t, seed=30000 + s * 13 + n)
+            inst = generate_bivine_instance(o=o, n=n, K=K, r_E=1, q=q_t, seed=30000 + s * 13 + n)
             m0i = mat_inv(inst["Ms"][0], q_t)
             if m0i is not None:
                 W1 = mat_mul(inst["Ms"][1], m0i, q_t)
@@ -214,7 +214,7 @@ def run_avenue_1() -> None:
         chi2_u = sum((c - exp_u) ** 2 / exp_u for c in hist_u)
         print(
             f"  o={o} n={n} (r={n/o:.2f}) | chi2 vs uniform (df=10, crit99=23.2): "
-            f"BipOV={chi2_b:5.2f} (N={cnt_b}) | Unif={chi2_u:5.2f} (N={cnt_u})"
+            f"BiVine={chi2_b:5.2f} (N={cnt_b}) | Unif={chi2_u:5.2f} (N={cnt_u})"
         )
 
     # --- D4: True Associative Subalgebra Closure dim(F_q[W_1, ..., W_{K-1}]) vs Uniform ---
@@ -261,7 +261,7 @@ def run_avenue_1() -> None:
 
     for o, n in [(3, 6), (4, 8), (3, 8), (3, 9), (4, 12)]:
         K = max(3, n - o)
-        inst = generate_bipov_instance(o=o, n=n, K=K, r_E=1, q=q_a, seed=40000 + o * 100 + n)
+        inst = generate_bivine_instance(o=o, n=n, K=K, r_E=1, q=q_a, seed=40000 + o * 100 + n)
         m0i = mat_inv(inst["Ms"][0], q_a)
         assert m0i is not None
         Ws = [mat_mul(m0i, inst["Ms"][i], q_a) for i in range(1, K)]
@@ -277,7 +277,7 @@ def run_avenue_1() -> None:
         parabolic_dim = n * n - o * (n - o)
         verdict = "100% POLY-TIME DISTINGUISHER (PARABOLIC TRAP!)" if dim_bip < n * n else "FULL MATRIX ALGEBRA M_n (IMMUNE!)"
         print(
-            f"  o={o} n={n:2d} (r={n/o:.2f}) | dim_BipOV={dim_bip:3d} vs dim_Unif={dim_uni:3d} / n^2={n*n:3d} "
+            f"  o={o} n={n:2d} (r={n/o:.2f}) | dim_BiVine={dim_bip:3d} vs dim_Unif={dim_uni:3d} / n^2={n*n:3d} "
             f"(parabolic={parabolic_dim:3d}) | {verdict}"
         )
         if n == 2 * o:
@@ -349,7 +349,7 @@ def run_avenue_2() -> None:
     print("=" * 110)
 
     # --- 2A: Exact Weyl/Pieri scan over ALL partitions + Hybrid specialization g >= 0 ---
-    print("\n[2A] Exact General Schur-Functor & Hybrid Specialization Scan on BipOV-KEM-128 / 192 / 256")
+    print("\n[2A] Exact General Schur-Functor & Hybrid Specialization Scan on BiVine-KEM-128 / 192 / 256")
     # Build candidate partition library: all pure exterior (1^d), pure symmetric (d),
     # hooks (a, 1^b), and all partitions of size <= 10, plus larger exteriors up to 20.
     cand_parts_set = set()
@@ -364,9 +364,9 @@ def run_avenue_2() -> None:
     cand_parts = sorted(cand_parts_set, key=lambda p: (sum(p), len(p), p))
 
     for name, q, o, n, K in [
-        ("BipOV-KEM-128", 251, 56, 168, 112),
-        ("BipOV-KEM-192", 251, 72, 216, 144),
-        ("BipOV-KEM-256", 251, 96, 288, 192),
+        ("BiVine-KEM-128", 251, 56, 168, 112),
+        ("BiVine-KEM-192", 251, 72, 216, 144),
+        ("BiVine-KEM-256", 251, 96, 288, 192),
     ]:
         v = n - o
         log2q = math.log2(q)
@@ -443,7 +443,7 @@ def run_avenue_2() -> None:
     thresh_12 = math.ceil(((v_w + 1) ** 2) / 2)
 
     for K_w in [v_w, thresh_12 - 2, thresh_12, thresh_12 + 2]:
-        inst = generate_bipov_instance(o=o_w, n=n_w, K=K_w, r_E=1, q=q_w, seed=50000 + K_w)
+        inst = generate_bivine_instance(o=o_w, n=n_w, K=K_w, r_E=1, q=q_w, seed=50000 + K_w)
         # Restrict M_i to first mL rows (cols of O_L: first column of S_L + e_0) and first mR cols (first 2 cols of O_R)
         rows = []
         for Mi in inst["Ms"]:
@@ -521,7 +521,7 @@ def run_avenue_3() -> None:
     num_vars = num_p * num_p  # 10 * 10 = 100 unknowns!
 
     for K_ct in [3, 6]:
-        inst = generate_bipov_instance(o=o, n=n, K=K_ct, r_E=r_e, q=q, seed=60001 + K_ct)
+        inst = generate_bivine_instance(o=o, n=n, K=K_ct, r_E=r_e, q=q, seed=60001 + K_ct)
         O_L, O_R, Ms = inst["O_L"], inst["O_R"], inst["Ms"]
         rng = random.Random(60002 + K_ct)
 
@@ -564,11 +564,11 @@ def run_avenue_3() -> None:
         if K_ct >= 6:
             assert recovered, "Expected exact unique Plucker key recovery at K=6!"
 
-    print("\n[3B] Exact Scaling of Multi-Ciphertext Compound-Matrix Attack on Production BipOV-KEM:")
+    print("\n[3B] Exact Scaling of Multi-Ciphertext Compound-Matrix Attack on Production BiVine-KEM:")
     for name, o_p, n_p, r_p in [
-        ("BipOV-KEM-128", 56, 168, 44),
-        ("BipOV-KEM-192", 72, 216, 60),
-        ("BipOV-KEM-256", 96, 288, 80),
+        ("BiVine-KEM-128", 56, 168, 44),
+        ("BiVine-KEM-192", 72, 216, 60),
+        ("BiVine-KEM-256", 96, 288, 80),
     ]:
         v_p = n_p - o_p
         # Unknowns = C(v + rE + 1, rE + 1)^2; data needed T >= unknowns; solve cost ~ unknowns^2!
@@ -597,10 +597,10 @@ def run_avenue_4() -> None:
         ("r=1.75 SHRUNK (2o > n!)", 4, 7),
         ("r=2.00 BOUNDARY (2o = n)", 4, 8),
         ("r=2.50 INTERMEDIATE",     4, 10),
-        ("r=3.00 BipOV DESIGN",     4, 12),
+        ("r=3.00 BiVine DESIGN",     4, 12),
     ]:
         K = n - o
-        inst = generate_bipov_instance(o=o, n=n, K=K, r_E=1, q=q, seed=71000 + n)
+        inst = generate_bivine_instance(o=o, n=n, K=K, r_E=1, q=q, seed=71000 + n)
         Ms = inst["Ms"]
         rks = []
         for d in [1, 2, 3]:
@@ -624,7 +624,7 @@ def run_avenue_4() -> None:
         print(f"  {label:<26} | o={o} n={n:2d} | {'  '.join(rks):<30} | {verdict}")
 
     # --- 4B: Exact Grassmannian Complexity of Hybrid Random-Restriction + IQS Shrunk-Subspace Attack ---
-    print("\n[4B] Exact Hybrid Random-Restriction + IQS Shrunk-Subspace Attack on BipOV-KEM-128 / 192 / 256")
+    print("\n[4B] Exact Hybrid Random-Restriction + IQS Shrunk-Subspace Attack on BiVine-KEM-128 / 192 / 256")
     # Restrict rows to a random m-dim subspace A <= F_q^n and columns to a random m-dim subspace B <= F_q^n.
     # For fixed o-dim O_L, the probability that dim(A cap O_L) >= d1 is:
     #   Pr[dim(A cap O_L) >= d1] ~ q^{-d1 * (n - o - m + d1)} = q^{-d1 * (v - m + d1)}   (when v - m + d1 > 0, else 1).
@@ -633,9 +633,9 @@ def run_avenue_4() -> None:
     #   nc-rank(A^T M B) <= 2m - (d1 + d2) <= m - 1 < m!).
     # Note: we ALSO check the Kipnis-Shamir boundary d1 + d2 == m (when m >= 2)!
     for name, q_p, o_p, n_p in [
-        ("BipOV-KEM-128", 251, 56, 168),
-        ("BipOV-KEM-192", 251, 72, 216),
-        ("BipOV-KEM-256", 251, 96, 288),
+        ("BiVine-KEM-128", 251, 56, 168),
+        ("BiVine-KEM-192", 251, 72, 216),
+        ("BiVine-KEM-256", 251, 96, 288),
     ]:
         v_p = n_p - o_p
         log2q = math.log2(q_p)

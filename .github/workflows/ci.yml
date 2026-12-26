@@ -19,7 +19,7 @@ jobs:
           components: clippy
           targets: wasm32-unknown-unknown
       - name: Clippy (-D warnings, parallel + std + alloc + pure no_std zero-alloc + wasm32)
-        working-directory: crates/bipov-kem
+        working-directory: crates/bivine-kem
         run: |
           cargo clippy --all-targets -- -D warnings
           cargo clippy --lib --no-default-features -- -D warnings
@@ -27,7 +27,7 @@ jobs:
           cargo clippy --lib --no-default-features --features std -- -D warnings
           cargo check --lib --no-default-features --target wasm32-unknown-unknown
       - name: Release unit & integration tests (parallel + std-only + pure no_std zero-alloc)
-        working-directory: crates/bipov-kem
+        working-directory: crates/bivine-kem
         run: |
           cargo test --release
           cargo test --release --lib --no-default-features --features std
@@ -40,16 +40,16 @@ jobs:
             python3 scripts/audit_asm.py
           fi
       - name: Verify NIST-style KAT vectors
-        working-directory: crates/bipov-kem
+        working-directory: crates/bivine-kem
         run: cargo run --release --example gen_kat -- --verify
-      - name: Verify 11-tier BipOV-Challenge ladder
-        working-directory: crates/bipov-kem
+      - name: Verify 11-tier BiVine-Challenge ladder
+        working-directory: crates/bivine-kem
         run: cargo run --release --example challenge_ladder -- --verify-manifest
       - name: Run Avenue 5 Plucker/Bilateral audit
-        working-directory: crates/bipov-kem
+        working-directory: crates/bivine-kem
         run: cargo run --release --example novel_attack_avenue5
       - name: Verify offline inlean Rust-Lean equivalence crate (21 primitives)
-        working-directory: crates/bipov-inlean
+        working-directory: crates/bivine-inlean
         env:
           INLEAN_OFFLINE: "1"
         run: |

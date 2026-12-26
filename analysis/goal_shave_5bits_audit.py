@@ -195,7 +195,7 @@ def verify_live_contraction_first_gemm():
 # PART 2: Complete Bit-Shaving Summary Table across L1 / L3 / L5
 # ============================================================================
 def print_complete_ledger():
-    print("\n=== PART 2: EXACT BIT-SHAVING LEDGER (BipOV-KEM-128 / 192 / 256, Hardened r_E = 38 / 58 / 79) ===")
+    print("\n=== PART 2: EXACT BIT-SHAVING LEDGER (BiVine-KEM-128 / 192 / 256, Hardened r_E = 38 / 58 / 79) ===")
     bl_shift = math.log2(3.0 / 2.0)
     bw1_shift = math.log2(3.0 / 1.0)
     print("  Attack Stage / Optimization                                |   L1 (128)  |   L3 (192)  |   L5 (256)  | Shave vs Bardet std")

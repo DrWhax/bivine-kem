@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Wave-6 Deep Red-Team Suite (Attacks 46–50) on Hardened BipOV-KEM (r_E = 38 / 58 / 79)
-and Patched Full-Masked FO Pass 2 (`crates/bipov-kem/src/masked.rs`):
+Wave-6 Deep Red-Team Suite (Attacks 46–50) on Hardened BiVine-KEM (r_E = 38 / 58 / 79)
+and Patched Full-Masked FO Pass 2 (`crates/bivine-kem/src/masked.rs`):
 
   Attack 46 (Dec-MinRank):  Multi-Target PK-Amortized Support-Minors (`A_PK` vs `A_CT` Schur/Left-Nullspace)
   Attack 47 (Dec-BipSS):    Landsberg–Ottaviani Koszul Flattening K_1(T) & Compound Pencil Λ^2(M) (r=2 vs r=3)
@@ -166,7 +166,7 @@ def run_attack_46():
     print(f"       a {left_null_pk} x {cols_ct} CT-ONLY system for EVERY ciphertext under the same PK!")
     assert left_null_pk >= cols_ct - 1 and rk_full == cols_pk + cols_ct - 1
 
-    # Now check whether left_null_pk >= cols_ct holds at REAL BipOV-KEM b=4..8!
+    # Now check whether left_null_pk >= cols_ct holds at REAL BiVine-KEM b=4..8!
     # At degree b: cols_total = C(K+b, b) * C(n', r), cols_PK = C(K+b-1, b) * C(n', r)
     # Wait: rows <= cols_total (in fact Macaulay is square/slightly overdetermined: rows ~= cols_total!)
     # And the CT-only block has cols_CT = C(K+b-1, b-1) * C(n', r) = (b / (K+b)) * cols_total!
@@ -174,11 +174,11 @@ def run_attack_46():
     #   1) Computing W costs dense LU/QR on A_PK of size M x ((K/(K+b))*M) = O(M^omega) >> O(M^2)!
     #   2) Even AFTER paying M^omega, W is DENSE of size (b/(K+b)*M) x M, so projecting A_CT
     #      and solving the dense (b/(K+b)*M) x (b/(K+b)*M) system STILL costs ((b/(K+b))*M)^omega!
-    print("  [46B Real BipOV-KEM Multi-Target Amortization Barrier (Double-KKM optimal b)]:")
+    print("  [46B Real BiVine-KEM Multi-Target Amortization Barrier (Double-KKM optimal b)]:")
     for name, n_p, K_p, rE_p in [
-        ("BipOV-KEM-128", 138, 88, 38),
-        ("BipOV-KEM-192", 204, 132, 58),
-        ("BipOV-KEM-256 (rE=79)", 270, 180, 79),
+        ("BiVine-KEM-128", 138, 88, 38),
+        ("BiVine-KEM-192", 204, 132, 58),
+        ("BiVine-KEM-256 (rE=79)", 270, 180, 79),
     ]:
         c_wied, _, _, best = double_kkm_support_minors_cost(n_p, n_p, K_p, rE_p, 251, max_b=8)
         b_opt, _np_eff, _t_used, _kp, logm = best
@@ -283,9 +283,9 @@ def run_attack_48():
     print("\n=== ATTACK 48 (Dec-MinRank): Two-Sided Asymmetric Rectangular Double-KKM (n'_L x n'_R) ===")
     print("  Testing whether projecting BOTH rows (n'_L < n) and cols (n'_R < n) beats 1-sided Double-KKM:")
     for name, n_p, K_p, rE_p in [
-        ("BipOV-KEM-128", 138, 88, 38),
-        ("BipOV-KEM-192", 204, 132, 58),
-        ("BipOV-KEM-256 (rE=79)", 270, 180, 79),
+        ("BiVine-KEM-128", 138, 88, 38),
+        ("BiVine-KEM-192", 204, 132, 58),
+        ("BiVine-KEM-256 (rE=79)", 270, 180, 79),
     ]:
         # Baseline 1-sided Double-KKM (m_rows = n_p) + Block-Lanczos (-0.585 bits)
         c1_wied, _, c1_std, b1 = double_kkm_support_minors_cost(n_p, n_p, K_p, rE_p, 251, max_b=8)
@@ -545,7 +545,7 @@ def run_attack_50():
 
 def main():
     print("=" * 94)
-    print("WAVE-6 DEEP RED-TEAM SUITE (Attacks 46–50) ON HARDENED BipOV-KEM & PATCHED masked.rs")
+    print("WAVE-6 DEEP RED-TEAM SUITE (Attacks 46–50) ON HARDENED BiVine-KEM & PATCHED masked.rs")
     print("=" * 94)
     run_attack_46()
     run_attack_47()

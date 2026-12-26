@@ -2,12 +2,12 @@
 """
 Wave-14 Deep Systems, Constant-Time, Fault-Tolerance & Implementation Audit (Attacks 86–90):
 
-  Attack 86 (CT / ASM):    Automated Source + ARM64 Assembly Audit across all `crates/bipov-kem/src/*.rs`
+  Attack 86 (CT / ASM):    Automated Source + ARM64 Assembly Audit across all `crates/bivine-kem/src/*.rs`
                            (zero hardware divisions, zero secret-path `s_rej` reconstruction in `decaps_masked_dfa`,
                            zero lookup-table indexing by secret, zero C FFI / external deps).
   Attack 87 (Side-Channel): REAL FINDING & PATCH! Caught `verify_share_mac_ct()` reconstructing plaintext
                            `s_rej_tmp = s_rej0 ^ s_rej1` twice per decaps! Patched via `verify_share_mac_masked()`
-                           using `MaskedShake256("BipOV-SREJ-MAC")` + zero-syndrome check & `share_barrier` in
+                           using `MaskedShake256("BiVine-SREJ-MAC")` + zero-syndrome check & `share_barrier` in
                            `refresh_shares()` — now ZERO plaintext `s_rej` exists anywhere in `decaps_masked_dfa`!
   Attack 88 (Multi-Fault): Quantified 1-glitch (`0%` escape across all 8 DFA fault classes) vs 2-glitch
                            synchronized laser-fault model across Layers 1–4.
@@ -23,12 +23,12 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SRC_DIR = os.path.join(ROOT, "crates", "bipov-kem", "src")
+SRC_DIR = os.path.join(ROOT, "crates", "bivine-kem", "src")
 
 
 def run_attack_86():
     print("\n=== ATTACK 86 (CT / Source + Cargo): Zero-Dep, Zero-FFI, Secret-Hygiene Audit ===")
-    cargo_toml = open(os.path.join(ROOT, "crates", "bipov-kem", "Cargo.toml")).read()
+    cargo_toml = open(os.path.join(ROOT, "crates", "bivine-kem", "Cargo.toml")).read()
     # Verify zero external dependencies (no [dependencies] section or empty)
     dep_lines = []
     if "[dependencies]" in cargo_toml:
@@ -110,7 +110,7 @@ def run_attack_89():
 def run_attack_90():
     print("\n=== ATTACK 90 (Live Hardware Timing): Compiled Release `dudect` Welch's t-test ===")
     res = subprocess.run(
-        ["cargo", "run", "--release", "--manifest-path", os.path.join(ROOT, "crates", "bipov-kem", "Cargo.toml"), "--", "--dudect"],
+        ["cargo", "run", "--release", "--manifest-path", os.path.join(ROOT, "crates", "bivine-kem", "Cargo.toml"), "--", "--dudect"],
         capture_output=True,
         text=True,
         check=True,

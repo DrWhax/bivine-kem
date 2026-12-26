@@ -113,7 +113,7 @@ def run_attack_67():
     print("  2) Quantum-Walk MITM on C - M(r_L) = M(r_R) + E:")
     print("     Cannot hash-collide M(r_L) and M(r_R) without annihilating unknown rank-r_E noise E;")
     print("     finding even ONE vector in ker(E) has density q^{-r_E} -> BBBV lower bound Omega(q^{r_E/2}):")
-    for name, K_p, rE_p in [("BipOV-KEM-128", 88, 38), ("BipOV-KEM-192", 132, 58), ("BipOV-KEM-256 (rE=79)", 180, 79)]:
+    for name, K_p, rE_p in [("BiVine-KEM-128", 88, 38), ("BiVine-KEM-192", 132, 58), ("BiVine-KEM-256 (rE=79)", 180, 79)]:
         grover_ker = 0.5 * rE_p * log2_q
         # Even if attacker somehow knew ker(E), Ambainis element-distinctness on r_L, r_R takes q^{K/3} > q^{r_E/2}!
         qw_mitm_r = (K_p / 3.0) * log2_q
@@ -189,9 +189,9 @@ def run_attack_68():
     bl_shift = math.log2(3.0 / 2.0)
     print("  Tier                  | Double-KKM+BL | Std SM (Wied) | Direct Minors |  KS (1-vec d_reg)   | Bilinear UV-XL (d_reg)")
     for name, n_p, K_p, rE_p in [
-        ("BipOV-KEM-128", 138, 88, 38),
-        ("BipOV-KEM-192", 204, 132, 58),
-        ("BipOV-KEM-256 (rE=79)", 270, 180, 79),
+        ("BiVine-KEM-128", 138, 88, 38),
+        ("BiVine-KEM-192", 204, 132, 58),
+        ("BiVine-KEM-256 (rE=79)", 270, 180, 79),
     ]:
         cw, _, cs, _ = double_kkm_support_minors_cost(n_p, n_p, K_p, rE_p, 251, max_b=8)
         c_kkm_bl = cw - bl_shift
@@ -307,7 +307,7 @@ def run_attack_70():
 
 def main():
     print("=" * 94)
-    print("WAVE-10 DEEP RED-TEAM SUITE (Attacks 66–70 — 70-ATTACK MILESTONE) ON BipOV-KEM & masked.rs")
+    print("WAVE-10 DEEP RED-TEAM SUITE (Attacks 66–70 — 70-ATTACK MILESTONE) ON BiVine-KEM & masked.rs")
     print("=" * 94)
     run_attack_66()
     run_attack_67()

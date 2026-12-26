@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 r"""
-Wave-4 Deep Red-Team Suite (Attacks 37-40) Against Hardened BipOV-KEM (r_E = 38 / 58 / 79):
+Wave-4 Deep Red-Team Suite (Attacks 37-40) Against Hardened BiVine-KEM (r_E = 38 / 58 / 79):
 
   Attack 37 (Dec-MinRank):   b=2 Veronese Rank-1 Nullspace Linearization — BREAKS the
                              Monotone Nullity / Eagon-Northcott barrier H_2 > 1 on small
@@ -12,7 +12,7 @@ Wave-4 Deep Red-Team Suite (Attacks 37-40) Against Hardened BipOV-KEM (r_E = 38 
   Attack 39 (Dec-BipSS):     SL_n x SL_n-Covariant Jordan Triple Product M_i M_j^{-1} M_k
                              span closure & alternating triple rank audit (destroys r=2 from
                              just K=3 matrices; tests r=3 vs Uniform).
-  Attack 40 (Dec-MinRank):   Hardened BipOV-KEM-128 / 192 / 256 (r_E=79) Full Re-Attack:
+  Attack 40 (Dec-MinRank):   Hardened BiVine-KEM-128 / 192 / 256 (r_E=79) Full Re-Attack:
                              Double-KKM (b=1..14, a=0..16, delta=0..3) + Montgomery Block-Lanczos
                              (2(r+1)M^2, -0.585 bits vs Wiedemann 3(r+1)M^2) + GEMM.
 """
@@ -98,12 +98,12 @@ def run_attack_37():
     print(f"  [37A Empirical BREAK of H_2 > 1] n={n}, K={K}, rE={r_e}, n'={np}: Full b=2 FAILS (H_2={d_null} > 1)!")
     print(f"       Veronese rank-1 nullspace linearization solved in {len(pair_list)} vars (rk={rk_q}/15, ZERO b=3!) -> EXACT r!")
 
-    # 37B: Check H_b 1 column below threshold on hardened BipOV-KEM-128 / 192 / 256!
+    # 37B: Check H_b 1 column below threshold on hardened BiVine-KEM-128 / 192 / 256!
     print("  [37B Asymptotic Barrier on Hardened L1/L3/L5] (1 col below integer b-threshold):")
     for name, n_p, K_p, rE_p, b_p, np_below in [
-        ("BipOV-KEM-128", 138, 88, 38, 3, 55),
-        ("BipOV-KEM-192", 204, 132, 58, 4, 83),
-        ("BipOV-KEM-256 (rE=79)", 270, 180, 79, 5, 114),
+        ("BiVine-KEM-128", 138, 88, 38, 3, 55),
+        ("BiVine-KEM-192", 204, 132, 58, 4, 83),
+        ("BiVine-KEM-256 (rE=79)", 270, 180, 79, 5, 114),
     ]:
         hb = kkm_hb([(np_below, rE_p + 1)], n_p, K_p + 1, b_p)
         log_h = math.log2(hb)
@@ -195,15 +195,15 @@ def run_attack_39():
 
 
 # ============================================================================
-# ATTACK 40: Hardened BipOV-KEM Full Re-Attack (Double-KKM + Hybrid + Block-Lanczos)
+# ATTACK 40: Hardened BiVine-KEM Full Re-Attack (Double-KKM + Hybrid + Block-Lanczos)
 # ============================================================================
 def run_attack_40():
-    print("\n=== ATTACK 40 (Dec-MinRank): Full Re-Attack on Hardened BipOV-KEM (Block-Lanczos + Double-KKM + Hybrid) ===")
+    print("\n=== ATTACK 40 (Dec-MinRank): Full Re-Attack on Hardened BiVine-KEM (Block-Lanczos + Double-KKM + Hybrid) ===")
     log2q = math.log2(251)
     for name, o, n, K, rE in [
-        ("BipOV-KEM-128", 46, 138, 88, 38),
-        ("BipOV-KEM-192", 68, 204, 132, 58),
-        ("BipOV-KEM-256 (rE=79)", 90, 270, 180, 79),
+        ("BiVine-KEM-128", 46, 138, 88, 38),
+        ("BiVine-KEM-192", 68, 204, 132, 58),
+        ("BiVine-KEM-256 (rE=79)", 90, 270, 180, 79),
     ]:
         best_lanczos = (1e9, None)
         best_wied = (1e9, None)
@@ -291,7 +291,7 @@ def run_attack_40():
 
 def main():
     print("=" * 90)
-    print("WAVE-4 RED-TEAM SUITE (Attacks 37-40) ON HARDENED BipOV-KEM (r_E = 38 / 58 / 79)")
+    print("WAVE-4 RED-TEAM SUITE (Attacks 37-40) ON HARDENED BiVine-KEM (r_E = 38 / 58 / 79)")
     print("=" * 90)
     run_attack_37()
     run_attack_38()

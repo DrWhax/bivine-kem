@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-Deep Research Analysis of the Two Open Theoretical Problems for BipOV-KEM:
+Deep Research Analysis of the Two Open Theoretical Problems for BiVine-KEM:
 
   PART 1 — Search-to-Decision (S2D) at r = 3 (n = 3o, K = 2o):
     1A. Exact Subspace-Dimension Hybrid Chain H_{o,o} -> H_{o,o-1} -> ... -> H_{o,2} -> H_{o,1} ≈ U
         and exact statistical phase transition d_crit = 2 (H_{o,1} is statistically uniform;
         H_{o,2} is already statistically far from uniform by > 2^{-47,344} on L1!).
-    1B. Live END-TO-END Polynomial-Time S2D Reduction at d* = 2 on a real r = 3 BipOV key:
+    1B. Live END-TO-END Polynomial-Time S2D Reduction at d* = 2 on a real r = 3 BiVine key:
         shrinks H_{o,o} -> H_{o,2} using (o - 2) known vectors W, probes T_v(M) = M_i + u_i v^T
         against a H_{o,2}-vs-H_{o,1} distinguisher oracle (O(n q^2) queries), recovers the 2-D
         subspace O_R' = O_R ∩ W^perp ⊂ O_R, and lifts 1 vector via Avenue 5C to recover the
@@ -151,14 +151,14 @@ def run_part1_s2d():
     print("PART 1: SEARCH-TO-DECISION (S2D) AT r = 3 (n = 3o, K = 2o)")
     print("=" * 100)
 
-    # 1A. Statistical Phase Transition Table for H_{o, d} on BipOV-KEM-128/192/256
+    # 1A. Statistical Phase Transition Table for H_{o, d} on BiVine-KEM-128/192/256
     print("\n[1A] Exact Statistical Phase Transition of Subspace-Dimension Hybrids H_{o, d}:")
     print("     H_{o,d}: K uniform n x n matrices vanishing on (o-dim O_L) x (d-dim O_R).")
     print("     Constraints = K*o*d  vs.  Grassmannian DOF = o*(n-o) + d*(n-d).")
     for name, o, n, k, q in [
-        ("BipOV-KEM-128", 56, 168, 112, 251),
-        ("BipOV-KEM-192", 72, 216, 144, 251),
-        ("BipOV-KEM-256", 96, 288, 192, 251),
+        ("BiVine-KEM-128", 56, 168, 112, 251),
+        ("BiVine-KEM-192", 72, 216, 144, 251),
+        ("BiVine-KEM-256", 96, 288, 192, 251),
     ]:
         print(f"\n  {name} (o={o}, n={n}, K={k}, q={q}):")
         for d in [1, 2, 3, 4, o]:
@@ -327,9 +327,9 @@ def run_part2_compression():
     print("       (i)  pk_seed-independent (O_L, O_R):  |aux| >= K * o^2 * log2(q) bits  (Petzoldt is 100.0% optimal!)")
     print("       (ii) unbounded KeyGen (O_L,O_R may depend on pk_seed): |aux| >= (K*o^2 - 2*o*v) * log2(q) bits!")
     for name, o, n, k, q in [
-        ("BipOV-KEM-128", 56, 168, 112, 251),
-        ("BipOV-KEM-192", 72, 216, 144, 251),
-        ("BipOV-KEM-256", 96, 288, 192, 251),
+        ("BiVine-KEM-128", 56, 168, 112, 251),
+        ("BiVine-KEM-192", 72, 216, 144, 251),
+        ("BiVine-KEM-256", 96, 288, 192, 251),
     ]:
         v = n - o
         petz_kb = (1 + 32 + k * o * o) / 1024.0
@@ -400,8 +400,8 @@ def run_part2_compression():
             )
             print(f"           SM bottleneck: {sm_d} | Annih: {ann_d}")
 
-    # Also check: at fixed BipOV-KEM-128 (q=251, o=56, n=168, rE=44), how does K trade off PK vs security?
-    print("\n[2C] K-Sweep at Fixed BipOV-KEM-128 Core (q=251, o=56, n=168, rE=44, DFR < 2^-207):")
+    # Also check: at fixed BiVine-KEM-128 (q=251, o=56, n=168, rE=44), how does K trade off PK vs security?
+    print("\n[2C] K-Sweep at Fixed BiVine-KEM-128 Core (q=251, o=56, n=168, rE=44, DFR < 2^-207):")
     print("     (Shows EXACTLY how much PK shrinks by reducing K < v=112 before Support-Minors / Annihilator hit!)")
     for k in [112, 96, 80, 72, 64, 56, 48, 40]:
         p = ParamSet(f"K={k}", 1, 251, 56, 168, k, 44)

@@ -17,7 +17,7 @@ Follows up on novel_distinguisher_hunt.py with 4 deeper algebraic attacks:
                         trace-moment distribution of M_0^{-1} C on valid vs random C.
   Attack 11 (Dec-MinRank): Partial 1-Row Annihilator Support-Minors (keeps n' = (n-K) + s cols
                         so C(n-K-1, r_E) minor variables vanish identically with ZERO guessing
-                        and ZERO secret key — real -0.58b speedup on BipOV-Chal-31, <1e-4b on L1/L3/L5!).
+                        and ZERO secret key — real -0.58b speedup on BiVine-Chal-31, <1e-4b on L1/L3/L5!).
 """
 
 import itertools
@@ -424,13 +424,13 @@ def run_attack_11():
             f"cols {std_cols} -> {ncols} ({len(all_minors)-num_c} zero minors dropped), exact r recovered!"
         )
 
-    # Quantify impact on BipOV-Chal-31/37 and BipOV-KEM-128/192/256
+    # Quantify impact on BiVine-Chal-31/37 and BiVine-KEM-128/192/256
     for name, n, K, rE, np in [
-        ("BipOV-Chal-31", 30, 20, 6, 11),
-        ("BipOV-Chal-37", 36, 24, 8, 14),
-        ("BipOV-KEM-128", 138, 88, 38, 59),
-        ("BipOV-KEM-192", 204, 132, 58, 87),
-        ("BipOV-KEM-256", 270, 180, 77, 118),
+        ("BiVine-Chal-31", 30, 20, 6, 11),
+        ("BiVine-Chal-37", 36, 24, 8, 14),
+        ("BiVine-KEM-128", 138, 88, 38, 59),
+        ("BiVine-KEM-192", 204, 132, 58, 87),
+        ("BiVine-KEM-256", 270, 180, 77, 118),
     ]:
         da = n - K
         tot = math.comb(np, rE)

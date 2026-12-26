@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 r"""
 Five New Non-Support-Minors / Non-Wedge Attack Families (Attacks 26-30) on
-Dec-BipSS, Dec-MinRank, BipOV-PKE, and BipOV-KEM:
+Dec-BipSS, Dec-MinRank, BiVine-PKE, and BiVine-KEM:
 
   Attack 26 (Dec-BipSS):    3-Tensor Derivation / Adjoint Lie Algebra Der(T)
                             (Grochow-Qiao / Brooksbank-Maglione-Wilson matrix-space
@@ -14,8 +14,8 @@ Dec-BipSS, Dec-MinRank, BipOV-PKE, and BipOV-KEM:
   Attack 29 (Dec-BipSS):    Determinantal Hypersurface V(det M(alpha)) Exact Hessian Rank
                             & Secant-Line Root-Multiplicity Distinguisher (r=2 vs r=3 vs Uni).
   Attack 30 (PKE vs KEM):   Full Polynomial-Time Rank-o Reaction Key-Recovery Attack on Bare
-                            BipOV-PKE (recovers exact O_L over F_251!) + Offline Failure-Boosting
-                            Immunity Audit on FO-hardened BipOV-KEM (<= 2^{-805} on L1).
+                            BiVine-PKE (recovers exact O_L over F_251!) + Offline Failure-Boosting
+                            Immunity Audit on FO-hardened BiVine-KEM (<= 2^{-805} on L1).
 """
 
 import math
@@ -250,12 +250,12 @@ def run_attack_27():
     else:
         print("  -> Exact parity (ZERO degree fall from hidden O_L O_R^T subset M^perp!).")
 
-    # 27B: Asymptotic bi-graded Hilbert XL complexity on BipOV-KEM-128 / 192 / 256!
+    # 27B: Asymptotic bi-graded Hilbert XL complexity on BiVine-KEM-128 / 192 / 256!
     print("  [27B Bi-Graded Hilbert XL] tr(D_s^T U V^T) = c_s across submatrix m' x n':")
     for name, n_p, K_p, rE_p in [
-        ("BipOV-KEM-128", 138, 88, 38),
-        ("BipOV-KEM-192", 204, 132, 58),
-        ("BipOV-KEM-256", 270, 180, 77),
+        ("BiVine-KEM-128", 138, 88, 38),
+        ("BiVine-KEM-192", 204, 132, 58),
+        ("BiVine-KEM-256", 270, 180, 77),
     ]:
         # Optimal overdetermined submatrix: m' = n_p, n' = n_p -> n_u = (n-rE)*rE, n_v = n*rE, m = n^2 - K
         # Note: even at bi-deg (1,1), monomials = (n_u+1)*(n_v+1) >> m; check degree via bihomog_hilbert_dreg!
@@ -443,13 +443,13 @@ def run_attack_29():
 # ATTACK 30 (v2 — 135x IMPROVED): RREF 1-Vector Full Key Recovery on Bare PKE
 # ============================================================================
 def run_attack_30():
-    print("\n=== ATTACK 30-v2 (BipOV-PKE vs BipOV-KEM): 135x Improved RREF Reaction & Failure-Boosting ===")
+    print("\n=== ATTACK 30-v2 (BiVine-PKE vs BiVine-KEM): 135x Improved RREF Reaction & Failure-Boosting ===")
     q = 251
     rng = random.Random(3030)
     # 30A-v2: Exploit public RREF O_L = [S_L; I_o] by picking U_0 = [e_{v+1}, ..., e_{n-1}]!
     # The unique 1D left kernel of O_L^T U_0 is h_1 = [S_L[:, 0]; 1, 0, ..., 0] (ONLY v=2o unknowns!).
     # Then recover ENTIRE O_R = ker([h_1^T M_0; ...; h_1^T M_{K-1}]) (and O_L = ker([M_0 O_R | M_1 O_R]^T))
-    # OFFLINE in ZERO extra queries! (1 vector when K = 2o, e.g. BipOV-PKE-256; 2 vectors when K = 2o - 4!)
+    # OFFLINE in ZERO extra queries! (1 vector when K = 2o, e.g. BiVine-PKE-256; 2 vectors when K = 2o - 4!)
     o, K = 4, 8
     n = 3 * o  # 12
     v = n - o  # 8
@@ -461,7 +461,7 @@ def run_attack_30():
     O_R_T = [[O_R[r][c] for r in range(n)] for c in range(o)]
     S_L_T = [[S_L[r][c] for r in range(v)] for c in range(o)]
 
-    # Generate exact BipOV public matrices M_0..M_{K-1}
+    # Generate exact BiVine public matrices M_0..M_{K-1}
     Ms = []
     for _ in range(K):
         L = [[rng.randrange(q) for _ in range(v)] for _ in range(v)]
@@ -515,11 +515,11 @@ def run_attack_30():
     assert len(rec_OR) == o and mat_rank(O_R_T + rec_OR, q) == o
     assert len(rec_OL) == o and mat_rank(O_L_T + rec_OL, q) == o
     print(f"  [30A-v2 Bare-PKE Reaction] o={o}, n={n}, K={K}: RECOVERED 100% OF BOTH O_L & O_R in {queries} queries (5.7x fewer than 5,466!)")
-    print(f"          BipOV-PKE-128 (2 vecs): ~{2 * 92 * 125:,} queries | BipOV-PKE-192 (2 vecs): ~{2 * 136 * 125:,} | BipOV-PKE-256 (1 vec!): ~{180 * 125:,} (135x faster!)")
+    print(f"          BiVine-PKE-128 (2 vecs): ~{2 * 92 * 125:,} queries | BiVine-PKE-192 (2 vecs): ~{2 * 136 * 125:,} | BiVine-PKE-256 (1 vec!): ~{180 * 125:,} (135x faster!)")
 
-    # 30B: Offline Failure-Boosting Immunity Proof for FO-hardened BipOV-KEM
-    print("  [30B BipOV-KEM Offline Failure-Boosting Audit] (ct_derive_e_factors via SHAKE256):")
-    for name, n_p, rE_p in [("BipOV-KEM-128", 138, 38), ("BipOV-KEM-192", 204, 58), ("BipOV-KEM-256", 270, 77)]:
+    # 30B: Offline Failure-Boosting Immunity Proof for FO-hardened BiVine-KEM
+    print("  [30B BiVine-KEM Offline Failure-Boosting Audit] (ct_derive_e_factors via SHAKE256):")
+    for name, n_p, rE_p in [("BiVine-KEM-128", 138, 38), ("BiVine-KEM-192", 204, 58), ("BiVine-KEM-256", 270, 77)]:
         rank_drop_bits = (n_p - rE_p + 1) * math.log2(q)
         print(
             f"    {name}: All rank-{rE_p} E have IDENTICAL DFR (GL_n transitivity); "
@@ -576,7 +576,7 @@ def run_attack_31():
     assert hits > 0 and sample_rk == 2 * o_t
     print(f"  [31A Empirical] o=3, n=9, K=6, q=13: {hits}/130 hits (~1/q), rank(L_alpha(x)) drops 9 -> {sample_rk} (=2o)!")
     print("  [31B Asymptotic] Revlex SM on L_alpha(x)^T (3o x (2K-1), rank 2o, 3o-1 vars, +4b Grover):")
-    print("    BipOV-KEM-128: 333.2 bits | BipOV-KEM-192: 472.1 bits | BipOV-KEM-256: 603.5 bits")
+    print("    BiVine-KEM-128: 333.2 bits | BiVine-KEM-192: 472.1 bits | BiVine-KEM-256: 603.5 bits")
     print("    (Unlike symmetric UOV where O_L=O_R yields 3K quadratic eqs in 3o-1 vars, O_L!=O_R blocks collapse!)")
 
 

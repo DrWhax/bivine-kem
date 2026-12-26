@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 r"""
-Next-Wave Red-Team Attacks (Attacks 32-36) Against Hardened BipOV-KEM (r_E = 38 / 58 / 79):
+Next-Wave Red-Team Attacks (Attacks 32-36) Against Hardened BiVine-KEM (r_E = 38 / 58 / 79):
 
   Attack 32 (Dec-BipSS):     Characteristic-Polynomial Factorization & Irreducibility Bias
                              of det(t M_0 - M_1) over F_5[t] (1,000 pencils: r=2 vs r=3 vs Uni).
@@ -8,11 +8,11 @@ Next-Wave Red-Team Attacks (Attacks 32-36) Against Hardened BipOV-KEM (r_E = 38 
                              (solves o=3, K=6, rE=2, n'=4 from b=1 nullspace WITHOUT b=2,
                              plus exact d_null barrier analysis on hardened L1/L3/L5).
   Attack 34 (Ciphertext):    Block Schur-Complement C_RR - C_QL C_LL^{-1} C_LP Rank/Det
-                             Distinguisher on BipOV-KEM compressed-PK ciphertexts vs Uniform.
+                             Distinguisher on BiVine-KEM compressed-PK ciphertexts vs Uniform.
   Attack 35 (Dec-BipSS):     Strassen Commutator [B_1, B_2] Exact Rank & Trace-Power
                              Invariants (500 keys: r=2 vs r=3 vs Uniform over F_251).
   Attack 36 (Quantum/MitM):  BBBV / Quantum-Walk / Representation-Technique Audit on
-                             Hardened BipOV-KEM-128 / 192 / 256 (r_E = 79).
+                             Hardened BiVine-KEM-128 / 192 / 256 (r_E = 79).
 """
 
 import itertools
@@ -273,9 +273,9 @@ def run_attack_33():
     # 33B: Why does this fail at L1/L3/L5? Because d_null = M_1 - A_1 scales with C(n', rE)!
     print("  [33B Asymptotic Barrier on Hardened L1/L3/L5] (1 col below integer b=1 threshold):")
     for name, n_p, K_p, rE_p, np_below in [
-        ("BipOV-KEM-128", 138, 88, 38, 63),
-        ("BipOV-KEM-192", 204, 132, 58, 96),
-        ("BipOV-KEM-256 (rE=79)", 270, 180, 79, 132),
+        ("BiVine-KEM-128", 138, 88, 38, 63),
+        ("BiVine-KEM-192", 204, 132, 58, 96),
+        ("BiVine-KEM-256 (rE=79)", 270, 180, 79, 132),
     ]:
         c0 = math.comb(np_below, rE_p)
         c1 = math.comb(np_below, rE_p + 1)
@@ -311,7 +311,7 @@ def run_attack_34():
             schur = mat_sub_mod(C_rr, mat_mul(mat_mul(C_ql, inv_ll, q), C_lp, q), q)
             hist[mat_rank(schur, q)] += 1
     print(f"  Schur complement rank dist over {trials} CTs (o={o}, n={n}, rE={r_e}):")
-    print(f"    BipOV-KEM CT: {dict(sorted(rk_b.items()))}")
+    print(f"    BiVine-KEM CT: {dict(sorted(rk_b.items()))}")
     print(f"    Uniform   CT: {dict(sorted(rk_u.items()))}")
 
 
@@ -352,12 +352,12 @@ def run_attack_35():
 # ATTACK 36: Quantum Walk / BBBV / Representation-Technique Audit (Hardened L1/L3/L5)
 # ============================================================================
 def run_attack_36():
-    print("\n=== ATTACK 36 (Quantum / MitM Limits): Hardened BipOV-KEM-128 / 192 / 256 (r_E=79) ===")
+    print("\n=== ATTACK 36 (Quantum / MitM Limits): Hardened BiVine-KEM-128 / 192 / 256 (r_E=79) ===")
     log2q = math.log2(251)
     for name, o, n, K, rE in [
-        ("BipOV-KEM-128", 46, 138, 88, 38),
-        ("BipOV-KEM-192", 68, 204, 132, 58),
-        ("BipOV-KEM-256 (rE=79)", 90, 270, 180, 79),
+        ("BiVine-KEM-128", 46, 138, 88, 38),
+        ("BiVine-KEM-192", 68, 204, 132, 58),
+        ("BiVine-KEM-256 (rE=79)", 90, 270, 180, 79),
     ]:
         kkm_cons, kkm_gemm, kkm_std, kkm_info = double_kkm_support_minors_cost(n, n, K, rE, 251, max_b=8)
         ker_pq = 0.5 * rE * log2q + 2.0 * math.log2(n)  # BBBV-tight Grover Kernel (amortized U_v)
@@ -373,7 +373,7 @@ def run_attack_36():
 
 def main():
     print("=" * 88)
-    print("NEXT-WAVE RED-TEAM SUITE (Attacks 32-36) ON HARDENED BipOV-KEM (r_E = 38 / 58 / 79)")
+    print("NEXT-WAVE RED-TEAM SUITE (Attacks 32-36) ON HARDENED BiVine-KEM (r_E = 38 / 58 / 79)")
     print("=" * 88)
     run_attack_32()
     run_attack_33()

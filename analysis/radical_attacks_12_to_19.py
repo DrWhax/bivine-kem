@@ -332,7 +332,7 @@ def run_attack_13():
     print(f"  [13A Empirical] o=1,r=3,d=1 bi-deg (2,1) ({nr1}x{nc1}): Bip rank={rb1} vs Uni rank={ru1}{flag1}")
 
     print("  [13B Bi-Graded Hilbert XL] X^T M_i Y = 0 (n_x = n_y = 2*d*o, m = d^2*K):")
-    for name, o, K in [("BipOV-KEM-128", 46, 88), ("BipOV-KEM-192", 68, 132), ("BipOV-KEM-256", 90, 180)]:
+    for name, o, K in [("BiVine-KEM-128", 46, 88), ("BiVine-KEM-192", 68, 132), ("BiVine-KEM-256", 90, 180)]:
         best_xl = (1e9, None)
         for d in [2, 3, 4, 5, 6, 8, 10, 14]:
             c, info = bihomog_hilbert_dreg(2 * d * o, 2 * d * o, d * d * K, max_deg=35)
@@ -350,9 +350,9 @@ def run_attack_13():
 def run_attack_14():
     print("\n=== ATTACK 14 (Dec-MinRank): Kipnis-Shamir Bilinear XL vs Primal SM ===")
     for name, o, n, K, rE in [
-        ("BipOV-KEM-128", 46, 138, 88, 38),
-        ("BipOV-KEM-192", 68, 204, 132, 58),
-        ("BipOV-KEM-256", 90, 270, 180, 77),
+        ("BiVine-KEM-128", 46, 138, 88, 38),
+        ("BiVine-KEM-192", 68, 204, 132, 58),
+        ("BiVine-KEM-256", 90, 270, 180, 77),
     ]:
         c_sm, s_sm, _ = support_minors_cost(n, n, K, rE, 251, quantum=True, max_b=5)
         best_ks = (1e9, None)
@@ -378,9 +378,9 @@ def run_attack_15():
     print("  In Kernel attack, U_v = ker([M_0 v|...|M_{K-1} v]^T) is shared across all T CTs,")
     print("  amortizing O(K^2.8) GE down to O(n^2) matvec per CT (~4.5 bits saving, NOT log2 T!).")
     for name, o, n, K, rE in [
-        ("BipOV-KEM-128", 46, 138, 88, 38),
-        ("BipOV-KEM-192", 68, 204, 132, 58),
-        ("BipOV-KEM-256", 90, 270, 180, 77),
+        ("BiVine-KEM-128", 46, 138, 88, 38),
+        ("BiVine-KEM-192", 68, 204, 132, 58),
+        ("BiVine-KEM-256", 90, 270, 180, 77),
     ]:
         ker_1_pq = 0.5 * rE * log2q + 2.8 * math.log2(K)
         ker_mt_pq = 0.5 * rE * log2q + 2.0 * math.log2(n)  # amortized U_v, still O(n^2) per CT!
@@ -486,14 +486,14 @@ def run_attack_17():
     print(f"  [17A Empirical Wedge] o=2, n=6, K=7, (dL,dR)=(2,2) ({nrb}x{ncb}):")
     print(f"                        BipSS rank={rkb}/{ncb} (nullity={ncb-rkb} -> EXACT 1D Plucker solution!) | Uniform rank={rku}/{ncb} (nullity={ncb-rku})")
 
-    # 17B: Exhaustive Hybrid-Wedge (dL, dR, gL, gR) sweep on BipOV-KEM-128 / 192 / 256!
+    # 17B: Exhaustive Hybrid-Wedge (dL, dR, gL, gR) sweep on BiVine-KEM-128 / 192 / 256!
     # Intersecting O_L with dim (v + dL - gL) subspace has codim dL * gL (Grover cost 0.5 * dL * gL * log2 q).
     log2q = math.log2(251)
     print("  [17B Hybrid-Wedge Sweep] Over all (dL, dR, gL, gR >= 0) with Grover Schubert guessing:")
     for name, o_p, n_p, K_p in [
-        ("BipOV-KEM-128", 46, 138, 88),
-        ("BipOV-KEM-192", 68, 204, 132),
-        ("BipOV-KEM-256", 90, 270, 180),
+        ("BiVine-KEM-128", 46, 138, 88),
+        ("BiVine-KEM-192", 68, 204, 132),
+        ("BiVine-KEM-256", 90, 270, 180),
     ]:
         v_p = n_p - o_p
         base_c, base_d = wedge_schur_cost(n_p, o_p, K_p, "bipartite")
@@ -625,12 +625,12 @@ def run_attack_18():
             ok_count += 1
     print(f"  [18A Empirical Decrypt] Recovered EXACT secret r for {ok_count}/3 fresh ciphertexts via {n_d1_cols}-var b=1 solve (4.0x fewer vars than full b=2!)")
 
-    # 18B: Asymptotic PK-amortized cost on BipOV-KEM-128 / 192 / 256 (at optimal b=2 a=0 n')
+    # 18B: Asymptotic PK-amortized cost on BiVine-KEM-128 / 192 / 256 (at optimal b=2 a=0 n')
     print("  [18B L1/L3/L5 Cost Breakdown] (One-time offline W=ker(H_top^T) -> online b=1 solve):")
     for name, o_p, n_p, K_p, rE_p in [
-        ("BipOV-KEM-128", 46, 138, 88, 38),
-        ("BipOV-KEM-192", 68, 204, 132, 58),
-        ("BipOV-KEM-256", 90, 270, 180, 77),
+        ("BiVine-KEM-128", 46, 138, 88, 38),
+        ("BiVine-KEM-192", 68, 204, 132, 58),
+        ("BiVine-KEM-256", 90, 270, 180, 77),
     ]:
         # Find smallest n' where b=2, a=0 works
         for np_p in range(rE_p + 2, n_p + 1):
@@ -754,12 +754,12 @@ def run_attack_19():
         rk, _ = sparse_rref_rank(rows, q)
         print(f"    s3={s3}/{K3}: rows={len(rows):4d}, cols={ncols:3d}, rk={rk:3d}, nullity={ncols-rk:2d}, actual_syz={len(rows)-rk:3d}")
 
-    # 19C: Exact verified Partial-s (b=2 & b=3) bit reductions on BipOV-KEM-128 / 192 / 256!
-    print("  [19C Exact Verified Partial-s Impact on BipOV-KEM-128 / 192 / 256] (PQ conservative 3(r+1)M^2):")
+    # 19C: Exact verified Partial-s (b=2 & b=3) bit reductions on BiVine-KEM-128 / 192 / 256!
+    print("  [19C Exact Verified Partial-s Impact on BiVine-KEM-128 / 192 / 256] (PQ conservative 3(r+1)M^2):")
     for name, o_p, n_p, K_p, rE_p in [
-        ("BipOV-KEM-128", 46, 138, 88, 38),
-        ("BipOV-KEM-192", 68, 204, 132, 58),
-        ("BipOV-KEM-256", 90, 270, 180, 77),
+        ("BiVine-KEM-128", 46, 138, 88, 38),
+        ("BiVine-KEM-192", 68, 204, 132, 58),
+        ("BiVine-KEM-256", 90, 270, 180, 77),
     ]:
         base_pq, base_std, base_info = support_minors_cost(n_p, n_p, K_p, rE_p, 251, quantum=True, max_b=5)
 

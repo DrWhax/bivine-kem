@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Bit-exact differential test: independent Python reference implementation of BipOV-KEM
-vs the compiled Rust binary (`bipov-kem`).
+Bit-exact differential test: independent Python reference implementation of BiVine-KEM
+vs the compiled Rust binary (`bivine-kem`).
 
 Verifies bit-for-bit identical:
   1. SHAKE256 outputs & F_251 public/secret sampling
@@ -110,7 +110,7 @@ def py_toy_kat():
     seed = bytes([0xA5] * 32)
     m = bytes([0x5A] * 32)
 
-    xof = ShakeStream([b"BipOV-KEYGEN", bytes([pid]), seed])
+    xof = ShakeStream([b"BiVine-KEYGEN", bytes([pid]), seed])
     pk_seed = xof.read(32)
     _s_rej = xof.read(32)
     s_l = xof.squeeze_fp_secret_ct(v * o)
@@ -121,7 +121,7 @@ def py_toy_kat():
     r_blocks = []
     Ms = []
     for idx in range(K):
-        px = ShakeStream([b"BipOV2-PUB", bytes([pid]), pk_seed, struct.pack("<I", idx)], bits=128)
+        px = ShakeStream([b"BiVine2-PUB", bytes([pid]), pk_seed, struct.pack("<I", idx)], bits=128)
         L = px.squeeze_fp_public(v * v)
         P = px.squeeze_fp_public(v * o)
         Qblk = px.squeeze_fp_public(o * v)
@@ -147,11 +147,11 @@ def py_toy_kat():
         Ms.append(M)
 
     pk_bytes = bytes([pid]) + pk_seed + bytes(r_blocks)
-    pk_hash = shake256_bytes([b"BipOV-PKHASH", pk_bytes], 32)
+    pk_hash = shake256_bytes([b"BiVine-PKHASH", pk_bytes], 32)
 
-    rx = ShakeStream([b"BipOV2-R", bytes([pid]), pk_hash, m], bits=256)
+    rx = ShakeStream([b"BiVine2-R", bytes([pid]), pk_hash, m], bits=256)
     r_vec = rx.squeeze_fp_secret_ct(K)
-    ex = ShakeStream([b"BipOV2-E", bytes([pid]), pk_hash, bytes(r_vec)], bits=256)
+    ex = ShakeStream([b"BiVine2-E", bytes([pid]), pk_hash, bytes(r_vec)], bits=256)
     U = ex.squeeze_fp_secret_ct(n * r_e)
     V = ex.squeeze_fp_secret_ct(n * r_e)
     # E = U * V^T
@@ -164,15 +164,15 @@ def py_toy_kat():
             acc += r_vec[idx] * Ms[idx][pos]
         C[pos] = acc % Q
 
-    ss = shake256_bytes([b"BipOV2-SS", bytes([pid]), pk_hash, bytes(r_vec), bytes(C)], 32)
+    ss = shake256_bytes([b"BiVine2-SS", bytes([pid]), pk_hash, bytes(r_vec), bytes(C)], 32)
     return pk_hash.hex(), shake256_bytes([bytes(C)], 32).hex(), ss.hex()
 
 
 if __name__ == "__main__":
     pkh, cth, ss = py_toy_kat()
-    expected_pkh = "4bd4ed2c77af69b312cb3b4680ba37b108de22d856af6beb87b00366dd51cd83"
-    expected_cth = "1bbcf32c77426129e6338befd8a433bcdaa40b526e9d259d45c877f9355c2f5e"
-    expected_ss = "60b219510d1d7524e2d6cb52be1ce436d154e074e5e4e9826fcc511dd606fb2f"
+    expected_pkh = "54287e88f96670e02163414ccb36b1f8e766563aec2f4e4302027050d580ffff"
+    expected_cth = "dd0a05b9c75707dc67d49173c27353550428452a5ad5d051b564a1e6ae7e2bdd"
+    expected_ss = "e358b3037927241c3a2824dff80698b634d938dc5c2c02c8a776a9dd12b0a37e"
     assert pkh == expected_pkh, f"pk_hash mismatch: {pkh} != {expected_pkh}"
     assert cth == expected_cth, f"ct_hash mismatch: {cth} != {expected_cth}"
     assert ss == expected_ss, f"ss mismatch: {ss} != {expected_ss}"

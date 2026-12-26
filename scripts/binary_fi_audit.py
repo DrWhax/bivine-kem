@@ -19,7 +19,7 @@ import re
 import subprocess
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CRATE_DIR = os.path.join(ROOT, "crates", "bipov-kem")
+CRATE_DIR = os.path.join(ROOT, "crates", "bivine-kem")
 BIN_PATH = os.path.join(CRATE_DIR, "target", "release", "examples", "fi_target")
 PATCH_PATH = os.path.join(CRATE_DIR, "target", "release", "examples", ".fi_target_patched")
 ARM64_NOP = b"\x1f\x20\x03\xd5"  # 0xD503201F little-endian

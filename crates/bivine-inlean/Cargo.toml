@@ -1,0 +1,12 @@
+[package]
+name = "bivine-inlean"
+version = "0.1.0"
+edition = "2024"
+description = "Inline Lean 4 (inlean) compile-time verified Rust primitives & exhaustive equivalence proofs for BiVine-KEM v2"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+inlean = "0.2.3"
+
+[dev-dependencies]
+bivine-kem = { path = "../bivine-kem" }

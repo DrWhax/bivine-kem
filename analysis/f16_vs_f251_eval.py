@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-Scientific Evaluation of Bipartite Unstructured BipOV-KEM over F_16 vs F_251.
+Scientific Evaluation of Bipartite Unstructured BiVine-KEM over F_16 vs F_251.
 
 Directly searches for the Pareto-optimal (smallest PK) zero-structure bipartite
 F_16 parameter set (r = n/o = 3, K <= v = 2o) meeting the EXACT same conservative
-PQ security and DFR targets as compact v2 BipOV-KEM-128 / 192 / 256 over F_251.
+PQ security and DFR targets as compact v2 BiVine-KEM-128 / 192 / 256 over F_251.
 
 Mathematical result:
   Because Combinatorial Kernel scales as q^{r_E / 2} and Dual-Branch DFR scales as

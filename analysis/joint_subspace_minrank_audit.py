@@ -2,9 +2,9 @@
 """
 Joint Subspace + MinRank Cryptanalysis & Full-Rank Dec-BipSS Invariant Audit.
 
-Investigates the two highest-priority open cryptanalytic questions for BipOV-KEM v2:
+Investigates the two highest-priority open cryptanalytic questions for BiVine-KEM v2:
   1. JOINT MULTI-CIPHERTEXT + PLANTED-SUBSPACE SUPPORT-MINORS AUDIT:
-     Given T ciphertexts C_1, ..., C_T under the SAME BipOV public key (M_0, ..., M_{K-1}
+     Given T ciphertexts C_1, ..., C_T under the SAME BiVine public key (M_0, ..., M_{K-1}
      with O_L^T M_i O_R = 0), does combining equations across multiple ciphertexts OR
      forming joint Support-Minors systems expose ANY extra linear dependency / rank drop
      compared to T ciphertexts under Uniform Random matrices U_0, ..., U_{K-1}?
@@ -13,12 +13,12 @@ Investigates the two highest-priority open cryptanalytic questions for BipOV-KEM
        (b) Cross-CT Difference MinRank (C_1 - C_2 has rank <= 2*r_E) vs single-CT
        (c) Joint Public-Key + Ciphertext Bilinear Annihilator / Syzygy scan:
            Do 2-tensor / 3-tensor flattenings of [M_0, ..., M_{K-1}, C] leak any rank drop
-           on BipOV (r=3, K<=2o) compared to Uniform?
+           on BiVine (r=3, K<=2o) compared to Uniform?
   2. FULL-RANK Dec-BipSS POLYNOMIAL & TENSOR INVARIANT AUDIT AT r = 3:
      Tests whether ANY low-degree GL_n x GL_n invariant (pencil trace moments Tr((M_0^-1 M_i)^k),
      commutator ranks [W_i, W_j], 3-tensor mode-1/2/3 flattening ranks, Koszul / slice-rank
      proxies, and subspace-hybrid chain H_{o,o} -> ... -> H_{o,1} excess degrees of freedom)
-     distinguishes r=3 BipOV keys from uniform random keys.
+     distinguishes r=3 BiVine keys from uniform random keys.
 """
 
 import hashlib
@@ -93,7 +93,7 @@ def mat_inv(A, n):
     return out
 
 
-def gen_bipov_keys(o, n, K, rng):
+def gen_bivine_keys(o, n, K, rng):
     v = n - o
     SL = [rng.randrange(Q) for _ in range(v * o)]
     SR = [rng.randrange(Q) for _ in range(v * o)]
@@ -168,7 +168,7 @@ def test_1_joint_multi_ct_and_tensor_flattening():
     print("-" * 104)
     rng = random.Random(20261224)
     o, n, K, r_e = 4, 12, 8, 2
-    Ms_bip, _, _ = gen_bipov_keys(o, n, K, rng)
+    Ms_bip, _, _ = gen_bivine_keys(o, n, K, rng)
     Ms_uni = gen_uniform_keys(n, K, rng)
 
     C1_b, _, _ = gen_ct(Ms_bip, n, r_e, rng)
@@ -180,8 +180,8 @@ def test_1_joint_multi_ct_and_tensor_flattening():
     for np in (5, 6):
         rk_b, nr, nc = sm_b1_rank(Ms_bip, C1_b, n, r_e, np)
         rk_u, _, _ = sm_b1_rank(Ms_uni, C1_u, n, r_e, np)
-        assert rk_b == rk_u, f"Unexpected rank leak at n'={np}: BipOV={rk_b}, Unif={rk_u}"
-        print(f"  Single-CT SM(b=1, n'={np}): {nr:3d}x{nc:<3d} | rk_BipOV={rk_b:3d} == rk_Unif={rk_u:3d} (0 hidden subspace rank drop)")
+        assert rk_b == rk_u, f"Unexpected rank leak at n'={np}: BiVine={rk_b}, Unif={rk_u}"
+        print(f"  Single-CT SM(b=1, n'={np}): {nr:3d}x{nc:<3d} | rk_BiVine={rk_b:3d} == rk_Unif={rk_u:3d} (0 hidden subspace rank drop)")
 
     # (b) Cross-CT Difference C1 - C2 (rank <= 2*r_E = 4) vs Uniform
     Cdiff_b = [(C1_b[i] - C2_b[i]) % Q for i in range(n * n)]
@@ -189,7 +189,7 @@ def test_1_joint_multi_ct_and_tensor_flattening():
     rk_db, nr, nc = sm_b1_rank(Ms_bip, Cdiff_b, n, 2 * r_e, 6)
     rk_du, _, _ = sm_b1_rank(Ms_uni, Cdiff_u, n, 2 * r_e, 6)
     assert rk_db == rk_du, f"Cross-CT diff rank mismatch: {rk_db} != {rk_du}"
-    print(f"  Cross-CT (C1-C2, r=4, n'=6): {nr:3d}x{nc:<3d} | rk_BipOV={rk_db:3d} == rk_Unif={rk_du:3d} (0 cross-CT leak)")
+    print(f"  Cross-CT (C1-C2, r=4, n'=6): {nr:3d}x{nc:<3d} | rk_BiVine={rk_db:3d} == rk_Unif={rk_du:3d} (0 cross-CT leak)")
 
     # (c) 3-Tensor Flattening Ranks of T = [M_0, ..., M_{K-1}, C_1, C_2] in F^{ (K+2) x n x n }
     # Mode-1: (K+2) x n^2, Mode-2: n x ((K+2)*n), Mode-3: n x ((K+2)*n)
@@ -217,7 +217,7 @@ def test_1_joint_multi_ct_and_tensor_flattening():
     f_bip = tensor_flattening_ranks(Ms_bip + [C1_b, C2_b], n)
     f_uni = tensor_flattening_ranks(Ms_uni + [C1_u, C2_u], n)
     assert f_bip == f_uni == (K + 2, n, n), f"Tensor flattening leak: {f_bip} vs {f_uni}"
-    print(f"  3-Tensor Flattenings [M_0..M_7, C_1, C_2]: BipOV={f_bip} == Unif={f_uni} (full rank in all 3 modes)")
+    print(f"  3-Tensor Flattenings [M_0..M_7, C_1, C_2]: BiVine={f_bip} == Unif={f_uni} (full rank in all 3 modes)")
 
     # (d) Joint Bilinear Annihilator Check: does adding C_1, C_2 to the public key
     #     create ANY extra left/right 1-row annihilator rank drop beyond K_eff = K+2?
@@ -228,7 +228,7 @@ def test_1_joint_multi_ct_and_tensor_flattening():
     eq_b = [[sum(a_rand[r] * M[r * n + c] for r in range(n)) % Q for c in range(n)] for M in Ms_bip]
     eq_u = [[sum(a_rand[r] * M[r * n + c] for r in range(n)) % Q for c in range(n)] for M in Ms_uni]
     assert mat_rank(eq_b, n) == mat_rank(eq_u, n) == K
-    print(f"  1-Row Annihilator Dim (random probe a): dim(B_a) = n - K = {n - K} (BipOV == Unif, 0 distinction)\n")
+    print(f"  1-Row Annihilator Dim (random probe a): dim(B_a) = n - K = {n - K} (BiVine == Unif, 0 distinction)\n")
 
 
 def test_2_dec_bipss_invariants_r2_vs_r3():
@@ -238,9 +238,9 @@ def test_2_dec_bipss_invariants_r2_vs_r3():
 
     for label, o, n, K in [
         ("r = 2.0 (o=4, n=8, K=4)  [CONTROL]", 4, 8, 4),
-        ("r = 3.0 (o=4, n=12, K=8) [BipOV]", 4, 12, 8),
+        ("r = 3.0 (o=4, n=12, K=8) [BiVine]", 4, 12, 8),
     ]:
-        # Sample 15 BipOV keys and 15 Uniform keys; measure:
+        # Sample 15 BiVine keys and 15 Uniform keys; measure:
         #   (1) Commutator rank rk([W_1, W_2]) where W_i = M_0^{-1} M_i
         #   (2) Associative subalgebra dimension dim F_q[W_1, W_2] via incremental echelon basis
         trials = 15
@@ -250,7 +250,7 @@ def test_2_dec_bipss_invariants_r2_vs_r3():
         for is_bip in (True, False):
             for _ in range(trials):
                 while True:
-                    Ms = gen_bipov_keys(o, n, K, rng)[0] if is_bip else gen_uniform_keys(n, K, rng)
+                    Ms = gen_bivine_keys(o, n, K, rng)[0] if is_bip else gen_uniform_keys(n, K, rng)
                     m0_inv = mat_inv(Ms[0], n)
                     if m0_inv is not None:
                         break
@@ -301,8 +301,8 @@ def test_2_dec_bipss_invariants_r2_vs_r3():
         max_ba = max(bip_alg_dims)
         min_ua = min(uni_alg_dims)
         print(
-            f"  {label:<36} | avg rk([W1,W2]): BipOV={avg_bc:5.2f} vs Unif={avg_uc:5.2f} | "
-            f"Alg dim: max BipOV={max_ba:3d}/{n*n}, min Unif={min_ua:3d}/{n*n}"
+            f"  {label:<36} | avg rk([W1,W2]): BiVine={avg_bc:5.2f} vs Unif={avg_uc:5.2f} | "
+            f"Alg dim: max BiVine={max_ba:3d}/{n*n}, min Unif={min_ua:3d}/{n*n}"
         )
         if n == 2 * o:
             assert max_ba <= n * n - o * o, "r=2 MUST stay trapped in parabolic subalgebra!"
@@ -310,8 +310,8 @@ def test_2_dec_bipss_invariants_r2_vs_r3():
             assert max_ba == n * n and min_ua == n * n, "r=3 MUST generate full matrix algebra M_n!"
 
     print()
-    # (3) Summarize Subspace-Hybrid Chain excess degrees of freedom on v2 BipOV-KEM-128 (o=46, n=138, K=88)
-    print("[3] SUBSPACE-HYBRID CHAIN EXCESS CONSTRAINTS ON v2 BipOV-KEM-128 (o=46, n=138, K=88)")
+    # (3) Summarize Subspace-Hybrid Chain excess degrees of freedom on v2 BiVine-KEM-128 (o=46, n=138, K=88)
+    print("[3] SUBSPACE-HYBRID CHAIN EXCESS CONSTRAINTS ON v2 BiVine-KEM-128 (o=46, n=138, K=88)")
     print("-" * 104)
     o, n, K = 46, 138, 88
     v = n - o

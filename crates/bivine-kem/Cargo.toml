@@ -1,0 +1,22 @@
+[package]
+name = "bivine-kem"
+version = "0.1.0"
+edition = "2024"
+description = "Unstructured post-quantum KEM and PKE from Bipartite Oil-and-Vinegar (Secret Subspace) and MinRank"
+license = "MIT OR Apache-2.0"
+
+[features]
+default = ["std", "alloc", "parallel"]
+alloc = []
+std = ["alloc"]
+parallel = ["std"]
+
+[[bin]]
+name = "bivine-kem"
+path = "src/main.rs"
+required-features = ["std"]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

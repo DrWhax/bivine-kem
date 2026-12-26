@@ -2,7 +2,7 @@
 """
 Empirical Support-Minors b=2 Sparse Wiedemann Solver & Estimator Calibration over F_251.
 
-Constructs concrete Bipartite Oil-and-Vinegar MinRank instances at the exact BipOV-KEM v2
+Constructs concrete Bipartite Oil-and-Vinegar MinRank instances at the exact BiVine-KEM v2
 aspect ratio (r = n/o = 3, r_E/o = 0.80) where:
   - Support-Minors b=1 is STRICTLY UNDERDETERMINED (A_1 < M_1 - 1),
   - Support-Minors b=2 IS SOLVABLE (A_2 >= M_2 - 1).
@@ -36,7 +36,7 @@ def mod_inv(a: int) -> int:
 
 
 def gen_bipartite_instance(o: int, K: int, r_e: int, seed: int):
-    """Generate a real BipOV-KEM-style bipartite MinRank instance C = sum r_i M_i + E."""
+    """Generate a real BiVine-KEM-style bipartite MinRank instance C = sum r_i M_i + E."""
     rng = random.Random(seed)
     n = 3 * o
     v = 2 * o
@@ -399,8 +399,8 @@ def run_b2_experiment(name: str, o: int, K: int, r_e: int, n_prime: int, seed: i
     syz2 = math.comb(n_prime, r_e + 2) * math.comb(m_rows + 1, 2)
     A2_pred = raw2 - syz2
 
-    print(f"\n=== {name}: BipOV (q={Q}, o={o}, n={n}, K={K}, r_E={r_e}, n'={n_prime}) ===")
-    print(f"  Aspect ratio: r = n/o = {n/o:.1f}, r_E/o = {r_e/o:.3f} (BipOV-128 = 0.826)")
+    print(f"\n=== {name}: BiVine (q={Q}, o={o}, n={n}, K={K}, r_E={r_e}, n'={n_prime}) ===")
+    print(f"  Aspect ratio: r = n/o = {n/o:.1f}, r_E/o = {r_e/o:.3f} (BiVine-128 = 0.826)")
     print(f"  b=1 check: M_1 = {M1}, A_1 = {A1} -> {'UNDERDETERMINED (b=1 FAILS!)' if A1 < M1 - 1 else 'solvable'}")
     print(f"  b=2 check: M_2 = {M2}, raw_eq = {raw2}, syz_2 = {syz2}, predicted A_2 = {A2_pred}")
 
@@ -416,7 +416,7 @@ def run_b2_experiment(name: str, o: int, K: int, r_e: int, n_prime: int, seed: i
     rank_bip, null_bip, ker_ge = exact_rank_and_nullspace_sparse(rows_bip, ncols)
     rank_uni, null_uni, _ = exact_rank_and_nullspace_sparse(rows_uni, ncols)
     print(f"  Macaulay b=2 matrix: {len(rows_bip)} x {ncols} (built in {t_build*1000:.1f} ms)")
-    print(f"  Rank parity: BipOV rank = {rank_bip} (nullity {null_bip}) | Uniform rank = {rank_uni} (nullity {null_uni})")
+    print(f"  Rank parity: BiVine rank = {rank_bip} (nullity {null_bip}) | Uniform rank = {rank_uni} (nullity {null_uni})")
     assert rank_bip == rank_uni == ncols - 1, f"Unexpected rank: {rank_bip} vs {rank_uni} (expected {ncols - 1})"
     assert null_bip == 1 and null_uni == 1
     r_ge = recover_secret_r_from_deg2_kernel(ker_ge, deg2_pairs, len(r_subsets), K)
@@ -449,10 +449,10 @@ def main():
     print("Support-Minors b=2 Sparse Wiedemann Solver & Estimator Calibration (F_251)")
     print("=" * 78)
     # Instance 1: o=4, n=12, K=6, r_E=3, n'=5 (b=1: M1=70, A1=60 FAILS; b=2: M2=280, A2=290 SUCCEEDS!)
-    run_b2_experiment("BipOV-b2-Small", o=4, K=6, r_e=3, n_prime=5, seed=101)
+    run_b2_experiment("BiVine-b2-Small", o=4, K=6, r_e=3, n_prime=5, seed=101)
 
     # Instance 2: o=5, n=15, K=7, r_E=4, n'=6 (b=1: M1=120, A1=90 FAILS; b=2: M2=540, A2=600 SUCCEEDS!)
-    run_b2_experiment("BipOV-b2-ExactRatio", o=5, K=7, r_e=4, n_prime=6, seed=202)
+    run_b2_experiment("BiVine-b2-ExactRatio", o=5, K=7, r_e=4, n_prime=6, seed=202)
     print("\nALL b=2 SUPPORT-MINORS RANK PARITY & SPARSE WIEDEMANN TESTS PASSED!")
 
 

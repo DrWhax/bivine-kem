@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """
-BipOV-KEM Lower-Bit Challenge Breaker Suite & Extrapolation Impact Analysis.
+BiVine-KEM Lower-Bit Challenge Breaker Suite & Extrapolation Impact Analysis.
 
 Implements 4 REAL, end-to-end cryptanalytic solvers (no mocks, no formulas-only)
-that take actual BipOV public keys / ciphertexts over F_q and recover the actual
+that take actual BiVine public keys / ciphertexts over F_q and recover the actual
 secret key (O_L, O_R) or secret plaintext/shared-secret (r, E, m, ss):
 
-  1. End-to-End Support-Minors (b=1) Message Recovery on lower-bit BipOV challenges
+  1. End-to-End Support-Minors (b=1) Message Recovery on lower-bit BiVine challenges
      (verifies exact Macaulay rank vs. Bardet et al. Hilbert series, recovers r & E).
-  2. End-to-End Combinatorial Kernel Attack on lower-bit BipOV challenges
+  2. End-to-End Combinatorial Kernel Attack on lower-bit BiVine challenges
      (recovers r & E without knowing O_L, O_R; verifies empirical trials ~ q^{r_E}).
   3. End-to-End Kipnis-Shamir / Invariant-Subspace Key Recovery at r = 2 (n = 2o)
      (breaks balanced Bipartite OV in milliseconds via invariant subspace of M_0^{-1} M_1,
@@ -332,13 +332,13 @@ def eval_poly_mat(poly: List[int], W: List[List[int]], q: int) -> List[List[int]
 
 
 # =============================================================================
-# Scaled-Down BipOV Challenge Instance Generator (Exact BipOV-KEM Algebra)
+# Scaled-Down BiVine Challenge Instance Generator (Exact BiVine-KEM Algebra)
 # =============================================================================
 
-def generate_bipov_instance(
+def generate_bivine_instance(
     o: int, n: int, K: int, r_E: int, q: int, seed: int
 ) -> dict:
-    """Generate a genuine unstructured BipOV public key + ciphertext over F_q."""
+    """Generate a genuine unstructured BiVine public key + ciphertext over F_q."""
     rng = random.Random(seed)
     v = n - o
     S_L = [[rng.randrange(q) for _ in range(o)] for _ in range(v)]
@@ -476,7 +476,7 @@ def combinatorial_kernel_break(inst: dict, max_trials: int = 50000, seed: int = 
     """
     Real Combinatorial Kernel Attack: guesses random x in F_q^n hoping E*x = 0.
     Wait: for 1 hit x in ker(E), C*x = sum_i r_i (M_i x) has n equations in K unknowns;
-    with K < n (our BipOV has K = 2o, n = 3o, so n - K = o = n/3 extra check equations!),
+    with K < n (our BiVine has K = 2o, n = 3o, so n - K = o = n/3 extra check equations!),
     a SINGLE kernel hit x ALREADY uniquely determines r with probability ~ 1 - q^{-o}!!
     Wait — verify that!! Since n > K (3o > 2o), ONE hit x in ker(E) yields a (3o x 2o)
     linear system A r = C x! If x is NOT in ker(E), A r = C x is inconsistent with
@@ -546,7 +546,7 @@ def kipnis_shamir_bipartite_break(o: int, n: int, q: int, seed: int) -> dict:
     """
     t0 = time.perf_counter()
     rng = random.Random(seed)
-    inst = generate_bipov_instance(o=o, n=n, K=max(3, o), r_E=1, q=q, seed=seed)
+    inst = generate_bivine_instance(o=o, n=n, K=max(3, o), r_E=1, q=q, seed=seed)
     Ms = inst["Ms"]
     M0_inv = mat_inv(Ms[0], q)
     if M0_inv is None:
@@ -630,12 +630,12 @@ def bipartite_contraction_threshold_test(
       there are (v+1)^2 effective monomials in the affine chart (x_L = [s_L; e_a], x_R = [s_R; e_b])
       and K linear equations per known pair: K * d_L * d_R > (v+1)^2 recovers the EXACT
       secret key (O_L, O_R) purely via linear algebra!
-    Here we ACTUALLY RUN the bilinear linearization solver over F_q on scaled-down BipOV
+    Here we ACTUALLY RUN the bilinear linearization solver over F_q on scaled-down BiVine
     public keys with K below vs. above (v+1)^2 and verify exact recovery of S_L, S_R!
     """
     t0 = time.perf_counter()
     v = n - o
-    inst = generate_bipov_instance(o=o, n=n, K=K, r_E=1, q=q, seed=seed)
+    inst = generate_bivine_instance(o=o, n=n, K=K, r_E=1, q=q, seed=seed)
     Ms = inst["Ms"]
     # Affine chart for one basis pair: x_L = [u; 1, 0..0], x_R = [w; 1, 0..0]
     # Monomials: { u_a * w_b (v^2), u_a (v), w_b (v), 1 (1) } => (v+1)^2 unknowns!
@@ -685,7 +685,7 @@ def bipartite_contraction_threshold_test(
 
 def main() -> None:
     print("=" * 108)
-    print("BipOV-KEM LOWER-BIT CHALLENGE BREAKER SUITE & EXTRAPOLATION IMPACT ANALYSIS")
+    print("BiVine-KEM LOWER-BIT CHALLENGE BREAKER SUITE & EXTRAPOLATION IMPACT ANALYSIS")
     print("=" * 108)
 
     # -------------------------------------------------------------------------
@@ -703,7 +703,7 @@ def main() -> None:
         ("SM-Challenge-6 (rE=3)", 5, 15, 10, 3, 6),
     ]
     for label, o, n, K, r_E, n_prime in sm_challenges:
-        inst = generate_bipov_instance(o=o, n=n, K=K, r_E=r_E, q=251, seed=100 + o * 10 + r_E)
+        inst = generate_bivine_instance(o=o, n=n, K=K, r_E=r_E, q=251, seed=100 + o * 10 + r_E)
         res = support_minors_b1_break(inst, n_prime=n_prime)
         status = "BROKEN (exact r & E recovered!)" if res["recovered"] else f"nullity={res['nullity']} (underdetermined)"
         print(
@@ -730,7 +730,7 @@ def main() -> None:
         trials_list = []
         ms_list = []
         for rep in range(reps):
-            inst = generate_bipov_instance(o=o, n=n, K=K, r_E=r_E, q=q, seed=500 + rep)
+            inst = generate_bivine_instance(o=o, n=n, K=K, r_E=r_E, q=q, seed=500 + rep)
             res = combinatorial_kernel_break(inst, max_trials=max(5000, 15 * (q ** r_E)), seed=900 + rep)
             assert res["recovered"], f"Kernel breaker failed on {label} rep {rep}!"
             trials_list.append(res["trials"])
@@ -790,10 +790,10 @@ def main() -> None:
     print("-" * 108)
     print("  1. Support-Minors (b=1): Recovers exact (r, E, ss) in <30 ms at rE=1..2 when cols <= eqs.")
     print("     Zero unexpected syzygies observed: Macaulay matrix achieves full predicted rank (nullity=1).")
-    print("     Because cols = (K+1)*C(n', rE) grows exponentially in rE, scaling to BipOV-128 (rE=44)")
+    print("     Because cols = (K+1)*C(n', rE) grows exponentially in rE, scaling to BiVine-128 (rE=44)")
     print("     pushes optimal b=1..3 Support-Minors to 156.0 bits PQ (310.0 bits classical).")
     print("  2. Combinatorial Kernel: Recovers exact (r, E) in ~1.0x q^{rE} trials (tight match!).")
-    print("     At BipOV-128 (q=251, rE=44): classical 251^44 = 2^{350.8}, Grover = 2^{175.4}.")
+    print("     At BiVine-128 (q=251, rE=44): classical 251^44 = 2^{350.8}, Grover = 2^{175.4}.")
     print("  3. Kipnis-Shamir (r=2): CATASTROPHIC polynomial-time break (<100 ms even at o=16, n=32)!")
     print("     If a designer ever shrinks n/o toward 2 to cut PK size, the entire secret key collapses")
     print("     instantly. At r=3 (n=3o), dim(O_L^perp)=2o > o destroys the invariant subspace completely.")

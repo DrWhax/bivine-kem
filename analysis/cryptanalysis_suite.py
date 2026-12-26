@@ -8,7 +8,7 @@ Verifies six mathematical/cryptanalytic theorems empirically over F_p:
      Y_u = A X_u B when s - t = 1, and its complete defeat at rho >= 2.
   3. Bilinear Dual Attack breaking noisy tensor codes U = sum Y_i otimes C_i + E
      whenever r_E < floor(m / (K' + 1)) * lambda, and saturation at threshold.
-  4. Support-Minors b=1 Macaulay rank identity between BipOV-KEM ciphertexts
+  4. Support-Minors b=1 Macaulay rank identity between BiVine-KEM ciphertexts
      and uniformly random MinRank instances (zero extra syzygies from O_L, O_R).
   5. Exact dual-branch Decryption Failure Rate p_bad^2 on small fields q=3, 5.
   6. Bipartite vs Alternating exterior contraction dimension verification.
@@ -289,7 +289,7 @@ def test_3_bilinear_dual_attack(rng):
 
 
 def test_4_support_minors_macaulay(rng):
-    print("[TEST 4] Support-Minors b=1 Macaulay Rank: BipOV-KEM vs Uniform Random MinRank")
+    print("[TEST 4] Support-Minors b=1 Macaulay Rank: BiVine-KEM vs Uniform Random MinRank")
     p = 251
     o, n, K, r_E = 4, 12, 8, 2
 
@@ -331,7 +331,7 @@ def test_4_support_minors_macaulay(rng):
             b_rks.append(rk_b)
             u_rks.append(rk_u)
         assert b_rks == u_rks
-        print(f"  n'={n_prime}: BipOV ranks={b_rks} == Uniform ranks={u_rks} (cols={nc})")
+        print(f"  n'={n_prime}: BiVine ranks={b_rks} == Uniform ranks={u_rks} (cols={nc})")
 
 
 def test_5_dfr_verification(rng):
@@ -358,7 +358,7 @@ def test_5_dfr_verification(rng):
 
 
 def test_6_support_minors_b2_parity(rng):
-    print("[TEST 6] Support-Minors b=2 Macaulay Rank Parity: BipOV-KEM vs Uniform Random")
+    print("[TEST 6] Support-Minors b=2 Macaulay Rank Parity: BiVine-KEM vs Uniform Random")
     p = 251
     # Small parameter set where b=2 Macaulay matrix is exact & fast:
     # o=3, n=9 (r=3), K=6 (=v), r_E=1, projecting to n'=3, 4 columns!
@@ -410,8 +410,8 @@ def test_6_support_minors_b2_parity(rng):
             rk_u, _, _ = sm_b2_rank(Ms_uni, C_uni, n_prime)
             b_rks.append(rk_b)
             u_rks.append(rk_u)
-        assert b_rks == u_rks, f"b=2 rank mismatch: BipOV={b_rks} vs Uniform={u_rks}"
-        print(f"  n'={n_prime} (rows={nr:3d}, cols={nc:3d}): BipOV b=2 ranks={b_rks} == Uniform ranks={u_rks}")
+        assert b_rks == u_rks, f"b=2 rank mismatch: BiVine={b_rks} vs Uniform={u_rks}"
+        print(f"  n'={n_prime} (rows={nr:3d}, cols={nc:3d}): BiVine b=2 ranks={b_rks} == Uniform ranks={u_rks}")
 
 
 def main():

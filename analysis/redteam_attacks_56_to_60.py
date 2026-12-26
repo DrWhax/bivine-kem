@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Wave-8 Deep Red-Team Suite (Attacks 56–60) on Hardened BipOV-KEM (r_E = 38 / 58 / 79):
+Wave-8 Deep Red-Team Suite (Attacks 56–60) on Hardened BiVine-KEM (r_E = 38 / 58 / 79):
 
   Attack 56 (Dec-BipSS):    Exact Multi-Stratum Corank Codimension Phase Transition (all (k1, k2, d)
                             on M = [[A, B], [C, 0]] at r = 3: proving codim == c^2 for ALL c <= 2.5*o,
@@ -109,7 +109,7 @@ def min_bipss_corank_codim(o, c):
 
 def run_attack_56():
     print("\n=== ATTACK 56 (Dec-BipSS): Exact Corank-c Codimension Phase Transition at r = 3 ===")
-    for name, o, K in [("Toy (o=10, K=20)", 10, 20), ("BipOV-KEM-128 (o=46, K=88)", 46, 88), ("BipOV-KEM-192 (o=68, K=132)", 68, 132), ("BipOV-KEM-256 (o=90, K=180)", 90, 180)]:
+    for name, o, K in [("Toy (o=10, K=20)", 10, 20), ("BiVine-KEM-128 (o=46, K=88)", 46, 88), ("BiVine-KEM-192 (o=68, K=132)", 68, 132), ("BiVine-KEM-256 (o=90, K=180)", 90, 180)]:
         first_drop = None
         for c in range(1, 3 * o + 1):
             cod_b, cfg = min_bipss_corank_codim(o, c)
@@ -138,9 +138,9 @@ def run_attack_57():
     fp_mul_gates = math.log2(200.0)
     print("  Comparing Ultra-Conservative Field-Ops vs Physical Gate-Count & Mandatory RAM Footprint:")
     for name, n_p, K_p, rE_p, nist_gate_target in [
-        ("BipOV-KEM-128", 138, 88, 38, 143.0),  # NIST L1 AES-128 classical gate equiv ~= 2^143
-        ("BipOV-KEM-192", 204, 132, 58, 207.0), # NIST L3 AES-192 classical gate equiv ~= 2^207
-        ("BipOV-KEM-256 (rE=79)", 270, 180, 79, 272.0), # NIST L5 AES-256 classical gate equiv ~= 2^272
+        ("BiVine-KEM-128", 138, 88, 38, 143.0),  # NIST L1 AES-128 classical gate equiv ~= 2^143
+        ("BiVine-KEM-192", 204, 132, 58, 207.0), # NIST L3 AES-192 classical gate equiv ~= 2^207
+        ("BiVine-KEM-256 (rE=79)", 270, 180, 79, 272.0), # NIST L5 AES-256 classical gate equiv ~= 2^272
     ]:
         cw, c_gemm, cs, info = double_kkm_support_minors_cost(n_p, n_p, K_p, rE_p, 251, max_b=8)
         b_opt, _np_eff, _t_u, _kp, logm = info
@@ -172,9 +172,9 @@ def run_attack_58():
     bl_shift = math.log2(3.0 / 2.0)
 
     for name, n_p, K_p, rE_p in [
-        ("BipOV-KEM-128", 138, 88, 38),
-        ("BipOV-KEM-192", 204, 132, 58),
-        ("BipOV-KEM-256 (rE=79)", 270, 180, 79),
+        ("BiVine-KEM-128", 138, 88, 38),
+        ("BiVine-KEM-192", 204, 132, 58),
+        ("BiVine-KEM-256 (rE=79)", 270, 180, 79),
     ]:
         cw0, _, cs0, info0 = double_kkm_support_minors_cost(n_p, n_p, K_p, rE_p, 251, max_b=8)
         base_bl = cw0 - bl_shift
@@ -222,14 +222,14 @@ def run_attack_59():
     print("\n=== ATTACK 59 (FO / Protocol): Multi-User QROM FO Tightness & Malicious-PK Binding Audit ===")
     # Using Lean Theorem 70 (`qrom_fo_ind_cca2_dual_o2h_sharp`):
     #   Adv_CCA2 <= 2*q_H*sqrt(DFR) + 2*q_H*sqrt(Adv_OW)
-    # With pk_hash bound into EVERY XOF (BipOV2-R, BipOV2-E, BipOV2-SS, BipOV2-REJ, BipOV-DEM, BipOV-MAC),
+    # With pk_hash bound into EVERY XOF (BiVine2-R, BiVine2-E, BiVine2-SS, BiVine2-REJ, BiVine-DEM, BiVine-MAC),
     # multi-user (U = 2^32 users) DFR term scales as 2*q_H*sqrt(DFR) (NO U factor on salted O2H!),
     # while worst-case multi-target OW degrades by at most sqrt(U) = 2^16 on Grover search (0 on algebraic MinRank!).
     q_h = 64.0  # log2(q_H = 2^64)
     for name, o_p, rE_p, dfr_log2 in [
-        ("BipOV-KEM-128", 46, 38, -143.5),
-        ("BipOV-KEM-192", 68, 58, -175.4),
-        ("BipOV-KEM-256 (rE=79)", 90, 79, -191.3),
+        ("BiVine-KEM-128", 46, 38, -143.5),
+        ("BiVine-KEM-192", 68, 58, -175.4),
+        ("BiVine-KEM-256 (rE=79)", 90, 79, -191.3),
     ]:
         # DFR contribution in sharp factor-2 O2H: log2(2 * q_H * sqrt(DFR)) = 1 + q_H + 0.5*dfr_log2
         dfr_o2h_log2 = 1.0 + q_h + 0.5 * dfr_log2
@@ -384,7 +384,7 @@ def run_attack_60():
 
 def main():
     print("=" * 94)
-    print("WAVE-8 DEEP RED-TEAM SUITE (Attacks 56–60) ON HARDENED BipOV-KEM (r_E = 38 / 58 / 79)")
+    print("WAVE-8 DEEP RED-TEAM SUITE (Attacks 56–60) ON HARDENED BiVine-KEM (r_E = 38 / 58 / 79)")
     print("=" * 94)
     run_attack_56()
     run_attack_57()

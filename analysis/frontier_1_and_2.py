@@ -2,7 +2,7 @@
 """
 Frontiers 1 & 2 Red-Team Verification:
   Frontier 1: Empirical proof of the Novel 1-Row Annihilator Rank-Drop Reduction on
-              square MinRank with K < n (demonstrated on actual BipOV-Toy: drops r_E = 6 -> 5
+              square MinRank with K < n (demonstrated on actual BiVine-Toy: drops r_E = 6 -> 5
               on n' = 9 columns with ZERO secret key, reducing column count from 9,702 -> 2,394
               at a = 1; and quantifies exact +86.6b/+196.4b/+305.1b penalty on L1/L3/L5).
   Frontier 2: Invariant-Theory & Multi-Contraction Audit of the (o, o)-Shrunk Subspace Problem
@@ -21,7 +21,7 @@ import random
 from typing import List
 
 from challenge_breaker import (
-    generate_bipov_instance,
+    generate_bivine_instance,
     mat_mul,
     mat_T,
     mat_vec,
@@ -33,14 +33,14 @@ def test_frontier_1_one_row_annihilator() -> None:
     print("=" * 110)
     print("FRONTIER 1: NOVEL 1-ROW ANNIHILATOR RANK-DROP REDUCTION ON SQUARE MINRANK (K < n)")
     print("=" * 110)
-    # On BipOV-Toy (o=10, n=30, K=20, r_E=6):
+    # On BiVine-Toy (o=10, n=30, K=20, r_E=6):
     # Pick ANY arbitrary nonzero vector a in F_251^30 (NO SECRET KEY!).
     # Solve a^T M_i b = 0 for all i=0..19 -> 20 eqs in 30 unknowns -> 10-dim right annihilator B_a (30 x 10)!
     # Then a^T C B_a = a^T (sum r_i M_i + E) B_a = a^T E B_a (100% KNOWN, ZERO r_i VARIABLES!).
     # Quotienting out this known nonzero row reduces E*B_a (30 x 10, rank 6) to a (29 x 9, rank 5) MinRank!
     q = 251
     o, n, K, r_e = 10, 30, 20, 6
-    inst = generate_bipov_instance(o=o, n=n, K=K, r_E=r_e, q=q, seed=10101)
+    inst = generate_bivine_instance(o=o, n=n, K=K, r_E=r_e, q=q, seed=10101)
     Ms, C, E = inst["Ms"], inst["C"], inst["E_secret"]
 
     # Pick arbitrary public probe vector a = e_0 = (1, 0, ..., 0)
@@ -82,12 +82,12 @@ def test_frontier_1_one_row_annihilator() -> None:
     assert all(x == 0 for x in EB_red[0])
     rk_red, _, _ = rref_and_nullspace(EB_red[1:], o - 1, q)
 
-    print(f"  BipOV-Toy (o={o}, n={n}, K={K}, r_E={r_e}):")
+    print(f"  BiVine-Toy (o={o}, n={n}, K={K}, r_E={r_e}):")
     print(f"    Public probe a = e_0 -> dim(B_a) = {len(ba_basis)} == n - K = {o}")
     print(f"    a^T C B_a == a^T E B_a verified EXACTLY (zero secret key, zero guessing!)")
     print(f"    rank(E * B_a) = {rk_full} -> after quotienting known row 0: rank(E_red) = {rk_red} == r_E - 1 = {r_e - 1}!")
-    print(f"    Impact on BipOV-Toy: shrinks SM columns from 9,702 (n'=11, rE=6) to 2,394 (n'=9, rE=5, a=1) (-0.1b).")
-    print(f"    Impact on BipOV-KEM-128/192/256: column cap n' <= o-1 = 55/71/95 forces +86.6b / +196.4b / +305.1b penalty")
+    print(f"    Impact on BiVine-Toy: shrinks SM columns from 9,702 (n'=11, rE=6) to 2,394 (n'=9, rE=5, a=1) (-0.1b).")
+    print(f"    Impact on BiVine-KEM-128/192/256: column cap n' <= o-1 = 55/71/95 forces +86.6b / +196.4b / +305.1b penalty")
     print(f"    (and keeping full n'=69 leaves only C(56,44)/C(69,44) = 2^-22.9 minors inside B_a -> <1e-5b effect).")
     assert rk_full == r_e and rk_red == r_e - 1
 
@@ -102,7 +102,7 @@ def test_frontier_2_multi_contraction_invariants() -> None:
     # satisfies ker(Phi_1) <= ker(Phi_2) and rank(Phi_2) <= rank(Phi_1) strictly!
     q = 251
     o, n, v, K = 2, 5, 3, 3  # m = v + 2 = 5 -> C(5,2) = 10 -> 10*10 = 100 unknowns!
-    inst = generate_bipov_instance(o=o, n=n, K=K, r_E=1, q=q, seed=20202)
+    inst = generate_bivine_instance(o=o, n=n, K=K, r_E=1, q=q, seed=20202)
     Ms = inst["Ms"]
     pairs = list(itertools.combinations(range(n), 2))
     p_map = {p: i for i, p in enumerate(pairs)}

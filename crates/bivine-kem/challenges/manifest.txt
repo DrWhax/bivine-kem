@@ -1,0 +1,159 @@
+# BiVine-Challenge Open Cryptanalytic Challenge Ladder (v2, F_251, r=3, K<=2o)
+# Public verification commitments only (no secret keys or shared secrets stored).
+# Verify KEM break:   --check-ss <tier> <64-hex-ss>
+# Verify BipSS break: --check-key <tier> <ol_nxo.bin> <or_nxo.bin>
+
+[BiVine-Chal-31]
+id = 101
+params = (q=251, o=10, n=30, K=20, rE=6)
+pq_security_bits = 30.6
+sm_bottleneck = b=1 (n'=11) / 1-RowAnnih
+wedge_key_bits = 68.5
+dfr = 2^-80
+pk_bytes = 2033
+ct_bytes = 900
+pk_shake256 = be78cc4ac415acbf5d2ee30e26d3e855df0f1eb96734ae7be59cbfd1c189cbe7
+ct_shake256 = b955006d13e6e63fdbb0cea6a5bff4ce9030233ac368676148c0927994be74e3
+ss_commit = 9b1ce7bee247d7252410fa8943693ba7ac8b8dd677bf00851a1fd302c667e76b
+status = CALIBRATION (solved in ~12s by high_bit_attacks)
+
+[BiVine-Chal-37]
+id = 102
+params = (q=251, o=12, n=36, K=24, rE=8)
+pq_security_bits = 37.0
+sm_bottleneck = b=1 (n'=14)
+wedge_key_bits = 77.7
+dfr = 2^-80
+pk_bytes = 3489
+ct_bytes = 1296
+pk_shake256 = f9eb7d57da918eb4372df3582b48c9ff56cc28a9c746acafc3ace9a70199de51
+ct_shake256 = 936782f41f97e0cd1c3c51e10c1ad4c323d658011d67e61ceb5eb303c45b4b53
+ss_commit = 99785653a019069bfb174fb035ef7a6e70641566ac79d075ea4c337b287bded5
+status = OPEN (workstation tier)
+
+[BiVine-Chal-48]
+id = 103
+params = (q=251, o=16, n=48, K=32, rE=11)
+pq_security_bits = 47.6
+sm_bottleneck = b=1 (n'=19)
+wedge_key_bits = 91.9
+dfr = 2^-96
+pk_bytes = 8225
+ct_bytes = 2304
+pk_shake256 = 23eecc0ac2c28ec8881110a09be22fa03bee6aabea2cc7b6b3495034c6a1759b
+ct_shake256 = 3d053bade5a8bc186a4d4fc90e970cb65704c7e5ad6979f9348eb5e49a66f5dd
+ss_commit = 01219b73906e4931c7b4e55e39aae4c0090f93954bd1d90469d9f1b8830ea0f8
+status = OPEN (multi-node cluster tier)
+
+[BiVine-Chal-56]
+id = 104
+params = (q=251, o=18, n=54, K=36, rE=13)
+pq_security_bits = 56.0
+sm_bottleneck = b=1 (n'=23)
+wedge_key_bits = 100.7
+dfr = 2^-96
+pk_bytes = 11697
+ct_bytes = 2916
+pk_shake256 = 6f0b2aedead3a1e5ece9e886409d535dfffd0ed0863c93993f72264c1d9c7a2e
+ct_shake256 = 97b121252aea76a409ea6fe969d821d74d71aa4875e893223a0fb2f425bdbe35
+ss_commit = c6af41ec076d85b67c00c42edc5070994b5d35b1054a55b9cfcf98f654f8a996
+status = OPEN (GPU/HPC tier)
+
+[BiVine-Chal-66]
+id = 105
+params = (q=251, o=22, n=66, K=44, rE=16)
+pq_security_bits = 66.3
+sm_bottleneck = b=1 (n'=28)
+wedge_key_bits = 114.0
+dfr = 2^-112
+pk_bytes = 21329
+ct_bytes = 4356
+pk_shake256 = 16383093f71948ac84f9f30eab48e42b7cd1e35739a1f627fcda18976f44f827
+ct_shake256 = 47c9a852b43c94b05b027efdef55e705f9914b5a88a864646c3f1f2f85c9dd3a
+ss_commit = 59521cdb7a018df3405f4fc6ce8ddef5625a4a75a56e0e63e1959957ebc9a1f5
+status = OPEN (64-bit barrier)
+
+[BiVine-Chal-86]
+id = 106
+params = (q=251, o=28, n=84, K=56, rE=22)
+pq_security_bits = 85.5
+sm_bottleneck = b=2 (n'=34)
+wedge_key_bits = 134.5
+dfr = 2^-112
+pk_bytes = 43937
+ct_bytes = 7056
+pk_shake256 = ecb031052c44bec12ce224a526fd9b61fa8d36b563def2d0d4087776c987c23a
+ct_shake256 = f66566e122da5f330d4b93f8dd2152f7431b7e2f6e6f5fd63043aa62c97a4c80
+ss_commit = 146a805a8d9a88e4c0eaa0f96e2e8cb31e9d2c32bc54a7612b06daa1eeb878c7
+status = OPEN (first b=2 Support-Minors tier)
+
+[BiVine-Chal-106]
+id = 107
+params = (q=251, o=36, n=108, K=72, rE=28)
+pq_security_bits = 106.4
+sm_bottleneck = b=2 (n'=44)
+wedge_key_bits = 158.5
+dfr = 2^-143
+pk_bytes = 93345
+ct_bytes = 11664
+pk_shake256 = 54da4fffb8b564d41cd3b1456b6e5b8b1443c3593f330dbdb125b0314c903731
+ct_shake256 = 4a3719577d57a6848cd51b272de70646565820ebf8954661cfc1157448c2c4fb
+ss_commit = 3ae3935ed99080a939f23087a198126ae4f2bdd6fd92186370f091ff6a704dbc
+status = OPEN (100-bit milestone)
+
+[BiVine-Chal-132]
+id = 108
+params = (q=251, o=46, n=138, K=92, rE=36)
+pq_security_bits = 132.4
+sm_bottleneck = b=1 (n'=61)
+wedge_key_bits = 184.3
+dfr = 2^-175
+pk_bytes = 194705
+ct_bytes = 19044
+pk_shake256 = ebc32ed1b118b69a0e5f54c4d4c3ad6048fb17f55a7d8a3070a6924b209ffc9d
+ct_shake256 = e17c2b75cb32652e78c3a3522d56e934ec6d5454aafd2f0ccd562f35d0f1ce3c
+ss_commit = 694c2538a0ecd25f646ca5bdb139b2307313aa6f17d0db98dcf40d3fe45823a3
+status = OPEN (NIST Level-1 threshold)
+
+[BiVine-KEM-128]
+id = 1
+params = (q=251, o=46, n=138, K=88, rE=38)
+pq_security_bits = 133.1
+sm_bottleneck = Double-KKM b=3 (n'_eff=55.86)
+wedge_key_bits = 185.1
+dfr = 2^-143
+pk_bytes = 186241
+ct_bytes = 19044
+pk_shake256 = acb9d8ff4bc611c5bf7bd4c183d0fa57fddc6c2aac2044c578d69bb48c823695
+ct_shake256 = bfd65c8e14965e55288e74680f0d1fd31b939cc40ce651dbcd5d0d838343992d
+ss_commit = 7dbbf0a8154a9928e740fcb3ebc9e3d7426ec09f0d468d2d0dac878cacef713d
+status = OPEN (Production v2 NIST Level 1)
+
+[BiVine-KEM-192]
+id = 3
+params = (q=251, o=68, n=204, K=132, rE=59)
+pq_security_bits = 196.2
+sm_bottleneck = Double-KKM b=5 (n'_eff=83.00)
+wedge_key_bits = 236.6
+dfr = 2^-159
+pk_bytes = 610401
+ct_bytes = 41616
+pk_shake256 = e0aac5a6d34c6f8a6b04961a2a750bf008bc9aea72b708a93555a5bf429c1c78
+ct_shake256 = 98381835d50168c4e23394345505ecb8f9a290e116d65979580be5aba63f6b9c
+ss_commit = 74b66c0dcefcf93c40e39c627a71c7595f94118d98c5640757248e23f0040e09
+status = OPEN (Production v2 NIST Level 3, rE=59)
+
+[BiVine-KEM-256]
+id = 5
+params = (q=251, o=90, n=270, K=180, rE=79)
+pq_security_bits = 260.3
+sm_bottleneck = Double-KKM b=5 (n'_eff=114.44)
+wedge_key_bits = 284.9
+dfr = 2^-191
+pk_bytes = 1458033
+ct_bytes = 72900
+pk_shake256 = 0f23ad9cca0deaffb16a8478c958ab2f111335a6f533c9643cdd85c5bee3c46b
+ct_shake256 = a69c3eb56afc0b66714d495064a68ef654c501a9f835dcf8d7490eee605d7438
+ss_commit = 2f7c82a16c9f166fde22e1ca4d1faa0075e6fa7beaa24f30528fbc2cccb6fc2b
+status = OPEN (Production v2 NIST Level 5, rE=79)
+

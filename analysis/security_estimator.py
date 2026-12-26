@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Comprehensive Classical & Post-Quantum Security Estimator for:
-  - BipOV-KEM (Unstructured Bipartite Secret Subspace + MinRank KEM)
+  - BiVine-KEM (Unstructured Bipartite Secret Subspace + MinRank KEM)
   - SymOV-KEM (Symmetric UOV Secret Subspace + MinRank KEM, comparison)
   - AltOV-KEM (Alternating PTIS Secret Subspace + MinRank KEM, comparison)
 
@@ -352,10 +352,10 @@ def analyze_param_set(ps: ParamSet):
 
 def main():
     params = [
-        ParamSet("BipOV-Toy (TEST ONLY)", 0, 251, 10, 30, 20, 6, "bipartite"),
-        ParamSet("BipOV-KEM-128", 1, 251, 46, 138, 88, 38, "bipartite"),
-        ParamSet("BipOV-KEM-192", 3, 251, 68, 204, 132, 58, "bipartite"),
-        ParamSet("BipOV-KEM-256", 5, 251, 90, 270, 180, 79, "bipartite"),
+        ParamSet("BiVine-Toy (TEST ONLY)", 0, 251, 10, 30, 20, 6, "bipartite"),
+        ParamSet("BiVine-KEM-128", 1, 251, 46, 138, 88, 38, "bipartite"),
+        ParamSet("BiVine-KEM-192", 3, 251, 68, 204, 132, 58, "bipartite"),
+        ParamSet("BiVine-KEM-256", 5, 251, 90, 270, 180, 79, "bipartite"),
         # Comparison against textbook alternating UOV with K=o
         ParamSet("AltOV-KEM-128 (comparison)", 1, 256, 96, 288, 96, 76, "alternating"),
     ]

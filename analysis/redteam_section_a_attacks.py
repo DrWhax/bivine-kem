@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Section-A Concrete Shave Audit on Hardened BipOV-KEM-128 / 192 / 256 (r_E = 38 / 58 / 79):
+Section-A Concrete Shave Audit on Hardened BiVine-KEM-128 / 192 / 256 (r_E = 38 / 58 / 79):
 
   Attack A1 — Unrestricted Double-KKM Global Sweep (all n' >= first_np, fine nj grid, exact integer L):
     Removes the `break` at `first_np` in `double_kkm_support_minors_cost` and sweeps ALL n' in
@@ -40,9 +40,9 @@ from security_estimator import (  # noqa: E402
 )
 
 TIERS = [
-    ("BipOV-KEM-128", 138, 88, 38, 128),
-    ("BipOV-KEM-192", 204, 132, 58, 192),
-    ("BipOV-KEM-256", 270, 180, 79, 256),
+    ("BiVine-KEM-128", 138, 88, 38, 128),
+    ("BiVine-KEM-192", 204, 132, 58, 192),
+    ("BiVine-KEM-256", 270, 180, 79, 256),
 ]
 Q = 251
 BL_SHIFT = math.log2(3.0 / 2.0)
@@ -204,7 +204,7 @@ def run_attack_a2():
     print(f"    Top n'={n_prime} rows max v=0 row-weight = {top_v0_max_wt} (vs {r_e+1} originally!)")
 
     # A2-ii: Exact L1/L3/L5 bit impact of BOTH (a) pure homogeneous bottom block & (b) kp -> kp - 2 sparse W_{Sbar}!
-    print("\n  [A2-ii ASYMPTOTIC] Exact Bit Impact on BipOV-KEM-128 / 192 / 256:")
+    print("\n  [A2-ii ASYMPTOTIC] Exact Bit Impact on BiVine-KEM-128 / 192 / 256:")
     for name, n, K, r, nist in TIERS:
         kp = K + 1
         cw, _, _, inf = double_kkm_support_minors_cost(n, n, K, r, Q, max_b=8)
@@ -314,9 +314,9 @@ def run_attack_a3():
         #      row has kernel dim n' - K, giving C(n' - K, r+1) pure MaxMinors eqs per row!).
         #    CHECK OUR PARAMETERS: K = 88, n = 138 -> n - K = 50 > r_E = 38!!
         #    WAIT A SECOND!! STOP EVERYTHING AND CHECK THAT!!
-        #    On BipOV-KEM-128: n = 138, K = 88 -> n - K = 50 > r_E = 38!!
-        #    On BipOV-KEM-192: n = 204, K = 132 -> n - K = 72 > r_E = 58!!
-        #    On BipOV-KEM-256: n = 270, K = 180 -> n - K = 90 > r_E = 79!!
+        #    On BiVine-KEM-128: n = 138, K = 88 -> n - K = 50 > r_E = 38!!
+        #    On BiVine-KEM-192: n = 204, K = 132 -> n - K = 72 > r_E = 58!!
+        #    On BiVine-KEM-256: n = 270, K = 180 -> n - K = 90 > r_E = 79!!
         #    Let's compute EXACT MaxMinors (BBBGNRT Asiacrypt 2020, Sec 5.2) when n' > K + r!!
         best_mm = float("inf")
         best_mm_cfg = None
@@ -362,7 +362,7 @@ def run_attack_a3():
         #          Pr[rowspace(E) subset V'] ~= q^{-r * (n - r')}.
         #        Given V' (dim r'), E = U V'^T has only m * r' unknowns, solved linearly against (m*n - K) parity checks
         #        as soon as m * r' <= m * n - K  <=>  r' <= n - ceil(K / m)!!
-        #        Wait: on BipOV-KEM-128: m = n = 138, K = 88 -> ceil(K/m) = 1 -> r' = 137 -> n - r' = 1!!
+        #        Wait: on BiVine-KEM-128: m = n = 138, K = 88 -> ceil(K/m) = 1 -> r' = 137 -> n - r' = 1!!
         #        WAIT A SECOND!! STOP EVERYTHING!! CHECK THAT!!
         #        If r' = n - 1 = 137, then m * r' = 138 * 137 = 18,906, while m*n - K = 19,044 - 88 = 18,956 >= 18,906!!
         #        OH!! MY!! GOD!! STOP EVERYTHING!! FREEZE!!

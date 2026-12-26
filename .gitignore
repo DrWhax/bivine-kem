@@ -1,5 +1,5 @@
 # Rust build artifacts
-/crates/bipov-kem/target/
+/crates/bivine-kem/target/
 target/
 
 # Lean 4 build artifacts

@@ -2,7 +2,7 @@
 """
 Deep Investigation of Full-Rank Dec-BipSS Search-to-Decision at r = 3 (n = 3o, K <= 2o).
 
-Earlier (`analysis/s2d_and_compression.py` & `lean/BipOVProof/S2DAndCompression.lean`),
+Earlier (`analysis/s2d_and_compression.py` & `lean/BiVineProof/S2DAndCompression.lean`),
 we established:
   1. For ANY constant-d* distinguisher (d* = O(1), e.g. H_{o,2} vs Uniform), there IS a
      polynomial-time O(n * q^{d*}) Search-to-Decision reduction via T_v(M_i) = M_i + u_i v^T.
@@ -107,7 +107,7 @@ def mat_rank_and_right_kernel(rows, ncols):
     return rk, ker
 
 
-def gen_bipov(o, n, K, rng):
+def gen_bivine(o, n, K, rng):
     v = n - o
     SL = [rng.randrange(Q) for _ in range(v * o)]
     SR = [rng.randrange(Q) for _ in range(v * o)]
@@ -144,7 +144,7 @@ def test_mechanism_a_ambient_lifting():
     print("-" * 100)
     rng = random.Random(101)
     o, n, K = 4, 12, 8
-    Ms, OL, OR = gen_bipov(o, n, K, rng)
+    Ms, OL, OR = gen_bivine(o, n, K, rng)
     # Build lifted (n+3) x (n+3) matrices M_i' = diag(M_i, B_i) where B_i is 3x3 vanishing on e_2 x e_2
     # Any vector in O_L x {0} + span(e_{n+2}) is orthogonal to O_R x {0} + span(e_{n+2})!
     # Check: does lifting depend on ANY secret coordinate? NO -> independent of (O_L, O_R)!
@@ -185,7 +185,7 @@ def test_mechanism_b_dual_left_annihilator():
     print("-" * 100)
     rng = random.Random(202)
     o, n, K = 5, 15, 10  # r = 3, K = v = 2o
-    Ms, OL, OR = gen_bipov(o, n, K, rng)
+    Ms, OL, OR = gen_bivine(o, n, K, rng)
     x_in = [OR[r * o + 0] for r in range(n)]
     x_out = [rng.randrange(Q) for _ in range(n)]
 
@@ -216,7 +216,7 @@ def test_mechanism_c_and_d_sharp_threshold_barrier():
     print("-" * 100)
     rng = random.Random(303)
     o, n, K = 3, 9, 6
-    Ms, OL, OR = gen_bipov(o, n, K, rng)
+    Ms, OL, OR = gen_bivine(o, n, K, rng)
 
     # Check empirical probability that a random rank-1 perturbation M_i' = M_i + u_i v^T
     # preserves full (o, o) orthogonality (which happens iff v ∈ O_R^perp, prob q^{-o}!)
@@ -248,11 +248,11 @@ def test_mechanism_c_and_d_sharp_threshold_barrier():
     )
     assert abs(emp_prob - theo_prob) < 3.0 * math.sqrt(theo_prob * (1 - theo_prob) / trials)
 
-    print("\n  Exact Sharp-Threshold Oracle Barrier on BipOV-KEM v2 Production Tiers:")
+    print("\n  Exact Sharp-Threshold Oracle Barrier on BiVine-KEM v2 Production Tiers:")
     for name, o_p, n_p, K_p in [
-        ("BipOV-KEM-128", 46, 138, 88),
-        ("BipOV-KEM-192", 68, 204, 132),
-        ("BipOV-KEM-256", 90, 270, 180),
+        ("BiVine-KEM-128", 46, 138, 88),
+        ("BiVine-KEM-192", 68, 204, 132),
+        ("BiVine-KEM-256", 90, 270, 180),
     ]:
         bits_r1 = o_p * math.log2(251)
         bits_gen = (o_p * o_p) * math.log2(251)
