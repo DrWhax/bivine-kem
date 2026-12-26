@@ -23,7 +23,7 @@ It started from [Crypto Note 000067, *Oil and Vinegar Implies Public-Key Encrypt
 - **CCA security:** a Fujisaki–Okamoto transform with implicit rejection.
 
 Without the subspaces, recovering `r` is a MinRank-type problem.
-See [paper section 3](paper/main.md#3-bivine-kem--bivine-pke-practical-unstructured-post-quantum-encryption) for the full construction.
+See [paper section 3](paper/main.md#3-construction-of-bivine-kem-and-bivine-pke) for the full construction.
 
 ## Benchmarks
 
@@ -61,7 +61,7 @@ How the numbers were measured:
 **Security and correctness:**
 
 - **Estimated security:** about 132, 196 and 259 bits for the three sets, from [analysis/security_estimator.py](analysis/security_estimator.py). These are the project's own estimates.
-- **Decryption failure rate:** below 2⁻¹⁴³ at level 1. See [paper section 3.2](paper/main.md#32-correctness--decryption-failure-rate-dfr).
+- **Decryption failure rate:** below 2⁻¹⁴³ at level 1. See [paper section 3.2](paper/main.md#32-correctness-and-decryption-failure-rate).
 
 ## Quick start
 
@@ -82,9 +82,9 @@ See [.github/workflows/ci.yml](.github/workflows/ci.yml) for every check that CI
 | Document | Contents |
 |---|---|
 | [SPEC.md](SPEC.md) | Byte-level specification: parameters, encodings, domain separation, algorithms, test vector. |
-| [paper/main.md](paper/main.md) | Research paper: construction, security arguments, cryptanalysis, benchmarks, limits. |
+| [paper/main.md](paper/main.md) | Research paper: construction, security arguments, cryptanalysis, implementation, proofs, limitations. |
 | [paper/proofs/qrom_fo_and_s2d.md](paper/proofs/qrom_fo_and_s2d.md) | IND-CCA2 bound in the quantum random oracle model, and a search-to-decision reduction. |
-| [Limits of the approach](paper/main.md#6-candid-assessment-fundamental-limits-of-oil-and-vinegar) | What this construction cannot do. |
+| [Limits of the approach](paper/main.md#7-limitations) | What this construction cannot do. |
 
 ## Repository layout
 

@@ -1,284 +1,454 @@
 # Unstructured Post-Quantum Public-Key Encryption from Oil-and-Vinegar Secret Subspaces
 
-**Resolving the Open Problems of Crypto Note 000067: Post-Quantum Lifting, Asymptotic Tightening, Cryptanalysis of the Secret Subspace Assumption, a Practical Unstructured KEM/PKE (`BiVine-KEM` / `BiVine-PKE`), and a Machine-Checked Lean 4 Proof**
+This paper addresses the open problems of Crypto Note 000067. It gives a post-quantum version of the note's theorem with tighter parameters, an analysis of the secret subspace assumption, a practical unstructured KEM and PKE (`BiVine-KEM` and `BiVine-PKE`), and a machine-checked Lean 4 formalization.
+
+> [!NOTE]
+> `BiVine-KEM` is a new scheme. All security estimates in this paper come from the authors' own analysis. No independent cryptanalysis is available yet.
 
 ---
 
 ## Abstract
 
-Crypto Note 000067 (*Oil and Vinegar Implies Public-Key Encryption*) proved that the classical hardness of finding the secret totally isotropic subspace of a random Oil-and-Vinegar key $\mathcal{Z}(o; n, K)$ implies the existence of a classical IND-CPA one-bit public-key encryption scheme—with no second assumption—at the cost of gigantic asymptotic parameters ($\lambda > 2^{10^{22}}$, public key $\sim \lambda^{18}$ entries) and classical-only adversaries.
+Crypto Note 000067 (*Oil and Vinegar Implies Public-Key Encryption*) shows the following result. Suppose it is classically hard to find the secret totally isotropic subspace of a random oil-and-vinegar key $\mathcal{Z}(o; n, K)$. Then classical IND-CPA one-bit public-key encryption exists, with no second assumption. The parameters are very large ($\lambda > 2^{10^{22}}$, public keys of about $\lambda^{18}$ entries), and the proof covers only classical adversaries.
 
-This work systematically addresses the open problems of Note 000067 while strictly forbidding the introduction of algebraic structure (rings, cyclic/quasi-cyclic blocks, layered Rainbow maps, or Gabidulin codes) and critically auditing the **secret subspace** assumption itself:
+This work studies the open problems of the note. We do not add algebraic structure: no rings, no cyclic or quasi-cyclic blocks, no layered Rainbow maps, and no Gabidulin codes. Our contributions are:
 
-1. **Audit of the Secret Subspace Assumption & Two Novel Attacks:** We dissect the relationship between the UOV signing trapdoor, one-wayness, and the planted secret subspace assumption across symmetric ($\sigma=+1$), alternating ($\sigma=-1$), and bipartite ($O_L^T M_i O_R = 0$) regimes. We prove and empirically verify two algebraic attacks:
-   - A **Schur-Complement / Sylvester Kernel Attack** on single-product bilinear operators $Y_u = A X_u B$ (recovering $b_\perp a_\perp^T$ in polynomial time when $s - t = 1$ via determinant ratios $\det(Y_u)/\det(X_u)$, and yielding $\mathrm{rank}(X_1 B - X_2 B Y_2^{-1} Y_1) \le s - t$ generally), proving why $t \le s/2$ or $\rho \ge 2$ is algebraically mandatory.
-   - A **Bilinear Dual Attack** against any unstructured noisy tensor code $U = \sum_{i=1}^{K'} Y_i \otimes C_i + E$, proving an unconditional polynomial-time lower bound $r_E \ge \lfloor m / (K' + 1) \rfloor \lambda$ on the noise rank $r_E$ whenever $K' < m$.
-   We further compare Ran's exterior wedge attack (2025) and Merz–Ran's Schur–Macaulay attack (2026) across symmetric, alternating, and bipartite forms, showing that bipartite decoupling ($O_L \neq O_R$) eliminates $d=1$ reconciliation, eliminates skew-symmetric Pfaffian MinRank, and **squares** the exterior/Schur contraction matrix dimension from $\binom{v+d}{d}$ to $\binom{v+d}{d}^2$.
-
-2. **Post-Quantum Lifting & Tightening of Note 000067:** We lift the asymptotic theorem of Note 000067 from classical circuits to **Uniform QPT** (eliminating non-uniform advice from Lemma 1 via self-estimation on $\mathcal{H}_j$), **$\mathsf{QPT/poly}$**, and **$\mathsf{QPT/qpoly}$** (closing the no-cloning gap via polynomial-copy tensor advice $|\psi\rangle^{\otimes R}$), upgrade it to **multi-bit ($L$-bit) deterministic-correctness encryption** via block-diagonal identity encoding plus QROM Fujisaki–Okamoto ($\mathsf{FO}^{\not\perp}$), improve the operator sample exponent from $\gamma < 1/4$ to $\gamma = 1 - \varepsilon$ (reducing asymptotic public keys from $\lambda^{18}$ to $\lambda^{6+\varepsilon}$), and cut the Mosaic Lemma tile-size threshold from $2^{10^{22}}$ to $2^{2.6 \times 10^{13}}$ via exact uniform Chernoff MGF bounds (3× sharper variance than Hoeffding).
-
-3. **`BiVine-KEM v2` & `BiVine-PKE` (Practical Unstructured Standalone Post-Quantum Encryption):** Replacing the $2^{10^{22}}$ commuting-mosaic machinery with direct dual-kernel recovery over an unstructured bipartite secret subspace ($O_L^T M_i O_R = 0$ over $\mathbb{F}_{251}$, $r = n/o = 3$, $K \le v = 2o$, hardened $r_E = 38/59/79$), we obtain a practical standalone **pure single-matrix ciphertext** KEM ($C = \sum_{i=0}^{K-1} r_i M_i + E$ where $r \in \mathbb{F}_{251}^K$ IS the message directly, $E = U V^T$ is derived from `SHAKE256("BiVine2-E" || id || pk_hash || r)`, and no separate 32-byte FO mask $d$ is transmitted) hardened to QROM IND-CCA2 via $\mathsf{FO}^{\not\perp}$ and extended to arbitrary-length IND-CCA2 PKE via Cramer–Shoup KEM-DEM (with no external hybrid). Dual-branch recovery ($\ker Y$ and $\ker Y^T$) achieves decryption failure rate $\mathrm{DFR} < 2^{-143.5}$ (NIST L1, tighter than ML-KEM-512's $2^{-139}$), $< 2^{-159.4}$ (NIST L3, trading 4.6 bits vs. ML-KEM-768's $2^{-164}$ to maintain $+3.2$ bits of PQ margin above 192 bits under ADWXXZ-25 `1M` BW), and $< 2^{-191.3}$ (NIST L5, tighter than ML-KEM-1024's $2^{-174}$). In pure zero-dependency Rust (zero C FFI) with a **pure `#![no_std]` zero-`alloc` bare-metal scratchpad API** (`src/baremetal.rs`: full KeyGen, Encaps, and oblivious constant-time Decaps under `--no-default-features`), 4-way AVX2 / 2-way ARMv8.2-A hardware SHA3 `Shake128x2` public expansion (168B rate), optional pre-expanded `ExpandedPublicKey` / `ExpandedSecretKey`, ARM64 NEON + x86_64 AVX2 SIMD kernels, zero-dependency multi-core parallelism, fused 2-pass oblivious constant-time Gauss–Jordan `Decaps`, **EAL5/6-ready (`AVA_VAN.5` software layer) 2nd-order (3-share, $2$-SNI) DPA-masked (including 3-share ISW masked RREF, 3-share `Pi` projection, Kogge–Stone B2A, DPA-safe masked-by-default `MaskedSecretKey::from_bytes`, division-free Fisher–Yates loop shuffling, triple-encoded De Morgan FO checks, infective `late_mac` + 5-stage CFI sponge) `decaps_masked_dfa`**, volatile zeroization (`Drop` on keys and XOF sponges), ARM64 disassembly audit (`0` `udiv`/`sdiv`), high-sample `dudect` Welch's *t*-test, 4,000-trace 1st+2nd-order bivariate HW TVLA, and live ARM64 Mach-O binary `NOP` FI testing, **`BiVine-KEM-128`** achieves **181.9 KB PK** (~1.89× smaller than v1), **18.6 KB CT**, **2.93 ms KeyGen**, **1.39 ms streaming / 0.36 ms pre-expanded Encaps**, **3.57 ms streaming / 2.62 ms pre-expanded oblivious CT Decaps**, and **90.57 ms full 3-share $2$-SNI + CFI Decaps** (see Section 4.3). We further evaluate packed $\mathbb{F}_{16}$ vs. $\mathbb{F}_{251}$ (`analysis/f16_vs_f251_eval.py`), proving that $\mathbb{F}_{251}$ strictly dominates Pareto-optimal bit-packed $\mathbb{F}_{16}$ across all three NIST levels (10–13% smaller PK, 26–27% smaller CT, and 2.2–2.3× fewer field operations).
-
-4. **Machine-Checked Lean 4 Formalization (85 Theorems across 15 Modules) & `inlean` Rust-Lean Equivalence (`crates/bivine-inlean/`):** All 85 theorems are formally verified in Lean 4 (`v4.35.0`) with **zero `sorry`** and **zero custom axioms**. Explicitly distinguishing scope: **77 theorems** are deep constructive algebraic, finite-field arithmetic (`Field F251`, exact `u32`/`u64`/`u16` Barrett refinement), finite-field matrix-rank counting / squared DFR (`ProbDFR`), one-hot RREF constant-time Gauss–Jordan soundness (`CTGJCorrectness`), Rank-1 hybrid subspace transition (`Rank1S2D`), masked algebraic correctness (`MaskedDecaps`), **1st-order inductive 1-SNI AND 2nd-order (3-share, $2$-SNI) ISW/Boolean/A2B/B2A probing security, triple-encoded De Morgan FO + CFI dual-fault soundness, and v2 pure-`C` FO soundness (`MaskedProbingSecurity`)**, **concrete finite-distribution `PMF` game-hopping (`ConcreteGameHopping`)**, **sharp factor-2 Ambainis–Hamburg–Unruh finite-Hilbert QROM One-Way-to-Hiding (proved via weighted Cauchy–Schwarz + AM–GM on `M, ¬M`, wired directly into BOTH the DFR hop and challenge-reprogramming hop of `QROMFO`)**, `r = 3` S2D + group-action invariance + unconditional PK compression counting bound (`S2DAndCompression`), and cryptanalytic attack identities (`Attacks`), while **8 theorems** (`SecurityComposition`, `QROMFO`) compose those bounds at the top-level scheme accounting layer. In parallel, the companion `crates/bivine-inlean/` crate uses **`inlean 0.2.3`** (Lean `v4.36.0`) to prove and compile **21 core, matrix, & 3-share $2$-SNI primitives** (`fp_add`, `fp_sub`, `barrett_u16`, `barrett_u32`, `barrett_u64_fold`, `fp_mul`, `fp_inv`, `ct_select`, `ct_nonzero_mask`, `isw_refresh`, `isw_mul`, `isw_rref_row_update`, `fo_ct_select_byte`, `ct_row_elim_step`, `onehot_pivot_update`, `isw_dummy_blend`, `params_validate`, `isw_refresh3`, `isw_mul3`, `sec_and3_u64`, `a2b_3share_add5`) directly inside Rust with vendored offline artifacts (`.inlean/`) and exhaustive differential equivalence tests against `bivine-kem`.
-
-5. **Candid Assessment of Fundamental Limits:** We conclude with an honest evaluation of the fundamental cryptanalytic limitations of Oil-and-Vinegar assumptions relative to Euclidean lattices (LWE/ML-KEM) and code-based cryptography.
+1. **Analysis of the secret subspace assumption.** We compare the symmetric, alternating and bipartite ($O_L^T M_i O_R = 0$) variants. We give two attacks: a Schur-complement attack on single-product bilinear operators, and a bilinear dual attack on noisy tensor codes. We show that the bipartite variant removes $d = 1$ reconciliation and Pfaffian MinRank, and that it squares the dimension of the exterior and Schur–Macaulay contraction systems.
+2. **Post-quantum version of Note 000067.** The theorem holds against uniform QPT, $\mathsf{QPT/poly}$ and $\mathsf{QPT/qpoly}$ adversaries. We extend it to perfectly correct multi-bit encryption with an IND-CCA2 Fujisaki–Okamoto transform in the quantum random oracle model (QROM). The public key size drops from $\lambda^{18}$ to $\lambda^{6+\varepsilon}$ entries, and the mosaic threshold drops from $2^{10^{22}}$ to $2^{2.6 \times 10^{13}}$.
+3. **`BiVine-KEM` and `BiVine-PKE`.** The KEM works over $\mathbb{F}_{251}$ with a bipartite secret subspace. A ciphertext is one matrix $C = \sum_i r_i M_i + E$, where $E$ has low rank. Decryption recovers $r$ from the right kernel and from the left kernel of $O_L^T C O_R$. Either kernel is sufficient, so the decryption failure rate (DFR) is below $2^{-143.5}$, $2^{-159.4}$ and $2^{-191.3}$ for NIST levels 1, 3 and 5. At level 1, the public key is 181.9 KB and the ciphertext is 18.6 KB. On an Apple M5 Pro, key generation takes 2.04 ms, encapsulation 1.06 ms and decapsulation 2.86 ms. The Rust implementation has no dependencies. It includes a `no_std` API without allocation, and a decapsulation with 3-share masking and fault countermeasures.
+4. **Machine-checked proofs.** A Lean 4 formalization proves 85 theorems in 15 modules, with no `sorry` and no custom axioms. A companion crate checks 21 Rust primitives against their Lean definitions at compile time.
+5. **Limitations.** We discuss the limits of oil-and-vinegar assumptions compared with lattices and codes.
 
 ---
 
-## 1. Cryptanalytic Audit of the "Secret Subspace" Assumption
+## 1. The Secret Subspace Assumption
 
-### 1.1 Decoupling the UOV Trapdoor from the Secret Subspace
+### 1.1 The UOV Trapdoor and the Secret Subspace
 
-In textbook Unbalanced Oil and Vinegar (UOV), a public key consists of $K = o$ quadratic forms $p_1, \dots, p_o : \mathbb{F}_q^n \to \mathbb{F}_q$ vanishing on a uniformly random $o$-dimensional subspace $O \subset \mathbb{F}_q^n$ (the *oil space*), with ratio $r = n/o > 2$ (typically $r \approx 2.5$). Knowledge of $O$ yields a **signing trapdoor**: on any coset $x + O$, the public map $p$ is affine, so solving $p(x + o') = y$ for $o' \in O$ reduces to $o \times o$ linear algebra.
+In Unbalanced Oil and Vinegar (UOV), the public key is a set of $K = o$ quadratic forms $p_1, \dots, p_o : \mathbb{F}_q^n \to \mathbb{F}_q$. These forms vanish on a random $o$-dimensional subspace $O \subset \mathbb{F}_q^n$, the *oil space*. The ratio $r = n/o$ is greater than 2, typically about 2.5. Knowledge of $O$ gives a signing trapdoor. On each coset $x + O$ the public map is affine, so solving $p(x + o') = y$ for $o' \in O$ needs only $o \times o$ linear algebra.
 
-Crucially, this trapdoor is **many-to-one** ($\approx q^{n-o}$ preimages per output $y$) and therefore cannot decrypt directly; by Bellare–Halevi–Sahai–Vadhan (1998) and Impagliazzo–Rudich (1989), no black-box construction of PKE can be built from a generic many-to-one trapdoor function. Attempts to force injectivity by adding equations and disguising an oversized oil space (e.g., OliVier, EFR24) fail against chosen-ciphertext key recovery (Cornaggia, ePrint 2025/2266).
+This trapdoor is many-to-one: each output has about $q^{n-o}$ preimages. It therefore cannot decrypt. Black-box constructions of PKE from generic many-to-one trapdoor functions are ruled out (Bellare–Halevi–Sahai–Vadhan 1998; Impagliazzo–Rudich 1989). Some schemes try to force injectivity by adding equations and hiding a larger oil space, for example OliVier (EFR24). Chosen-ciphertext key recovery breaks them (Cornaggia, ePrint 2025/2266).
 
-Note 000067 bypasses the trapdoor completely and works directly with the **Secret Subspace** (Planted Totally Isotropic Subspace, PTIS) distribution $\mathcal{Z}(o; n, K)$ of $K$ bilinear forms $M_1, \dots, M_K \in \mathbb{F}_q^{n \times n}$ vanishing on $O \times O$. Our audit reveals a strict hierarchy of assumptions:
+Note 000067 does not use the trapdoor. It uses the *secret subspace* distribution $\mathcal{Z}(o; n, K)$, also called planted totally isotropic subspace (PTIS). A sample is a list of $K$ bilinear forms $M_1, \dots, M_K \in \mathbb{F}_q^{n \times n}$ that vanish on $O \times O$. Table 1 lists the related assumptions.
 
-| Assumption | Statement | Known Relationships |
+**Table 1.** Assumptions related to oil-and-vinegar keys.
+
+| Assumption | Problem | Known relations |
 |---|---|---|
-| $\mathsf{OW\text{-}UOV}(n, o)$ | Given $p_1, \dots, p_o$ and $y = p(x)$, find $x'$ with $p(x') = y$. | Implies $\mathsf{Search\text{-}SS}(o; n, o)$ (Corollary 1 of 000067). Converse is NOT known (direct MQ forgery fixes $v$ variables and solves $o$ eqs in $o$ vars without recovering $O$). |
-| $\mathsf{Search\text{-}SS}(o; n, K, \sigma)$ | Given $(M_1,\dots,M_K) \sim \mathcal{Z}_\sigma(o; n, K)$, find an $o$-dim subspace $O'$ with $(O')^T M_i O' = 0$. | Unique solution w.p. $1 - q^{-\Omega(K o^2)}$ whenever $K > 4r$. Implies asymptotic PQ PKE (Theorem 1 + Section 2 below). |
-| $\mathsf{Dec\text{-}SS}(o; n, K, \sigma)$ | Distinguish $\mathcal{Z}_\sigma(o; n, K)$ from $K$ uniform unstructured forms $\mathcal{U}_\sigma(n, K)$. | Statistically far ($\mathrm{TV} = 1 - q^{-\Omega(K o^2)}$) whenever $K > 2(r-1)$. Together with Decisional MinRank, implies practical `BiVine-KEM` / `BiVine-PKE`. |
+| $\mathsf{OW\text{-}UOV}(n, o)$ | Given $p_1, \dots, p_o$ and $y = p(x)$, find $x'$ with $p(x') = y$. | Implies $\mathsf{Search\text{-}SS}(o; n, o)$ (Note 000067, Corollary 1). The converse is open: direct MQ forgery fixes $v$ variables and solves $o$ equations in $o$ variables without recovering $O$. |
+| $\mathsf{Search\text{-}SS}(o; n, K, \sigma)$ | Given $(M_1, \dots, M_K) \sim \mathcal{Z}_\sigma(o; n, K)$, find an $o$-dimensional $O'$ with $(O')^T M_i O' = 0$. | The solution is unique with probability $1 - q^{-\Omega(K o^2)}$ when $K > 4r$. Implies asymptotic post-quantum PKE (Section 2). |
+| $\mathsf{Dec\text{-}SS}(o; n, K, \sigma)$ | Distinguish $\mathcal{Z}_\sigma(o; n, K)$ from $K$ uniform forms $\mathcal{U}_\sigma(n, K)$. | The two distributions are statistically far ($\mathrm{TV} = 1 - q^{-\Omega(K o^2)}$) when $K > 2(r-1)$, so the problem is computational. Together with Decisional MinRank, it implies the security of `BiVine-KEM` (Section 3.3). |
 
-### 1.2 Symmetric ($\sigma=+1$) vs. Alternating ($\sigma=-1$) vs. Bipartite ($O_L \neq O_R$)
+### 1.2 Symmetric, Alternating, and Bipartite Forms
 
-A crucial structural subtlety hidden in Note 000067 is the difference between **characteristic-2 quadratic forms** and their **alternating polar forms**:
+Note 000067 does not separate quadratic forms in characteristic 2 from their alternating polar forms. The difference matters for attacks:
 
-- Over **odd $q$**, a homogeneous quadratic form $p(x) = x^T M x$ is in 1-to-1 correspondence with its symmetric polar form $B_p(x, y) = x^T (M + M^T) y$, and $x^T M x = 0$ on $O$ yields **$d=1$ reconciliation equations** ($K$ quadratic equations in $v = n - o$ variables after fixing $o - 1$ coordinates).
-- Over **even $q$** (characteristic 2), the polar form $B_p(x, y) = p(x+y) - p(x) - p(y)$ is **alternating** ($B_p(x, x) \equiv 0$ identically), erasing the diagonal of $M$. Consequently, **$d=1$ reconciliation does not exist** for alternating PTIS ($\sigma = -1$), which strictly weakens direct quadratic-solving attacks—**however**, alternating forms lie in $\bigwedge^2 V^*$, directly exposing them to **Ran's Exterior Wedge Attack** (`Ran25`, ePrint 2025/1143) and **Pfaffian skew-symmetric MinRank**.
-- Over **general unstructured bipartite matrices** $M_1, \dots, M_K \in \mathbb{F}_q^{n \times n}$ satisfying $O_L^T M_i O_R = 0$ for two independent secret $o$-dimensional subspaces $O_L, O_R \subset \mathbb{F}_q^n$ (**Bipartite Secret Subspace**, $\mathcal{Z}_{\text{bip}}(o; n, K)$):
-  1. **$d=1$ Reconciliation vanishes:** $x^T M_i x \neq 0$ even for $x \in O_L$ or $x \in O_R$.
-  2. **Exterior/Schur-Macaulay dimension SQUARES:** In alternating UOV, contracting $\mathbf{u} \in \bigwedge^d V'$ ($\dim V' = v + d$) by $\omega_i \in \bigwedge^2 (V')^*$ yields $K \binom{v+d}{d-2}$ linear equations in $\binom{v+d}{d}$ variables, linearizing when $K d(d-1) > (v+2)(v+1)$. In **bipartite** $\mathcal{Z}_{\text{bip}}(o; n, K)$, a pure tensor $\mathbf{u}_L \otimes \mathbf{u}_R \in \bigwedge^{d_L} V' \otimes \bigwedge^{d_R} W'$ satisfies $\iota_{M_i}(\mathbf{u}_L \otimes \mathbf{u}_R) = 0 \in \bigwedge^{d_L-1} V' \otimes \bigwedge^{d_R-1} W'$, yielding $K \binom{v+d_L}{d_L-1}\binom{v+d_R}{d_R-1}$ equations in $\binom{v+d_L}{d_L}\binom{v+d_R}{d_R}$ variables—linearizing only when $K d_L d_R > (v+1)^2$, which **squares** the Macaulay matrix dimension ($\binom{v+d}{d}^2$ vs. $\binom{v+d}{d}$) and **doubles** the bit-security! By Pieri's rule, every mixed Schur functor $\mathbb{S}_\lambda(V') \otimes \mathbb{S}_\mu(W')$ (Merz–Ran, `MR26`) has contraction ratio bounded by $\frac{d_L d_R}{(v+1)^2}$ and dimension $\ge \binom{v+d_L}{d_L}\binom{v+d_R}{d_R}$.
-  3. **No Symmetric/Skew-Symmetric MinRank Reduction:** When encrypting via $C = \sum_{i=1}^K r_i M_i + E$, $M_i$ and $E$ are completely general unstructured $n \times n$ matrices—no Pfaffians and no symmetry redundancies exist.
+- **Odd $q$ (symmetric, $\sigma = +1$).** A quadratic form $p(x) = x^T M x$ corresponds one-to-one to its symmetric polar form $B_p(x, y) = x^T (M + M^T) y$. The condition $x^T M x = 0$ on $O$ gives $d = 1$ reconciliation equations: $K$ quadratic equations in $v = n - o$ variables after fixing $o - 1$ coordinates.
+- **Even $q$ (alternating, $\sigma = -1$).** The polar form $B_p(x, y) = p(x+y) - p(x) - p(y)$ is alternating: $B_p(x, x) = 0$, so the diagonal of $M$ disappears. Therefore $d = 1$ reconciliation does not exist, which weakens direct quadratic solving. However, alternating forms lie in $\bigwedge^2 V^\ast$. This exposes them to Ran's exterior wedge attack (`Ran25`, ePrint 2025/1143) and to Pfaffian skew-symmetric MinRank.
+- **Bipartite.** Here $M_1, \dots, M_K \in \mathbb{F}_q^{n \times n}$ are general matrices with $O_L^T M_i O_R = 0$ for two independent secret $o$-dimensional subspaces $O_L, O_R \subset \mathbb{F}_q^n$. We write $\mathcal{Z}_{\text{bip}}(o; n, K)$ for this *bipartite secret subspace* distribution. It has three properties:
+  1. **No $d = 1$ reconciliation.** In general $x^T M_i x \neq 0$, also for $x \in O_L$ or $x \in O_R$.
+  2. **Squared contraction dimension.** In alternating UOV, contracting $\mathbf{u} \in \bigwedge^d V'$ ($\dim V' = v + d$) with $\omega_i \in \bigwedge^2 (V')^\ast$ gives $K \binom{v+d}{d-2}$ linear equations in $\binom{v+d}{d}$ variables. The system linearizes when $K d(d-1) > (v+2)(v+1)$. In $\mathcal{Z}_{\text{bip}}$, a pure tensor $\mathbf{u}_L \otimes \mathbf{u}_R \in \bigwedge^{d_L} V' \otimes \bigwedge^{d_R} W'$ satisfies $\iota_{M_i}(\mathbf{u}_L \otimes \mathbf{u}_R) = 0 \in \bigwedge^{d_L-1} V' \otimes \bigwedge^{d_R-1} W'$. This gives $K \binom{v+d_L}{d_L-1}\binom{v+d_R}{d_R-1}$ equations in $\binom{v+d_L}{d_L}\binom{v+d_R}{d_R}$ variables. The system linearizes only when $K d_L d_R > (v+1)^2$. The Macaulay matrix dimension is therefore squared, $\binom{v+d}{d}^2$ instead of $\binom{v+d}{d}$, and the bit security of this attack doubles. By Pieri's rule, every mixed Schur functor $\mathbb{S}_\lambda(V') \otimes \mathbb{S}_\mu(W')$ (Merz–Ran, `MR26`) has contraction ratio at most $\frac{d_L d_R}{(v+1)^2}$ and dimension at least $\binom{v+d_L}{d_L}\binom{v+d_R}{d_R}$.
+  3. **No symmetric or skew-symmetric MinRank.** In a ciphertext $C = \sum_{i=1}^K r_i M_i + E$, the matrices $M_i$ and $E$ are general $n \times n$ matrices. There are no Pfaffians and no symmetry relations to exploit.
 
-Notably, Step 0 of Note 000067 (`operator.tex`, Eq. (1)) itself immediately passes to an **off-diagonal block** of $S^T L S + S^T P + P^T S$ specifically to decouple left and right secrets ($A$ and $B$). Our audit shows that making this bipartite decoupling native to the key distribution strictly hardens both the public key and ciphertext.
+Step 0 of Note 000067 (`operator.tex`, Eq. (1)) already uses an off-diagonal block of $S^T L S + S^T P + P^T S$, to separate the left and right secrets $A$ and $B$. Our analysis shows that building this separation into the key distribution makes both the public key and the ciphertext harder to attack.
 
-### 1.3 Complete Phase-Transition Map of $\mathcal{Z}(o; n, K)$
+### 1.3 Attack Regimes
 
-| Parameter Regime | Dominant Attack | Complexity | Status in `BiVine-KEM` ($r=3, K=v$) |
+Table 2 lists the best known attack for each parameter regime of $\mathcal{Z}(o; n, K)$, and its effect on `BiVine-KEM` ($r = 3$, $K = v$).
+
+**Table 2.** Attack regimes.
+
+| Regime | Best known attack | Cost | Effect on `BiVine-KEM` |
 |---|---|---|---|
-| $r = n/o \le 2$ | Kipnis–Shamir / Non-commutative rank (`LQTZ26`) | Polynomial time | Excluded ($r = 3$) |
-| $2 < r < 3$ | Beullens $k$-form Intersection ($M_1 O \cap M_2 O \neq \{0\}$) | $O(q^{2n - 3o})$ | **Vanishes completely** ($\dim = \max(0, 3o-n) = 0$; verified in Test 1) |
-| $r \ge 3$ | Kipnis–Shamir invariant-space trial | $O(q^{n-2o})$ classical / $O(q^{(n-2o)/2})$ quantum | $\ge 203$ bits quantum |
-| $K > v = n - o$ | Rectangular MinRank on $L(x) = [M_1 x \mid \dots \mid M_K x]$ | Support Minors, rank $v$ | **100% Trivial** ($K \le v \implies \mathrm{rank}(L(x)) \le K \le v$ always) |
-| $K \ge v^2/2$ | Linearization on $d=1$ (sym) or $d=2$ (bip, $K \ge v^2$) | Polynomial time | Excluded ($K \le v \ll v^2$) |
-| $K = O(n)$, $r = 3$ | Exterior / Schur–Macaulay contraction (`Ran25`, `MR26`) | $O(\binom{v+d_L}{d_L}^2 \binom{v+d_R}{d_R}^2)$ (bipartite) | $\ge 185$ bits (L1), $\ge 236$ bits (L3), $\ge 284$ bits (L5) |
+| $r = n/o \le 2$ | Kipnis–Shamir; non-commutative rank (`LQTZ26`) | Polynomial | Excluded ($r = 3$). |
+| $2 < r < 3$ | Beullens' intersection attack ($M_1 O \cap M_2 O \neq 0$) | $O(q^{2n - 3o})$ | Does not apply: $\dim = \max(0, 3o - n) = 0$ (Test 1). |
+| $r \ge 3$ | Kipnis–Shamir invariant-subspace search | $O(q^{n-2o})$ classical, $O(q^{(n-2o)/2})$ quantum | At least 203 bits quantum. |
+| $K > v = n - o$ | Rectangular MinRank on $L(x) = [M_1 x \mid \dots \mid M_K x]$ | Support Minors, rank $v$ | Does not apply: $K \le v$ gives $\mathrm{rank}\,L(x) \le v$. |
+| $K \ge v^2/2$ | Linearization at $d = 1$ (symmetric) or $d = 2$ (bipartite, $K \ge v^2$) | Polynomial | Excluded ($K \le v \ll v^2$). |
+| $K = O(n)$, $r = 3$ | Exterior or Schur–Macaulay contraction (`Ran25`, `MR26`) | $O(\binom{v+d_L}{d_L}^2 \binom{v+d_R}{d_R}^2)$ (bipartite) | At least 185, 236 and 284 bits for levels 1, 3 and 5. |
 
-### 1.4 Two Novel Cryptanalytic Attacks Discovered in Our Audit
+"Test $n$" refers to the tests in `analysis/cryptanalysis_suite.py`.
 
-#### Theorem A (Schur-Complement / Sylvester Kernel Attack on Single-Product Operators)
-Consider a single-product bilinear operator $f(X) = A X B$ with $A \in \mathbb{F}_q^{t \times s}$, $B \in \mathbb{F}_q^{s \times t}$, and $k$ samples $(X_u, Y_u = A X_u B)$.
+### 1.4 Two New Attacks
 
-1. **Sylvester Kernel Identity (Machine-Checked in `BiVineProof.single_product_sylvester_kernel`):** For any invertible $Y_2$:
+#### Theorem A (Schur-complement attack on single-product operators)
+
+Consider a single-product bilinear operator $f(X) = A X B$ with $A \in \mathbb{F}_q^{t \times s}$ and $B \in \mathbb{F}_q^{s \times t}$, and $k$ samples $(X_u, Y_u = A X_u B)$.
+
+1. **Sylvester kernel identity** (Lean: `BiVineProof.single_product_sylvester_kernel`). For any invertible $Y_2$:
    $$A \big(X_1 B - X_2 B Y_2^{-1} Y_1\big) = Y_1 - Y_2 Y_2^{-1} Y_1 = 0 \implies \mathrm{rank}\big(X_1 B - X_2 B Y_2^{-1} Y_1\big) \le s - t.$$
-   When $t > s/2$, $s - t < t$ gives a nontrivial Sylvester rank drop across every pair of samples.
-2. **Determinant-Ratio Recovery at $s - t = 1$:** Let $a_\perp \in \ker(A) \setminus \{0\}$ and $b_\perp^T \in \ker(B^T) \setminus \{0\}$. Completing $A, B$ to invertible $s \times s$ matrices $\hat{A}, \hat{B}$ and applying the Schur complement determinant formula to $(\hat{A} X_u \hat{B})^{-1}$ yields an exact scalar $c \in \mathbb{F}_q^\times$ such that for every invertible $X_u$:
+   When $t > s/2$, we have $s - t < t$. Every pair of samples then gives a rank drop.
+2. **Determinant-ratio recovery at $s - t = 1$.** Let $a_\perp \in \ker(A) \setminus 0$ and $b_\perp^T \in \ker(B^T) \setminus 0$. Extend $A$ and $B$ to invertible $s \times s$ matrices $\hat{A}$ and $\hat{B}$. The Schur-complement determinant formula applied to $(\hat{A} X_u \hat{B})^{-1}$ gives a constant $c \in \mathbb{F}_q^\times$ such that, for every invertible $X_u$:
    $$b_\perp^T X_u^{-1} a_\perp = c \cdot \frac{\det(Y_u)}{\det(X_u)}.$$
-   With $k = s^2 + 1$ samples, Gaussian elimination recovers the rank-1 matrix $b_\perp a_\perp^T$ (and hence $\ker(A)$ and $\ker(B^T)$) in **polynomial time** $O(s^6)$. Empirically verified in `analysis/cryptanalysis_suite.py` (Test 2); completely defeated as soon as $\rho \ge 2$ ($f(X) = \sum_{i=1}^\rho A_i X B_i$) or $t \le s/2$.
+   With $k = s^2 + 1$ samples, Gaussian elimination recovers the rank-1 matrix $b_\perp a_\perp^T$, and therefore $\ker(A)$ and $\ker(B^T)$, in time $O(s^6)$. Test 2 confirms this experimentally. The attack fails when $\rho \ge 2$ (that is, $f(X) = \sum_{i=1}^\rho A_i X B_i$) or when $t \le s/2$.
 
-#### Theorem B (Bilinear Dual Attack on Noisy Tensor Codes)
-Consider any scheme of the Note 000067 form $U = \sum_{k=1}^{K'} Y_k \otimes C_k + E \in \mathbb{F}_q^{\lambda m \times \lambda m}$ with arbitrary public code matrices $C_1, \dots, C_{K'} \in \mathbb{F}_q^{m \times m}$ (whether a 0/1 mosaic or uniformly random) and noise $\mathrm{rank}(E) = r_E$.
+#### Theorem B (Bilinear dual attack on noisy tensor codes)
 
-Whenever $K' < m$, set $d_1 = \lfloor m / (K' + 1) \rfloor$. Pick any $d_1$-dimensional subspace $U_{\text{sub}} \subset \mathbb{F}_q^m$ and compute via Gaussian elimination the common dual subspace
-$$V_{\text{sub}} = \{v \in \mathbb{F}_q^m : u^T C_k v = 0 \ \forall u \in U_{\text{sub}}, \forall k \in [K']\}, \qquad d_2 = \dim V_{\text{sub}} \ge m - d_1 K' \ge d_1.$$
-Form the $(d_1 \lambda) \times (d_2 \lambda)$ block matrix $\mathcal{W}$ whose $(p, q)$-th $\lambda \times \lambda$ block is $\mathcal{W}_{p,q} = \sum_{a,b=1}^m (u_p)_a (v_q)_b U_{a,b}$. By **`BiVineProof.bilinear_dual_annihilation`** (machine-checked in Lean 4), the code term $\sum_k Y_k \otimes C_k$ vanishes **identically**, leaving $\mathcal{W} = (U_{\text{sub}} \otimes I_\lambda) E (V_{\text{sub}}^T \otimes I_\lambda)$, so $\mathrm{rank}(\mathcal{W}) \le r_E$. Since a uniform matrix yields $\mathrm{rank}(\mathcal{W}) = d_1 \lambda$, **any secure instantiation with $K' < m$ must satisfy**:
+Consider any scheme of the Note 000067 form $U = \sum_{k=1}^{K'} Y_k \otimes C_k + E \in \mathbb{F}_q^{\lambda m \times \lambda m}$. The public code matrices $C_1, \dots, C_{K'} \in \mathbb{F}_q^{m \times m}$ are arbitrary (a 0/1 mosaic or uniformly random), and $\mathrm{rank}(E) = r_E$.
+
+Suppose $K' < m$, and let $d_1 = \lfloor m / (K' + 1) \rfloor$. Choose any $d_1$-dimensional subspace $U_{\text{sub}} \subset \mathbb{F}_q^m$. Gaussian elimination gives the common dual subspace
+$$V_{\text{sub}} = \lbrace v \in \mathbb{F}_q^m : u^T C_k v = 0 \text{ for all } u \in U_{\text{sub}}, k \in [K'] \rbrace, \qquad d_2 = \dim V_{\text{sub}} \ge m - d_1 K' \ge d_1.$$
+Let $\mathcal{W}$ be the $(d_1 \lambda) \times (d_2 \lambda)$ block matrix whose $(p, q)$ block of size $\lambda \times \lambda$ is $\mathcal{W}_{p,q} = \sum_{a,b=1}^m (u_p)_a (v_q)_b U_{a,b}$. The code term $\sum_k Y_k \otimes C_k$ vanishes (Lean: `BiVineProof.bilinear_dual_annihilation`). What remains is $\mathcal{W} = (U_{\text{sub}} \otimes I_\lambda) E (V_{\text{sub}}^T \otimes I_\lambda)$, so $\mathrm{rank}(\mathcal{W}) \le r_E$. For a uniform matrix, $\mathrm{rank}(\mathcal{W}) = d_1 \lambda$. Therefore every secure instance with $K' < m$ must satisfy
 $$r_E \ge \left\lfloor \frac{m}{K' + 1} \right\rfloor \lambda.$$
-Combined with decryption correctness $(\rho_B + \rho_A \rho_B) r_E < \frac{1}{2} t_A t_B$, this yields the sharp necessary feasibility window:
+Decryption correctness requires $(\rho_B + \rho_A \rho_B) r_E < \frac{1}{2} t_A t_B$. Together these give the necessary condition
 $$K' + 1 > 2 \rho_B (\rho_A + 1) \left(\frac{\lambda}{t_A}\right)\left(\frac{m}{t_B}\right).$$
-Empirically confirmed in `analysis/cryptanalysis_suite.py` (Test 3).
+Test 3 confirms this experimentally.
 
 ---
 
-## 2. Post-Quantum Lifting & Asymptotic Tightening of Note 000067
+## 2. Post-Quantum Version of Note 000067
 
-### 2.1 Post-Quantum Security Theorem (Uniform QPT, $\mathsf{QPT/poly}$, and $\mathsf{QPT/qpoly}$)
+### 2.1 Post-Quantum Security Theorem
 
-Note 000067 restricts Theorem 1 and Corollary 1 to classical circuits. Auditing every step of `proof-theorem.tex` and `proof-mosaic.tex` yields the following post-quantum strengthening:
+Note 000067 states Theorem 1 and Corollary 1 for classical circuits only. We checked each step of `proof-theorem.tex` and `proof-mosaic.tex`, and obtain the following result.
 
-**Theorem 1 (Post-Quantum Note 000067).** *Let $\mathcal{A}$ be any of the three adversary classes: (i) **Uniform QPT**, (ii) **$\mathsf{QPT/poly}$** (polynomial-size quantum circuits with classical advice), or (iii) **$\mathsf{QPT/qpoly}$** (polynomial-size quantum circuits with polynomial quantum advice). Under the hypothesis of Note 000067 Theorem 1 against $\mathcal{A}$, there exists a uniform, perfectly correct multi-bit ($L$-bit) IND-CPA PKE scheme whose public key and ciphertext are pseudorandom against $\mathcal{A}$, and whose Fujisaki–Okamoto ($\mathsf{FO}^{\not\perp}$) transform is IND-CCA2 in the QROM.*
+**Theorem 1 (post-quantum Note 000067).** *Let $\mathcal{A}$ be one of these adversary classes: (i) uniform QPT; (ii) $\mathsf{QPT/poly}$, quantum circuits of polynomial size with classical advice; (iii) $\mathsf{QPT/qpoly}$, quantum circuits of polynomial size with polynomial quantum advice. Assume the hypothesis of Note 000067, Theorem 1, against $\mathcal{A}$. Then there is a uniform, perfectly correct $L$-bit IND-CPA PKE scheme whose public key and ciphertext are pseudorandom against $\mathcal{A}$. Its Fujisaki–Okamoto transform $\mathsf{FO}^{\not\perp}$ is IND-CCA2 in the QROM.*
 
-*Proof sketch (and formal components in `BiVineProof.SecurityComposition`):*
-1. **Step 1 (`lem:search`) for Quantum Distinguishers:** Every lifting, shifting ($\mathcal{S}_{\kappa'}$), and embedding ($J_N$) operation in `lem:search` is a **purely classical** polynomial-time transformation of classical samples fed to the distinguisher $D$. The pairwise-independence Cauchy–Schwarz argument depends solely on the real-valued acceptance probability $\psi(\omega) = \Pr[D(\omega) = 1] - p \in [-1, 1]$, which is identical for quantum circuits.
-2. **Eliminating Non-Uniform Advice for Uniform QPT:** In `lem:search`, non-uniform advice is used solely to specify the hybrid index $i \in [t]$ and the acceptance threshold $p_i$. Because every hybrid distribution $\mathcal{H}_0, \dots, \mathcal{H}_t$ is efficiently samplable, a **uniform QPT** reduction estimates $\hat{p}_j \approx p_j$ to accuracy $\eta / 2$ via $O(t^2 Q^2 \log t)$ fresh calls to $D$ on each $\mathcal{H}_j$, picks any $i$ with $|\hat{p}_i - \hat{p}_{i-1}| \ge 4\eta$, and proceeds with zero advice.
-3. **Resolving the No-Cloning Barrier for $\mathsf{QPT/qpoly}$:** If $D$ uses a quantum advice state $|\psi_n\rangle$ of $a(n) = \mathrm{poly}(n)$ qubits, naively reusing $|\psi_n\rangle$ across the $R(n) = 3\ell o n q \lceil (\ell+1)/\eta^2 \rceil = \mathrm{poly}(n)$ calls in `lem:search` would disturb $|\psi_n\rangle$. Because $R(n)$ is strictly polynomial and independent of the input instance, the reduced $\mathsf{QPT/qpoly}$ circuit simply takes $|\psi_n\rangle^{\otimes R(n)}$ as its quantum advice (size $R(n) \cdot a(n) = \mathrm{poly}(n)$, formally verified in **`BiVineProof.qpoly_advice_closure`**). Every call then runs on an independent fresh copy of $|\psi_n\rangle$, preserving exact independence for Hoeffding's bound.
-4. **Steps 2, Mosaic Lemma, and Step 3:** All remaining reductions are classical post-processing hybrids; **`BiVineProof.pq_000067_scheme_composition`** machine-checks the 4-hybrid composition against an arbitrary abstract adversary class `G.Adv`.
-5. **Multi-Bit Perfect Correctness & QROM IND-CCA2:** Partitioning the $t(\lambda) t(m) \times t(\lambda) t(m)$ output matrix into $L$ disjoint diagonal blocks of size $d_{\text{blk}} = t(\lambda)t(m)/L$ and encrypting $m \in \{0,1\}^L$ as $f_B(V) + \mathrm{diag}(m_1 I_{d_{\text{blk}}}, \dots, m_L I_{d_{\text{blk}}})$ preserves **100% deterministic correctness** ($\delta_{\text{fail}} = 0$) whenever $2(6 + 36) \delta \lambda m < d_{\text{blk}}$ (since submatrix rank $\le$ matrix rank). With $\delta_{\text{fail}} = 0$, standard QROM $\mathsf{FO}^{\not\perp}$ (Hofheinz–Hövelmanns–Kiltz 2017; Jiang et al. 2018) yields tight IND-CCA2 security. $\square$
+*Proof sketch.* The formal components are in `BiVineProof.SecurityComposition`.
 
-### 2.2 Tightening the Asymptotic Exponents & Mosaic Threshold
+1. **Step 1 (`lem:search`) with quantum distinguishers.** Every lifting, shift ($\mathcal{S}_{\kappa'}$) and embedding ($J_N$) in `lem:search` is a classical polynomial-time transformation of the classical samples given to the distinguisher $D$. The pairwise-independence Cauchy–Schwarz argument uses only the acceptance probability $\psi(\omega) = \Pr[D(\omega) = 1] - p \in [-1, 1]$. This is the same for quantum circuits.
+2. **Uniform QPT without advice.** In `lem:search`, advice only fixes the hybrid index $i \in [t]$ and the threshold $p_i$. Every hybrid $\mathcal{H}_0, \dots, \mathcal{H}_t$ can be sampled efficiently. A uniform QPT reduction therefore estimates each $p_j$ to accuracy $\eta/2$ with $O(t^2 Q^2 \log t)$ fresh calls to $D$ on $\mathcal{H}_j$. It then selects an $i$ with $|\hat{p}_i - \hat{p}_{i-1}| \ge 4\eta$ and continues without advice.
+3. **Quantum advice ($\mathsf{QPT/qpoly}$).** Suppose $D$ uses a quantum advice state $|\psi_n\rangle$ of $a(n) = \mathrm{poly}(n)$ qubits. The reduction calls $D$ $R(n) = 3\ell o n q \lceil (\ell+1)/\eta^2 \rceil = \mathrm{poly}(n)$ times, and reusing one copy of $|\psi_n\rangle$ would disturb it. Because $R(n)$ is polynomial and does not depend on the instance, the reduced circuit takes $|\psi_n\rangle^{\otimes R(n)}$ as advice. This has size $R(n) \cdot a(n) = \mathrm{poly}(n)$ (Lean: `BiVineProof.qpoly_advice_closure`). Each call uses a fresh copy, so the calls stay independent, as Hoeffding's bound requires.
+4. **Step 2, the mosaic lemma, and Step 3.** These are classical post-processing hybrids. `BiVineProof.pq_000067_scheme_composition` checks the 4-hybrid composition against an abstract adversary class `G.Adv`.
+5. **Perfect multi-bit correctness and QROM IND-CCA2.** Divide the $t(\lambda) t(m) \times t(\lambda) t(m)$ output matrix into $L$ diagonal blocks of size $d_{\text{blk}} = t(\lambda) t(m) / L$. Encrypt $m \in \lbrace 0,1 \rbrace^L$ as $f_B(V) + \mathrm{diag}(m_1 I_{d_{\text{blk}}}, \dots, m_L I_{d_{\text{blk}}})$. Decryption never fails ($\delta_{\text{fail}} = 0$) when $2(6 + 36) \delta \lambda m < d_{\text{blk}}$, because the rank of a submatrix is at most the rank of the matrix. With $\delta_{\text{fail}} = 0$, the standard QROM $\mathsf{FO}^{\not\perp}$ transform (Hofheinz–Hövelmanns–Kiltz 2017; Jiang et al. 2018) gives tight IND-CCA2 security. $\square$
 
-Auditing `proof-theorem.tex` and `proof-mosaic.tex` reveals three avoidable slack factors:
-1. **Operator Sample Exponent ($\gamma$: $1/4 \to 1 - \varepsilon$):** In Step 1 of Note 000067, $K \ge n^g \approx s^{g(1-c)}$ was loosely bounded by $2 s^{g/2}$, and then halved again in Step 2 to $\gamma \le g/4$. Retaining the sharp bound $k \le \frac{1}{2} s_2^{g(1-c)} \approx s^{g(1-4c)}$ lifts $\gamma$ to $1 - \varepsilon$ for signature keys ($g = 1$), shrinking the grid side $m \approx \lambda^{2/\gamma}$ from $\lambda^8$ to $\lambda^{2+\varepsilon}$ and the **public key size from $\lambda^{18}$ to $\lambda^{6+\varepsilon}$ entries** (a cubic reduction in polynomial degree).
-2. **Exact Uniform Chernoff MGF (3× Variance Improvement):** In `proof-mosaic.tex`, Hoeffding's inequality treats $u_r \sim \mathrm{Unif}\{0, \dots, M-1\}$ as having variance proxy $(M-1)^2 / 4$, whereas its true variance is $(M^2 - 1)/12$. Maximizing the exact Chernoff rate function $I(\delta) = \sup_{t>0}(t\delta - \log \frac{\sinh(Mt/2)}{M\sinh(t/2)})$ improves the decay rate by exactly $3.0000\times$ (reducing $d \propto I^{-2}$ by $9\times$).
-3. **Joint $(\rho, M, D, Q)$ Optimization:** Verified in `analysis/mosaic_tightening.py`:
+### 2.2 Tighter Exponents and Mosaic Threshold
 
-| Construction | $\gamma$ | $M$ | $\rho$ | $d_{\min}$ | Tile Threshold $\lambda$ | PK Scaling |
+The proofs in `proof-theorem.tex` and `proof-mosaic.tex` contain three avoidable losses:
+
+1. **Operator sample exponent $\gamma$, from $1/4$ to $1 - \varepsilon$.** In Step 1 of Note 000067, $K \ge n^g \approx s^{g(1-c)}$ is bounded by $2 s^{g/2}$. Step 2 halves it again to $\gamma \le g/4$. The sharper bound $k \le \frac{1}{2} s_2^{g(1-c)} \approx s^{g(1-4c)}$ gives $\gamma = 1 - \varepsilon$ for signature keys ($g = 1$). The grid side $m \approx \lambda^{2/\gamma}$ then drops from $\lambda^8$ to $\lambda^{2+\varepsilon}$, and the public key from $\lambda^{18}$ to $\lambda^{6+\varepsilon}$ entries.
+2. **Exact Chernoff bound.** `proof-mosaic.tex` applies Hoeffding's inequality to $u_r \sim \mathrm{Unif}\lbrace 0, \dots, M-1 \rbrace$ with variance proxy $(M-1)^2/4$. The true variance is $(M^2 - 1)/12$. The exact Chernoff rate function $I(\delta) = \sup_{t>0}\big(t\delta - \log \frac{\sinh(Mt/2)}{M\sinh(t/2)}\big)$ improves the decay rate by a factor of 3, which reduces $d \propto I^{-2}$ by a factor of 9.
+3. **Joint optimization of $(\rho, M, D, Q)$.** Table 3 shows the result, computed with `analysis/mosaic_tightening.py`.
+
+**Table 3.** Mosaic lemma parameters.
+
+| Construction | $\gamma$ | $M$ | $\rho$ | $d_{\min}$ | Tile threshold $\lambda$ | Public key size |
 |---|---:|---:|---:|---:|---:|---:|
-| Original Note 000067 (Hoeffding) | 0.25 | $> 10^4$ | 0.15 | $> 10^{20}$ | $> 2^{10^{22}}$ | $\lambda^{18.0}$ |
-| Tightened (Chernoff, $\gamma=0.25$) | 0.25 | 6255 | 0.17 | $5.36 \times 10^{17}$ | $> 2^{6.76 \times 10^{18}}$ | $\lambda^{18.0}$ |
-| **Tightened (Chernoff, $\gamma=0.95$)** | **0.95** | **286** | **0.16** | **$3.19 \times 10^{12}$** | **$> 2^{2.60 \times 10^{13}}$** | **$\lambda^{6.21}$** |
+| Note 000067 (Hoeffding) | 0.25 | $> 10^4$ | 0.15 | $> 10^{20}$ | $> 2^{10^{22}}$ | $\lambda^{18.0}$ |
+| Chernoff, $\gamma = 0.25$ | 0.25 | 6255 | 0.17 | $5.36 \times 10^{17}$ | $> 2^{6.76 \times 10^{18}}$ | $\lambda^{18.0}$ |
+| Chernoff, $\gamma = 0.95$ | 0.95 | 286 | 0.16 | $3.19 \times 10^{12}$ | $> 2^{2.60 \times 10^{13}}$ | $\lambda^{6.21}$ |
 
-While this shrinks the double-exponent by **nearly 9 orders of magnitude**, it also proves a structural barrier: any box-windowing + Behrend proof requires $d = \Omega(M^4)$, so achieving practical kilobyte/megabyte keys requires replacing the mosaic lemma altogether.
+This reduces the double exponent by almost 9 orders of magnitude. It also shows a limit: every proof based on box windowing and Behrend's construction needs $d = \Omega(M^4)$. Keys of practical size therefore need a different approach than the mosaic lemma. Section 3 gives one.
 
 ---
 
-## 3. `BiVine-KEM` & `BiVine-PKE`: Practical Unstructured Post-Quantum Encryption
+## 3. Construction of BiVine-KEM and BiVine-PKE
 
-### 3.1 Construction (`BiVine-KEM v2`, Zero Algebraic Structure)
+### 3.1 Algorithms
 
-Fix prime field $\mathbb{F}_{251}$ ($1$ byte/element, odd characteristic, constant-time Barrett arithmetic) and parameters $(o, n, K, r_E)$ with $n = 3o$, $v = n - o = 2o$, even $K \le v$, and $r_E < o$.
+We work over the prime field $\mathbb{F}_{251}$: one byte per element, odd characteristic, and constant-time Barrett reduction. The parameters are $(o, n, K, r_E)$ with $n = 3o$, $v = n - o = 2o$, even $K \le v$, and $r_E < o$. [SPEC.md](../SPEC.md) gives the byte-level specification.
 
-- **`KeyGen(seed)`:**
-  1. Derive `(pk_seed, s_rej)` and uniformly random unstructured secret matrices $S_L, S_R \in \mathbb{F}_{251}^{v \times o}$ from `SHAKE256("BiVine-KEYGEN" || id || seed)` using constant-time 64-bit modular reduction (TV distance $< 2^{-56}$ per entry). Define the secret $o$-dimensional subspaces $O_L = \binom{S_L}{I_o}$ and $O_R = \binom{S_R}{I_o} \in \mathbb{F}_{251}^{n \times o}$.
-  2. For each $i \in \{0, \dots, K-1\}$, expand unstructured uniform blocks $L_i \in \mathbb{F}_{251}^{v \times v}$, $P_i \in \mathbb{F}_{251}^{v \times o}$, $Q_i \in \mathbb{F}_{251}^{o \times v}$ from **`SHAKE128("BiVine2-PUB" || id || pk_seed || i)`** (168-byte rate, matching FIPS 203 `ML-KEM` public matrix expansion, executed 2-way in parallel via ARMv8.2-A hardware SHA3 `Shake128x2`), and compute the $o \times o$ corner:
-     $$R_i = -\big((S_L^T L_i + Q_i) S_R + S_L^T P_i\big) \in \mathbb{F}_{251}^{o \times o}.$$
-     Define $M_i = \begin{pmatrix} L_i & P_i \\ Q_i & R_i \end{pmatrix} \in \mathbb{F}_{251}^{n \times n}$. By **`BiVineProof.Mat.bivine_keygen_orthogonality`**, $O_L^T M_i O_R = 0$ identically for all $i$.
-  3. **Public key** (compressed, Petzoldt-style, zero algebraic structure): $\mathsf{pk} = (\mathrm{id}, \mathsf{pk\_seed}, R_0, \dots, R_{K-1})$. **Secret key:** $\mathsf{sk} = (S_L, S_R, s_{\text{rej}}, \mathsf{pk}, H(\mathsf{pk}))$. For server/daemon deployments, `ExpandedPublicKey::from_pk(&pk)` and `ExpandedSecretKey::from_secret_key(sk)` optionally pre-expand $M_0, \dots, M_{K-1}$ once in RAM for zero-XOF `encaps_expanded` / `decaps_expanded` (bit-exact to streaming).
+**`KeyGen(seed)`**
 
-- **`Encaps(pk)` (Pure Single-Matrix Ciphertext $\mathsf{FO}^{\not\perp}$):**
-  1. Sample a 256-bit seed $m \stackrel{\$}{\leftarrow} \{0,1\}^{256}$ and expand the message vector $r \in \mathbb{F}_{251}^K$ via `SHAKE256("BiVine2-R" || id || pk_hash || m)` (entropy $\ge 256$ bits since $K \log_2 251 \ge 701$ bits on L1).
-  2. Deterministically derive the low-rank noise factors $(U, V) \in (\mathbb{F}_{251}^{n \times r_E})^2$ directly from $r$ via `SHAKE256("BiVine2-E" || id || pk_hash || r)` (full rank $r_E$ with probability $> 1 - 2^{-790}$ on L1).
-  3. Set $E = U V^T \in \mathbb{F}_{251}^{n \times n}$ ($\mathrm{rank}(E) \le r_E$) and $C = \sum_{i=0}^{K-1} r_i M_i + E \in \mathbb{F}_{251}^{n \times n}$.
-  4. Output the **pure single-matrix ciphertext** $\mathsf{ct} = C \in \mathbb{F}_{251}^{n \times n}$ (eliminating v1's 32-byte FO mask $d$ and `BiVine-MASK` hash) and shared secret $\mathsf{ss} = \mathrm{SHAKE256}(\text{"BiVine2-SS"} \| \mathrm{id} \| \mathsf{pk\_hash} \| r \| C)[0..32]$.
+1. Derive `pk_seed`, `s_rej` and the secret matrices $S_L, S_R \in \mathbb{F}_{251}^{v \times o}$ from `SHAKE256("BiVine-KEYGEN" || id || seed)`. Sampling uses a constant-time 64-bit reduction, with statistical distance below $2^{-56}$ per entry. The secret $o$-dimensional subspaces are $O_L = \binom{S_L}{I_o}$ and $O_R = \binom{S_R}{I_o} \in \mathbb{F}_{251}^{n \times o}$.
+2. For each $i \in \lbrace 0, \dots, K-1 \rbrace$, expand uniform blocks $L_i \in \mathbb{F}_{251}^{v \times v}$, $P_i \in \mathbb{F}_{251}^{v \times o}$ and $Q_i \in \mathbb{F}_{251}^{o \times v}$ from `SHAKE128("BiVine2-PUB" || id || pk_seed || i)`. This matches the public matrix expansion of FIPS 203 (ML-KEM). Then compute the $o \times o$ corner
+   $$R_i = -\big((S_L^T L_i + Q_i) S_R + S_L^T P_i\big) \in \mathbb{F}_{251}^{o \times o}$$
+   and set $M_i = \begin{pmatrix} L_i & P_i \\ Q_i & R_i \end{pmatrix} \in \mathbb{F}_{251}^{n \times n}$. Then $O_L^T M_i O_R = 0$ for all $i$ (Lean: `BiVineProof.Mat.bivine_keygen_orthogonality`).
+3. The public key is `id`, `pk_seed` and $R_0, \dots, R_{K-1}$. This seed compression follows Petzoldt. The secret key is $(S_L, S_R)$, `s_rej`, the public key, and its hash `pk_hash`. Servers can expand $M_0, \dots, M_{K-1}$ once in memory (`ExpandedPublicKey`, `ExpandedSecretKey`). The expanded and streaming versions give identical outputs.
 
-- **`Decaps(sk, ct = C)` (Oblivious Constant-Time Dual-Branch Kernel Recovery + $\mathsf{FO}^{\not\perp}$ Implicit Rejection):**
-  1. Precompute implicit rejection key $\mathsf{ss}_{\text{rej}} = \mathrm{SHAKE256}(\text{"BiVine2-REJ"} \| \mathrm{id} \| \mathsf{pk\_hash} \| s_{\text{rej}} \| C)[0..32]$.
-  2. Compute $Y = O_L^T C O_R \in \mathbb{F}_{251}^{o \times o}$. By **`BiVineProof.Mat.bivine_projection_cancels_signal`**, $Y = O_L^T E O_R = (O_L^T U)(V^T O_R)$.
-  3. **Unconditional Dual-Branch Extraction (Fused 2-Pass Constant-Time):** Always executes **both** Branch 1 (right kernel $w_1, \dots, w_t \in \ker(Y)$, $x_j = O_R w_j$, solving $\sum_i \hat{r}_i (M_i x_j) = C x_j$) and Branch 2 (left kernel $z_1, \dots, z_t \in \ker(Y^T)$, $y_j = O_L z_j$, solving $\sum_i \hat{r}_i (y_j^T M_i) = y_j^T C$) using branchless constant-time Gauss–Jordan elimination with zero early returns, assembling both linear systems in Pass 1 and reconstructing both $\sum_i \hat{r}_i M_i$ sums in Pass 2.
-  4. **Constant-Time $\mathsf{FO}^{\not\perp}$ Verification:** For both branches, compute $\hat{E} = C - \sum_i \hat{r}_i M_i$, re-derive $(U', V') = \mathrm{SHAKE256}(\text{"BiVine2-E"} \| \mathrm{id} \| \mathsf{pk\_hash} \| \hat{r})$, and verify `ct_eq(U'(V')^T, E_hat)` (proved equivalent to full re-encryption in **`BiVineProof.fo_reencryption_equivalence`**).
-  5. Constant-time `u8`-mask select $\mathsf{ss}_{\text{ok}} = \mathrm{SHAKE256}(\text{"BiVine2-SS"} \| \mathrm{id} \| \mathsf{pk\_hash} \| \hat{r} \| C)$ if either branch passed FO verification, else $\mathsf{ss}_{\text{rej}}$, and scrub all intermediates with volatile writes.
+**`Encaps(pk)`**
 
-- **`BiVine-PKE` (Arbitrary-Length IND-CCA2 Encryption):** Standard Cramer–Shoup KEM-DEM composition over `BiVine-KEM` using `SHAKE256` stream encryption and keyed `SHAKE256` MAC binding `(kem_ct, aad, len, body)`.
+1. Sample a 256-bit seed $m$. Expand the message vector $r \in \mathbb{F}_{251}^K$ from `SHAKE256("BiVine2-R" || id || pk_hash || m)`. At level 1, $K \log_2 251 \ge 701$ bits, so $r$ keeps the full 256 bits of entropy.
+2. Derive the noise factors $(U, V) \in (\mathbb{F}_{251}^{n \times r_E})^2$ from `SHAKE256("BiVine2-E" || id || pk_hash || r)`. They have full rank $r_E$ with probability greater than $1 - 2^{-790}$ at level 1.
+3. Set $E = U V^T$, so $\mathrm{rank}(E) \le r_E$, and $C = \sum_{i=0}^{K-1} r_i M_i + E \in \mathbb{F}_{251}^{n \times n}$.
+4. Output the ciphertext $C$ and the shared secret `ss = SHAKE256("BiVine2-SS" || id || pk_hash || r || C)[0..32]`. The ciphertext is a single matrix. It needs no separate FO mask, because $E$ is a deterministic function of $r$.
 
-### 3.2 Correctness & Decryption Failure Rate (DFR)
+**`Decaps(sk, C)`**
 
-By **`BiVineProof.bivine_end_to_end_correctness`**:
-- Branch 1 succeeds whenever $\mathrm{rank}(O_L^T U) = r_E$ (fails with probability $p_{\text{bad}} = 1 - \prod_{j=0}^{r_E - 1}(1 - q^{-(o-j)}) < \frac{q}{q-1} q^{-(o - r_E + 1)}$) and the $(3v \times K)$ linear system has full rank $K$ (fails with probability $< q^{-(2K + 1)} < 2^{-1400}$).
-- Branch 2 succeeds whenever $\mathrm{rank}(O_R^T V) = r_E$ (independent of $O_L^T U$ because $U$ and $V$ are independent!) and its linear system has full rank.
-- Therefore, the total dual-branch DFR satisfies:
+1. Compute the implicit rejection key `ss_rej = SHAKE256("BiVine2-REJ" || id || pk_hash || s_rej || C)[0..32]`.
+2. Compute $Y = O_L^T C O_R \in \mathbb{F}_{251}^{o \times o}$. The public part cancels, so $Y = O_L^T E O_R = (O_L^T U)(V^T O_R)$ (Lean: `BiVineProof.Mat.bivine_projection_cancels_signal`).
+3. Run both branches, always:
+   - **Branch 1 (right kernel).** Find $w_1, \dots, w_t \in \ker(Y)$, set $x_j = O_R w_j$, and solve $\sum_i \hat{r}_i (M_i x_j) = C x_j$ for $\hat{r}$.
+   - **Branch 2 (left kernel).** Find $z_1, \dots, z_t \in \ker(Y^T)$, set $y_j = O_L z_j$, and solve $\sum_i \hat{r}_i (y_j^T M_i) = y_j^T C$ for $\hat{r}$.
+
+   Both branches use constant-time Gauss–Jordan elimination without early exits. One pass over the public matrices builds both linear systems. A second pass computes both sums $\sum_i \hat{r}_i M_i$.
+4. For each branch, compute $\hat{E} = C - \sum_i \hat{r}_i M_i$, derive $(U', V')$ from $\hat{r}$ as in encapsulation, and check in constant time that $U'(V')^T = \hat{E}$. This check is equivalent to full re-encryption (Lean: `BiVineProof.fo_reencryption_equivalence`).
+5. If either branch passes the check, return `SHAKE256("BiVine2-SS" || id || pk_hash || r_hat || C)`. Otherwise return `ss_rej`. The selection uses a constant-time mask, and all intermediate values are erased.
+
+**`BiVine-PKE`** is the standard KEM-DEM composition (Cramer–Shoup) over `BiVine-KEM`. It uses a SHAKE256 keystream for encryption, and a keyed SHAKE256 MAC over the KEM ciphertext, the associated data, the length and the body.
+
+### 3.2 Correctness and Decryption Failure Rate
+
+The following bounds hold (Lean: `BiVineProof.bivine_end_to_end_correctness`):
+
+- Branch 1 succeeds if $\mathrm{rank}(O_L^T U) = r_E$ and its $(3v \times K)$ linear system has full rank $K$. The first condition fails with probability $p_{\text{bad}} = 1 - \prod_{j=0}^{r_E - 1}(1 - q^{-(o-j)}) < \frac{q}{q-1} q^{-(o - r_E + 1)}$. The second fails with probability below $q^{-(2K+1)} < 2^{-1400}$.
+- Branch 2 succeeds if $\mathrm{rank}(O_R^T V) = r_E$ and its linear system has full rank. This event is independent of the rank of $O_L^T U$, because $U$ and $V$ are independent.
+- The dual-branch DFR therefore satisfies
   $$\mathrm{DFR} \le p_{\text{bad}}^2 + 2 q^{-(2K+1)} < \left(\frac{q}{q-1}\right)^2 q^{-2(o - r_E + 1)}.$$
-  For $q = 251$, `BiVine-KEM-128` ($o - r_E = 8$) achieves $\mathrm{DFR} < 2^{-143.5}$ (tighter than ML-KEM-512's $2^{-139}$), `BiVine-KEM-192` ($o - r_E = 9$ after hardening $r_E = 59$) achieves $\mathrm{DFR} < 2^{-159.4}$ (trading 4.6 bits vs. ML-KEM-768's $2^{-164}$ in exchange for $+3.2$ bits of PQ margin above 192 bits under ADWXXZ-25 `1M` BW), and `BiVine-KEM-256` ($o - r_E = 11$ at $r_E = 79$) achieves $\mathrm{DFR} < 2^{-191.3}$ (tighter than ML-KEM-1024's $2^{-174}$). Empirically verified on $q = 3, 5$ in `analysis/cryptanalysis_suite.py` (Test 5).
 
-### 3.3 Post-Quantum Security Proof
+For $q = 251$ this gives:
 
-- **IND-CPA / Ciphertext Pseudorandomness (`BiVineProof.bivine_kem_cpa_composition`):** By a 2-step hybrid valid against any classical or quantum adversary $D$:
+| Parameter set | $o - r_E$ | DFR | ML-KEM at the same level |
+|---|---:|---:|---:|
+| `BiVine-KEM-128` | 8 | $< 2^{-143.5}$ | ML-KEM-512: $2^{-139}$ |
+| `BiVine-KEM-192` | 9 | $< 2^{-159.4}$ | ML-KEM-768: $2^{-164}$ |
+| `BiVine-KEM-256` | 11 | $< 2^{-191.3}$ | ML-KEM-1024: $2^{-174}$ |
+
+At level 3 we chose $r_E = 59$. This costs 4.6 bits of DFR compared with ML-KEM-768, but keeps a margin of at least 3.2 bits above 192-bit post-quantum security (Table 4). Test 5 checks the DFR formula experimentally for $q = 3$ and $q = 5$.
+
+### 3.3 Security
+
+- **IND-CPA and ciphertext pseudorandomness** (Lean: `BiVineProof.bivine_kem_cpa_composition`). A 2-step hybrid gives, for every classical or quantum adversary $D$:
   $$\mathrm{Adv}_{\text{IND-CPA}}^{\text{BiVine}}(D) \le \mathrm{Adv}_{\text{Dec-BipSS}}(D_1) + \mathrm{Adv}_{\text{Dec-MinRank}}(D_2).$$
-  Multi-challenge ($Q$-ciphertext) security holds with loss $\mathrm{Adv}_{\text{Dec-BipSS}} + Q \cdot \mathrm{Adv}_{\text{Dec-MinRank}}$ (`BiVineProof.bivine_kem_multi_challenge_composition`).
-- **QROM IND-CCA2:** Because the underlying PKE is uniquely decodable (the map $(r, E) \mapsto \sum r_i M_i + E$ is injective except with prob $< q^{-(n^2 - K - r_E(2n-r_E))} < 2^{-50000}$) with negligible $\mathrm{DFR} \le 2^{-207}$, applying $\mathsf{FO}^{\not\perp}$ with implicit rejection yields QROM IND-CCA2 security (Hofheinz–Hövelmanns–Kiltz 2017; Jiang et al. 2018).
-- **End-to-End `BiVine-PKE` Composition (`BiVineProof.bivine_pke_end_to_end_security`):** Combines KEM pseudorandomness and DEM security directly into a single machine-checked bound.
+  For $Q$ challenge ciphertexts the bound is $\mathrm{Adv}_{\text{Dec-BipSS}} + Q \cdot \mathrm{Adv}_{\text{Dec-MinRank}}$ (Lean: `BiVineProof.bivine_kem_multi_challenge_composition`).
+- **IND-CCA2 in the QROM.** The underlying PKE is uniquely decodable. The map $(r, E) \mapsto \sum_i r_i M_i + E$ is injective except with probability below $q^{-(n^2 - K - r_E(2n - r_E))} < 2^{-50000}$, and the DFR is negligible (Section 3.2). The $\mathsf{FO}^{\not\perp}$ transform with implicit rejection therefore gives IND-CCA2 security in the QROM (Hofheinz–Hövelmanns–Kiltz 2017; Jiang et al. 2018). [proofs/qrom_fo_and_s2d.md](proofs/qrom_fo_and_s2d.md) gives the concrete bound.
+- **`BiVine-PKE`** (Lean: `BiVineProof.bivine_pke_end_to_end_security`). One bound combines KEM pseudorandomness and DEM security.
 
 ---
 
-## 4. Concrete Parameter Sets, Security Estimates, and Rust Benchmarks
+## 4. Parameters and Cryptanalysis
 
-All attack estimates below are generated reproducibly by `analysis/security_estimator.py`. For Support Minors (Bardet et al., ASIACRYPT 2020; Bardet–Gilard 2025), we linearly scan all column projections $n' \in [r_E + b, n]$, bilinear degrees $b \in \{1,\dots,5\}$, and hybrid guesses $a \ge 0$ (with $q^{a/2}$ Grover speedup for quantum attackers), reporting **both** the ultra-conservative Wiedemann lower bound $3(r_E+1) M_b^2$ (ignoring $K_{\text{eff}}$ in row weight) and the standard bound $3(r_E+1) K_{\text{eff}} M_b^2$.
+### 4.1 Security Estimates
 
-### 4.1 Security Table (`BiVine-KEM v2` over $\mathbb{F}_{251}$, $r = n/o = 3$, $K \le v = 2o$, Hardened $r_E = 38 / 59 / 79$)
+`analysis/security_estimator.py` computes all estimates in this section. For Support Minors (Bardet et al., ASIACRYPT 2020; Bardet–Gilard 2025) it searches all column projections $n' \in [r_E + b, n]$, degrees $b \in \lbrace 1, \dots, 5 \rbrace$, and hybrid guesses $a \ge 0$. Quantum attackers get a Grover speedup of $q^{a/2}$ on the guesses. We report a conservative Wiedemann cost $3(r_E+1) M_b^2$, which ignores $K_{\text{eff}}$ in the row weight, and the standard cost $3(r_E+1) K_{\text{eff}} M_b^2$.
 
-| Parameter Set | NIST Level | $(o, n, K, r_E)$ | DFR | PK: KS (C/Q) | PK: Wedge/Schur | CT: Kernel (C/Q) | CT: Support Minors (ADWXXZ-25 `1M` BW / Double-KKM `cons` / `std`) | **Floor ($\alpha \ge 0.578$)** |
+**Table 4.** Security estimates in bits. "C/Q" means classical/quantum.
+
+| Parameter set | Level | $(o, n, K, r_E)$ | DFR | Key: KS (C/Q) | Key: Wedge/Schur | CT: Kernel (C/Q) | CT: Support Minors (fast MM / Double-KKM / standard) | Floor ($\alpha \ge 0.578$) |
 |---|---:|---|---:|---:|---:|---:|---:|---:|
-| **`BiVine-KEM-128`** | 1 | $(46, 138, 88, 38)$ | $< 2^{-143.5}$ | 387 / 203 bits | 185.1 bits | 321 / 170 bits | **132.1** / 132.5 / 139.0 bits ($b=3, n'_{\text{eff}}=55.86$) | **131.5 bits** (`+3.5b`) |
-| **`BiVine-KEM-192`** | 3 | $(68, 204, 132, 59)$ | $< 2^{-159.4}$ | 564 / 293 bits | 236.6 bits | 489 / 255 bits | **195.9** / 196.2 / 203.3 bits ($b=5, n'_{\text{eff}}=83.00$) | **195.2 bits** (`+3.2b`) |
-| **`BiVine-KEM-256`** | 5 | $(90, 270, 180, 79)$ | $< 2^{-191.3}$ | 740 / 381 bits | 284.9 bits | 651 / 336 bits | **259.4** / 259.7 / 267.2 bits ($b=5, n'_{\text{eff}}=114.44$) | **258.7 bits** (`+2.7b`) |
-| *AltOV-KEM-128 (comparison)* | 1 | $(96, 288, 96, 76)$ over $\mathbb{F}_{256}$ | $< 2^{-168}$ | 791 / 407 bits | 201.3 bits | 626 / 322 bits | 172.7 / 179.3 bits (excl. Pfaffians!) | *855 KB PK, 80.7 KB CT* |
+| `BiVine-KEM-128` | 1 | $(46, 138, 88, 38)$ | $< 2^{-143.5}$ | 387 / 203 | 185.1 | 321 / 170 | 132.1 / 132.5 / 139.0 ($b = 3$) | 131.5 |
+| `BiVine-KEM-192` | 3 | $(68, 204, 132, 59)$ | $< 2^{-159.4}$ | 564 / 293 | 236.6 | 489 / 255 | 195.9 / 196.2 / 203.3 ($b = 5$) | 195.2 |
+| `BiVine-KEM-256` | 5 | $(90, 270, 180, 79)$ | $< 2^{-191.3}$ | 740 / 381 | 284.9 | 651 / 336 | 259.4 / 259.7 / 267.2 ($b = 5$) | 258.7 |
+| *AltOV-KEM-128* (comparison) | 1 | $(96, 288, 96, 76)$, $\mathbb{F}_{256}$ | $< 2^{-168}$ | 791 / 407 | 201.3 | 626 / 322 | 172.7 / 179.3 (without Pfaffians) | — |
 
-#### Field Size Evaluation: Packed $\mathbb{F}_{16}$ vs. Compact v2 $\mathbb{F}_{251}$ (`analysis/f16_vs_f251_eval.py`)
-A natural design question is whether moving to $\mathbb{F}_{16}$ (4 bits/element) could shrink keys further. Our Pareto optimizer (`analysis/f16_vs_f251_eval.py`) proves the opposite: because Combinatorial Kernel ($q^{r_E/2}$) and Dual-Branch DFR ($q^{-2(o - r_E + 1)}$) force $(o, n, r_E) \propto 1/\log_2 q$, PK size $K o^2 \log_2 q$ scales as $\sim 1/(\log_2 q)^2$ and CT size $n^2 \log_2 q$ scales as $\sim 1/\log_2 q$. Across all three NIST levels, **$\mathbb{F}_{251}$ strictly beats Pareto-optimal bit-packed $\mathbb{F}_{16}$**:
-- **L1 ($\ge 135$ bits PQ, DFR $\le 2^{-143}$):** $\mathbb{F}_{251}$ `181.9 KB PK / 18.6 KB CT` vs. optimal $\mathbb{F}_{16}$ (`o=76, K=74, rE=59`) `208.7 KB PK / 25.4 KB CT` (**12.9% smaller PK, 26.7% smaller CT, 2.3× fewer $Kn^2$ field ops**).
-- **L3 (pre-hardening baseline $\ge 197$ bits PQ, DFR $\le 2^{-175}$):** $\mathbb{F}_{251}$ `596.1 KB PK / 40.6 KB CT` vs. optimal $\mathbb{F}_{16}$ (`o=112, K=108, rE=91`) `661.5 KB PK / 55.1 KB CT` (**9.9% smaller PK, 26.3% smaller CT, 2.2× fewer field ops**).
-- **L5 (pre-hardening baseline $\ge 260$ bits PQ, DFR $\le 2^{-223}$):** $\mathbb{F}_{251}$ `1,423.9 KB PK / 71.2 KB CT` vs. optimal $\mathbb{F}_{16}$ (`o=148, K=148, rE=121`) `1,582.9 KB PK / 96.3 KB CT` (**10.0% smaller PK, 26.0% smaller CT, 2.2× fewer field ops**).
+Notes on Table 4:
 
-*Note:* On every `BiVine-KEM` parameter set, Beullens' Intersection Attack **vanishes** ($r = 3$), rectangular MinRank on $L(x)$ is **trivial** ($K = v$), our Bilinear Dual Attack is **blocked** ($(r_E+1)K \gg n$), Support-Minors Macaulay rank matches uniform random MinRank bit-for-bit at $b = 1, 2, 3$ (`analysis/cryptanalysis_suite.py` Tests 4 & 6; `analysis/advanced_cryptanalysis.py` ADV-1), exterior contraction empirically confirms exact Pieri-rule dimension squaring ($15 \to 225$, ADV-2), multi-ciphertext spans show zero correlation (ADV-3), and under NIST `MAXDEPTH = 2^{64}` physical quantum gate complexity reaches **322.7b / 450.3b / 609.7b** gates for Kernel and **418.4b / 546.0b / 737.3b** gates for KS (ADV-4). Complete concrete QROM $\mathsf{FO}^{\not\perp}$ bounds, our single-stage transpose-free Bipartite Search-to-Decision theorem, and our **Exact $v = 0$ Rank-1 Hybrid Transition Theorem & $\Omega(q^d)$ Codimension-$d$ Barrier** are proved in `paper/proofs/qrom_fo_and_s2d.md`.
+- **KS:** Kipnis–Shamir key recovery.
+- **Kernel:** the combinatorial kernel attack on the ciphertext.
+- **Fast MM:** Support Minors with fast rectangular matrix multiplication (ADWXXZ, SODA 2025).
+- **Double-KKM:** Support Minors with the conservative Double-KKM cost.
+- **Floor:** the cost at the Krylov limit $1 \cdot (r_E + 1) M^2$, which a dual matrix-multiplication exponent $\alpha \ge 0.578$ would reach (Section 4.4).
+- **AltOV-KEM-128:** an alternating variant over $\mathbb{F}_{256}$, for comparison. Its public key is 855 KB and its ciphertext 80.7 KB.
 
-### 4.2 End-to-End Lower-Bit & High-Bit Challenge Breakers (`analysis/challenge_breaker.py` & `crates/bivine-kem/examples/high_bit_attacks.rs`)
+Other attacks give no improvement on the three parameter sets:
 
-To verify that no hidden sub-exponential cliff exists as parameters scale up and to map the exact failure cliffs if any design invariant is weakened, we implemented both Python lower-bit solvers (`analysis/challenge_breaker.py`) and a **15-thread compiled Rust + ARM64 NEON high-bit attack suite** (`crates/bivine-kem/examples/high_bit_attacks.rs`) pushing real end-to-end breaks up to **30.7 bits**:
-1. **High-Bit Support-Minors ($b=1$) — Breaking Actual `BiVine-Toy` (30.7 bits):** Solves `1008×910` ($o=6, r_E=4$, 199 ms), `5040×4284` ($o=8, r_E=5$, 3.20 s), and **real `Params::TOY` (`o=10, n=30, K=20, r_E=6`, `9900×9702` matrix, 12.31 s)** from `(pk, ct)` alone—recovering the **exact 256-bit shared secret `ss`**—and confirms `rk_BiVine = 9701 == rk_Unif = 9701` (`nullity = 1`, zero hidden subspace rank drop).
-2. **High-Bit Support-Minors ($b=2$) at Exact `BiVine-128/256` Aspect Ratio ($r_E/o \in [0.80, 0.83]$):** On instances where $b = 1$ is strictly underdetermined, solves `3465×2310` ($o=5, r_E=4$, 0.67 s), `6552×5096` ($o=6, r_E=5$, 3.54 s), and `8820×6720` ($o=7, r_E=5$, 6.55 s), recovering exact $(r, E)$ and confirming exact uniform MinRank parity (`rk_BiVine == rk_Unif`, `nullity = 1`) in the exact $b = 2$ regime governing `BiVine-KEM-128` and `BiVine-KEM-256`.
-3. **Multi-Threaded Combinatorial Kernel Attack (up to 24 bits):** At 2.12M trials/sec over $\mathbb{F}_{251}$, breaks $r_E=1$ (0.29 ms), $r_E=2$ (16-bit, 4.33 ms), and **$r_E=3$ (24-bit, 4.92M trials vs. $251^3 = 15.81\text{M}$, 2.32 s)**, tightly validating $q^{r_E}$.
-4. **Kipnis–Shamir Key Recovery ($r = 2$ at Full L1 `o=56, n=112` + Hybrid $n = 2o + 1, 2o + 2$):** Breaks balanced Bipartite OV ($r = 2$) even at **full NIST Level-1 dimension `o=56, n=112` in 86.2 ms** (recovering both 56-dim secret subspaces $O_L, O_R$!). At $n = 2o + d$ with $K = v + 1$, our Hybrid Eigenvector + Left-Nullspace Oracle breaks $d = 1$ (315 trials vs. $251^1$, 3.7 ms) and $d = 2$ (86,296 trials vs. $251^2$, 560 ms), confirming the exact $q^{n - 2o}$ exponential wall—while also revealing an extra **built-in defense at $K = v$**: any eigenvector $x$ of a pencil $(\sum a_i M_i)^{-1}(\sum b_i M_i)$ automatically induces a linear dependence among $\{M_0 x, \dots, M_{K-1} x\}$, forcing $\operatorname{rank}(L(x)) \le v - 1$ for *both* secret and non-secret eigenvectors and blocking simple rank-based eigenvector recognition.
-5. **Estimator Hardening (`analysis/security_estimator.py`):** Audited and extended to scan uncapped $a \in [0, K-1]$, Subspace-Projection Rank-Drop Hybrid Support Minors ($\delta \ge 0$), and 2-Vector Rectangular MinRank $[L(x_1) \mid L(x_2)]$ (**631.6b / 813.5b / 1087.6b PQ** on L1/L3/L5); all optimal attacks remain at $\delta = 0, a = 0$ with conservative security **156.0b / 206.8b / 270.2b PQ**.
+- Beullens' intersection attack does not apply at $r = 3$.
+- Rectangular MinRank on $L(x)$ does not apply at $K = v$.
+- The bilinear dual attack (Theorem B) is blocked, because $(r_E + 1) K \gg n$.
+- The Support Minors Macaulay rank equals that of uniform random MinRank at $b = 1, 2, 3$ (Tests 4 and 6; `analysis/advanced_cryptanalysis.py`, ADV-1).
+- The exterior contraction dimension squares as predicted by Pieri's rule ($15 \to 225$, ADV-2).
+- Spans of multiple ciphertexts show no correlation (ADV-3).
+- With NIST `MAXDEPTH` $= 2^{64}$, the quantum gate counts are $2^{322.7}$, $2^{450.3}$ and $2^{609.7}$ for the kernel attack, and $2^{418.4}$, $2^{546.0}$ and $2^{737.3}$ for Kipnis–Shamir (ADV-4).
 
-### 4.2.1 Five Novel Attack Avenues Audited (`analysis/novel_attacks_1_to_4.py` & `crates/bivine-kem/examples/novel_attack_avenue5.rs`)
-1. **Pure Decision Distinguishers (Avenue 1):** Spectral irreducibility ($\chi_{M_0^{-1}M_1}$), pencil singularity spectrum over tiny $q=7$, $\mathrm{GL}_n \times \mathrm{GL}_n$ trace moments, and true associative subalgebra closure $\dim \mathbb{F}_q[W_1,\dots,W_{K-1}]$ all **break $r = 2$ with 100% advantage** (parabolic trap `27/36`, `48/64`; $z = +15.75$ singularity bias; $z = -6.89$ irreducibility), while **$r = 3$ is statistically indistinguishable from uniform** and generates the full matrix algebra $M_n$ (`81/81`, `144/144`).
-2. **General Bipartite Schur Functors & Hybrid Wedge (Avenue 2):** Exact Weyl Hook-Length / Pieri scan over all partitions (hooks, symmetric powers, exteriors) and hybrid quantum specializations $g \in [0, 15]$ proves **pure exterior powers at $g = 0$ remain globally optimal** (`209.4b / 246.6b / 291.5b`). A real $(d_L, d_R) = (1, 2)$ Bipartite Wedge solver hits the exact threshold $K = \lceil(v+1)^2/2\rceil = 13$ (`rank 74/75`, recovering the exact secret Plücker tensor).
-3. **Novel Multi-Ciphertext Compound-Matrix Key-Recovery Attack & Non-Linear SRSP Barrier (Avenue 3, Proved in Lean `multi_ct_compound_rank1_annihilation`; [nonlinear_srsp_analysis.py](../analysis/nonlinear_srsp_analysis.py)):** Because $\bigwedge^{r_E+1}(O_L^T C_t O_R) = 0$ for every ciphertext $C_t$, collecting $T$ ciphertexts **without ever seeing the public key** recovers the exact secret Plücker subspaces $(O_L, O_R)$ via linear algebra at $r_E = 1$ ($T = 110$ naive, slashed to **$T = 12$ ciphertexts** via Compound-Wedge contraction at $d = o = 3$, `rank 399/400, null 1`). Information-theoretically, just $T_{\text{info}} = \lceil 2ov / (o - r_E)^2 \rceil = 88$ ciphertexts already uniquely determine $(O_L, O_R)$ on `BiVine-KEM-128`, yet **every non-linear algorithm over $\mathbb{F}_{251}$ hits a sharp barrier**:
-   - *Compound-Wedge linearization:* requires $T \ge 2^{189.5}$ ciphertexts (at $d = 56$) and $\ge 2^{527.5}$ ops on L1 ($2^{269.1}$ / $2^{356.8}$ CTs on L3/L5).
-   - *Kernel-Witness Gröbner/XL (dropping degree $90 \to 2$ or $3$):* introducing per-CT witnesses $W_t \in \mathbb{F}_{251}^{o \times (o-r_E)}$ yields 59,008 cubic vars / 177,280 quadratic vars at $T = 88$ and permanently caps $m/n \le o/r_E = 1.27$ as $T \to \infty$, forcing $d_{\text{reg}} = \Theta(n)$ ($> 2^{1{,}000}$ ops).
-   - *Alternating / Local Search over $\mathbb{F}_{251}$:* blocked by our exact **Flat-Landscape Basin Theorem** ($\operatorname{rank}(U^T C_t O_R) = \min(o, r_E + o - d)$ for $d = \dim(U \cap O_L)$, verified empirically across $d = 0 \dots 10$ on `BiVine-Toy`), leaving the rank objective 100% flat ($\operatorname{rank} = 56$) outside a $2^{-36{,}230.7}$-density basin ($d \ge 45$).
-4. **Non-Commutative Rank / Tensor Blow-Up & Hybrid IQS (Avenue 4):** Empirical blow-up $\sum M_i \otimes X_i$ ($d=1,2,3$) confirms NC-rank deficiency at $r = 1.75$ (`6/7, 12/14, 18/21`) and full NC-rank at $r = 3.0$. Optimal hybrid random-restriction + IQS shrunk-subspace requires **1,335b / 1,718b / 2,292b quantum**.
-5. **Plücker-Augmented Bi-Degree $(1,2)$ Support-Minors, Bilateral Cauchy–Binet, & Partial-Key Leakage (Avenue 5):** Empirically in Rust+NEON, bi-degree $(1,2)$ has fewer columns only when $\binom{n'}{r_E} \le K$ (Plücker relations are already spanned once solvable), and is **worse by +55.0b / +73.5b / +109.4b on L1/L3/L5**; Bilateral Cauchy–Binet has degree $r_E$ ($\ge 130\text{b}$ monomials on L1). However, partial-key leakage analysis proves **zero tolerance**: leaking **1 single vector** $u \in O_L$ yields $K = 2o$ linear equations in $3o$ unknowns whose exact $o$-dim kernel recovers all of $(O_R, O_L)$ instantly, underscoring why our constant-time branchless `Decaps` and volatile scrubbing are non-negotiable.
+[proofs/qrom_fo_and_s2d.md](proofs/qrom_fo_and_s2d.md) contains the concrete QROM bound, a search-to-decision theorem for the bipartite secret subspace, and the rank-1 hybrid transition theorem with its codimension-$d$ barrier.
 
-6. **Square MinRank 1-Row Annihilator Reduction & Multi-Contraction Inclusion ([frontier_1_and_2.py](../analysis/frontier_1_and_2.py)):**
-   - *Novel 1-Row Annihilator Rank-Drop (for $K < n$):* For any arbitrary public probe $a \in \mathbb{F}_q^n$, its right annihilator $B_a = \{b : a^T M_i b = 0\}$ has dimension $n - K = o$, making row $a^T C B_a = a^T E B_a$ a **100% known variable-free row** of $E B_a$ (zero secret key, zero guessing!). Quotienting out row 0 drops rank $r_E \to r_E - 1$ on $o - 1$ columns—verified empirically on `BiVine-Toy` ($r_E = 6 \to 5$, shrinking Support-Minors columns from $9{,}702 \to 2{,}394$ at $a=1$, $-0.1\text{b}$). On `BiVine-KEM-128/192/256`, however, the column cap $n' \le o - 1$ incurs a $+86.6\text{b} / +196.4\text{b} / +305.1\text{b}$ penalty (and keeping $n' = 69$ leaves only $2^{-22.9}$ of minors inside $B_a$).
-   - *Multi-Contraction Inclusion ($\ker \Phi_1 \subseteq \ker \Phi_s$):* Empirically and algebraically verified that degree-$s$ multi-contractions $\Phi_s$ in $(M_0, \dots, M_{K-1})$ factor through $\Phi_1$, adding zero new linear equations (`rank(Phi_1 U Phi_2) = 72 == rank(Phi_1)`).
-7. **EAL5/6-Ready (`AVA_VAN.5` Software Layer) 2nd-Order (3-Share, $2$-SNI) DPA Masking, Loop Shuffling, 5-Layer Infective-CFI DFA Defenses, & Zero-`alloc` Bare-Metal Support (`crates/bivine-kem/src/masked.rs`, `baremetal.rs`, `scripts/binary_fi_audit.py`, Lean Theorems 37–44 & 73–79):**
-   - Across Waves 5–14 we discovered and closed three concrete implementation-layer vulnerabilities (Attack 41: unmasked FO Pass-2 `solve_ok`/`r_hat` DPA; Attack 69: single-bit `fo1_0` laser glitch oracle; Attack 87: `verify_share_mac_ct` `s_rej` unmasking) and upgraded the full decapsulation pipeline to **2nd-order (3-share, $2$-SNI)** masking:
-     1. *End-to-End 3-Share ($2$-SNI) DPA Masking:* 3-share additive splittings $S_L^{(0..2)}, S_R^{(0..2)}, T_L^{(0..2)}, T_R^{(0..2)}$ and Boolean $s_{\text{rej}}^{(0..2)}$ with Barthe-et-al. 3-mask $2$-SNI refreshes (`isw_refresh3_fp`, `sec_refresh3_u64`), 3-share ISW projection & `GL_o x GL_o` blinding, true 3-share ISW SIMD RREF (`ct_masked_right_nullspace_fixed3` + `isw_simd_mac3`), consistent dummy-blended 3-share RHS solve (`ct_solve_masked_rhs_3share`) on a projected system right-blinded share-wise by two independent uniform $GL_K$ factors before unmasking (so a rank-deficient system reveals only its rank, not its row space), 64-way bitsliced 2-step mod-251 A2B (`Lean Theorem 78`), 3-share ISW `MaskedShake256`, 3-share Kogge–Stone `b2a_u64_mod251_3share` (`Lean Theorem 77`), and 3-share `SecMux_32`.
-     2. *Hiding & Loop Shuffling:* Division-free Fisher–Yates permutations (`u128` multiply-high, zero `udiv` instructions) randomize MAC row checks and Pass-1/Pass-2 `0..K` order per decapsulation.
-     3. *5-Layer Multi-Fault & Infective-CFI Defense:* Combines dense rank-4 3-share homomorphic Share-MAC, 3-share zero-syndrome Freivalds, **triple-encoded FO zero checks** (primary OR, duplicate OR, and De Morgan complemented AND — `Lean Theorem 79`) computed in **two independent A2B passes** (the duplicate and complemented encodings from a freshly re-shared copy of $D$) with public lane counters, so that no single common-mode fault (loop abort, truncated bound) can make all encodings agree, a **3-share masked CFI rolling state sponge** across all 5 pipeline stages (folding `cfi_delta` infectively into `r_inf`), and dual 3-share `SecMux_32` whose reject selector is **recomputed independently** from the pass-B encoding rather than taken as the complement of the accept selector (`Lean Theorem 80`; Theorem 80b machine-checks the single-fault bypass of the earlier complement-selector design). The infective poison is keyed with fresh mask randomness, `fold(D) ⊕ (R ∧ [D≠0])`, so it is uniform and non-cancelling for $D \ne 0$ (`Lean Theorem 81`). A late consistency check on the exact encoding copies consumed by the selectors makes detection of post-check flips independent of the secret-dependent kernel/rank bits, closing a safe-error channel (`Lean Theorem 80c`); the late check covers every duplicated selector input (`fo*`/`fo*_cmp` and the two independent A2B conversions of `has_kernel`). Flips of the selector AND/OR gate outputs themselves remain a residual safe-error channel conditioned on the other branch's outcome, an inherent limit of duplication-based detection. The CFI sponge additionally absorbs public progress counters (kernel vectors lifted, zero-check lanes per pass) and compares against independently derived expected counts, so it attests loop completion and not only stage order. Masking randomness is bound to a per-key call counter (reused caller entropy never repeats a mask stream), and the default `MaskedSecretKey::from_bytes` verifies the share-MAC fully masked (the unmasked check is the explicitly named `from_bytes_unmasked_check`).
-     4. *Verification (No Silicon Lab Required):* Verified by exhaustive single-fault, double-fault, and CFI stage-skip tests, **4,000-trace 1st- and 2nd-order bivariate centered-product HW TVLA** (`|t_1st| < 4.5`, `|t_2nd| < 4.5`), **real compiled ARM64 Mach-O `NOP` instruction-skip hardware FI testing** (`scripts/binary_fi_audit.py`: **0/340 critical bypasses** across `decaps_masked_dfa_inner`), **0 hardware divisions** (`scripts/audit_asm.py`), and a pure **`#![no_std]` zero-`alloc` bare-metal scratchpad API** (`src/baremetal.rs`) compiling with `--no-default-features`. The bare-metal decapsulation is constant-time but **not DPA-masked**; it carries a redundant FO decision (two independent re-encryption checks with loop counters, an independent reject selector, infective fallback to the rejection key) and a `ValidatedSecretKey` token re-checked on every call. On 32-bit targets all field reductions use 32-bit-only folding (no `UMULL`/`UMLAL`, which are variable-time on Cortex-M3; `Lean Theorems fold16_mod251_exact`, `fold16_mod250_exact`).
-     *(Hardware boundary: certified EAL5+/EAL6+ TOEs additionally require certified security silicon — active metal mesh, dual-rail logic, optical/voltage/EM sensors, AIS-31 hardware TRNG — plus accredited physical lab testing.)*
-10. **90-Attack Red-Team Campaign & Frontier Cryptanalysis (`analysis/goal_shave_7bits_audit.py`, `goal_shave_10bits_audit.py`, `redteam_frontier_attacks_1_to_5.py`, `redteam_section_a_attacks.py`):**
-    - *Stacked-$\mathbf{W}_{\bar{S}}$ Rectangular-MM Support-Minors (Live-Verified over $\mathbb{F}_{251}$):* Stacking all $(n' - r_E)$ blocks $W_{\text{col}}$ ($\text{col} \notin S$) into a single $((n'-r_E)n) \times (K+1)$ matrix yields $\kappa = \log(K+1)/\log((n'-r_E)n) \approx 0.567\text{–}0.575$, hitting $\omega(1, \kappa, 1) \approx 2.058$ (WXXZ SODA 2024 / ADWXXZ SODA 2025) and shaving **`-9.5 / -11.7 / -13.8 bits`** vs. Bardet et al. (2020) `std` (`132.15 / 195.93 / 259.41 bits` on hardened $r_E = 38/59/79$). Moreover, reaching the exact $1 \cdot (r_E+1)M^2$ Krylov wall (`131.47 / 195.19 / 258.66 bits`) requires only dual exponent $\alpha \ge 0.578$ (not $\omega = 2$).
-    - *Plücker Ideal / Schur-Module Support-Minors Obstruction:* Live-verified on $\mathrm{Gr}(2,5)$ that bi-degree $(d_c = 2, b = 1)$ modulo $I_{\text{Plücker}}$ maps equations onto $S_{(2^r, 1)}$ with exact hook-length ratio $\frac{d_c(n'-r)}{r+d_c}$ (solving underdetermined $n=6, K=8$ with `null=1`), yet $\dim H^0(\mathrm{Gr}, \mathcal{O}(d_c))$ grows faster than the column reduction (`+35.2 / +63.1 / +94.7 bits` worse at $b=1$; $d_c=1$ strictly dominates $d_c \ge 2$ even without syzygies). Mixed $(r+2)$-minors add `0` independent equations (exact Laplace ideal).
-    - *Exact $C^{(t)} \bmod \mathcal{M}$ Zero-Leakage Theorem & Structural Obstructions:* Live-verified (100/100 trials) that $\langle Z, C^{(t)} \rangle = \langle Z, E^{(t)} \rangle$ for all $Z \in \mathcal{M}^\perp$, so arbitrary $T$ ciphertexts are 100% simulatable from `pk` alone (**0 bits of secret-key leakage**). Also ruled out: Toeplitz/Hankel displacement compression (`50/50` full rank), Kronecker separability (Schmidt rank $= n'$), Bilateral Left+Right SM (block-diagonal), Dual MaxMinors (underdetermined by `71–181 bits`), Combinatorial GRS/AGHT (`+53..+94 bits` worse even with Grover), Punctured-Column Rank-Drop Hybrid (`+48..+111 bits`), unrestricted Double-KKM (`< 0.003 bits`), and $C^{-1}$ Frobenius homogenization (`< 0.015 bits`).
+### 4.2 Field Size: F16 versus F251
 
-8. **Search-to-Decision at $r = 3$ & Unstructured PK Compression Lower Bounds ([s2d_and_compression.py](../analysis/s2d_and_compression.py), Lean Theorems 45–48):**
-   - *Search-to-Decision Dichotomy & Full-Rank Barrier at $r = 3$ ($n = 3o, K = 2o$, [fullrank_s2d_r3.py](../analysis/fullrank_s2d_r3.py)):* Along the subspace-dimension hybrid chain $\mathcal{H}_{o,o} \to \dots \to \mathcal{H}_{o,2} \to \mathcal{H}_{o,1} \approx \mathcal{U}$, $\mathcal{H}_{o,1}$ is statistically uniform (negative excess $-167$ on L1) whereas **$\mathcal{H}_{o,2}$ is already statistically far from uniform** ($+5{,}940$ excess constraints, $\mathrm{TV} > 1 - 2^{-47{,}351}$). For **any constant-$d^*$ distinguisher** ($d^* = O(1)$, including $\mathcal{H}_{o,2}$ vs. uniform), shrinking $\mathcal{H}_{o,o} \to \mathcal{H}_{o,d^*}$ via $T_v(M_i) = M_i + u_i v^T$ (`Lean Theorem 46`) plus Avenue 5C yields a **polynomial-time ($O(n q^{d^*})$) Search-to-Decision reduction** (empirically verified end-to-end at $d^* = 2, r = 3$, recovering the exact full $(O_L, O_R)$). Conversely, for a full-rank-only ($d^* = \Theta(o)$) distinguisher, we analyze four mechanisms in `analysis/fullrank_s2d_r3.py`: (i) ambient lifting `[M_i | M_i x]` is a trivial $\mathrm{GL}_{n+1}$ column operation that gives dimension $o+1$ for *both* $x \in O_R$ and $x \notin O_R$; (ii) dual left-annihilator $U_x = \ker(L(x)^T)$ already yields a polynomial-time membership oracle *without* any decision oracle (`dim = o` vs. trivial `dim = 1 = span(x)`), isolating the exact S2D bottleneck as bit extraction without an $\mathcal{H}_{o,o-1}$ oracle; (iii) shared rank-$s$ perturbations preserve the subspace with exact probability $q^{-s \cdot d^*}$ (`2^-366.7 / 2^-542.1 / 2^-717.4` on L1/L3/L5 at $s=1$, `Lean Theorem 45`); and (iv) $\mathrm{GL}_n \times \mathrm{GL}_n \times \mathrm{GL}_K$ preserves $(o, d^*)$ identically (`Lean Theorem 47`), giving worst-case-to-average-case self-reducibility within $\mathcal{H}_{o, d^*}$ but no black-box dimension bridge.
-   - *Unstructured PK Size Lower Bound & Pareto Floor:* By exact finite counting (`Lean Theorem 48`), any unstructured seed-compression scheme `Expand(pk_seed, aux)` requires $|\mathsf{aux}| \ge K o^2 \log_2 q$ bits for `pk_seed`-independent $(O_L, O_R)$ (**Petzoldt is 100.0% optimal**) and $|\mathsf{aux}| \ge (K o^2 - 2 o v)\log_2 q$ bits even for **unbounded KeyGen** (**329.6 KB = 96.1% of 343.0 KB on L1**). Across all unstructured $(q, o, n=3o, K \le v, r_E)$ with $\ge 128\text{b}$ PQ (including Multi-Row Annihilator Rank-Drop, which dominates Support-Minors whenever $K < v$), the absolute Pareto floor is **155.5 KB PK** ($q = 127, o = 45, K = 90, r_E = 35$, `128.3b` PQ) and **169.5 KB PK** over $\mathbb{F}_{251}$ (`o = 45, K = 86, r_E = 36`, `129.5b` PQ).
-9. **Open Cryptanalytic Challenge Ladder (`crates/bivine-kem/examples/challenge_ladder.rs` & `challenges/manifest.txt`):**
-   - Publishes a calibrated 11-tier challenge suite spanning **30.6 bits** (calibration tier, solved in ~12s by `high_bit_attacks`) through **37.0, 47.6, 56.0, 66.3, 85.5 ($b=2$), 106.4, 132.4, 135.1 (`BiVine-KEM-128`, L1), 197.5 (`BiVine-KEM-192`, L3), and 260.2 bits PQ (`BiVine-KEM-256`, L5)**, with public commit-only verification for both KEM shared-secret recovery (`--check-ss`) and `BipSS` key recovery (`--check-key`, zero secret key required).
+A smaller field such as $\mathbb{F}_{16}$ (4 bits per element) could, in principle, give smaller keys. `analysis/f16_vs_f251_eval.py` shows that it does not. The kernel attack ($q^{r_E/2}$) and the dual-branch DFR ($q^{-2(o - r_E + 1)}$) force $o, n, r_E \propto 1/\log_2 q$. The public key size $K o^2 \log_2 q$ therefore scales as $1/(\log_2 q)^2$, and the ciphertext size $n^2 \log_2 q$ as $1/\log_2 q$. Table 5 compares $\mathbb{F}_{251}$ with the best bit-packed $\mathbb{F}_{16}$ parameters.
 
-### 4.3 Sizes & Pure-Rust Benchmarks (`BiVine-KEM v2`, Apple Silicon, `--release`, Hardened $r_E = 38 / 59 / 79$, ARM64 NEON + ARMv8.2 `Shake128x2` + Zero-Dependency Multi-Core + Full 3-Share $2$-SNI EAL5/6 `MaskedDecaps`)
+**Table 5.** $\mathbb{F}_{251}$ compared with the best $\mathbb{F}_{16}$ parameters.
 
-Measured via `cargo run --release` in `crates/bivine-kem/` (zero external dependencies; pure `#![no_std]` zero-`alloc` bare-metal KeyGen/Encaps/Decaps API under `--no-default-features`; **0 `udiv`/`sdiv` hardware divisions** verified by `scripts/audit_asm.py`; `dudect` passing $|t| < 1.0$, threshold 4.5; 4,000-trace 1st+2nd-order bivariate HW TVLA $|t_{1\text{st}}|, |t_{2\text{nd}}| < 4.5$ across outputs and internal wires; `0/340` real ARM64 binary `NOP` FI bypasses across tampered-CT and corrupted-share campaigns):
+| Level | Target | $\mathbb{F}_{251}$ (key / CT) | Best $\mathbb{F}_{16}$ (key / CT) | $\mathbb{F}_{251}$ advantage |
+|---|---|---|---|---|
+| 1 | $\ge 135$ bits PQ, DFR $\le 2^{-143}$ | 181.9 KB / 18.6 KB | 208.7 KB / 25.4 KB ($o = 76$, $K = 74$, $r_E = 59$) | Key 12.9% smaller, CT 26.7% smaller, 2.3× fewer field operations |
+| 3 | $\ge 197$ bits PQ, DFR $\le 2^{-175}$ | 596.1 KB / 40.6 KB | 661.5 KB / 55.1 KB ($o = 112$, $K = 108$, $r_E = 91$) | Key 9.9% smaller, CT 26.3% smaller, 2.2× fewer field operations |
+| 5 | $\ge 260$ bits PQ, DFR $\le 2^{-223}$ | 1,423.9 KB / 71.2 KB | 1,582.9 KB / 96.3 KB ($o = 148$, $K = 148$, $r_E = 121$) | Key 10.0% smaller, CT 26.0% smaller, 2.2× fewer field operations |
 
-| Parameter Set | Compressed PK | Ciphertext | KeyGen (Multi-Core) | Encaps (Stream / Pre-Exp) | Oblivious CT Decaps (Stream / Pre-Exp) | Full 3-Share $2$-SNI + CFI Decaps (Stream / Pre-Exp) |
-|---|---:|---:|---:|---:|---:|---:|
-| **`BiVine-Toy`** *(test only)* | 2.0 KB | 0.9 KB | 0.09 ms | 0.05 ms / **0.01 ms** | 0.17 ms / **0.10 ms** | **3.48 ms** / **3.40 ms** |
-| **`BiVine-KEM-128`** (L1, 132.1b ADWXXZ-25) | **181.9 KB** | **18.6 KB** | **2.93 ms** | **1.39 ms** / **0.36 ms** | **3.57 ms** / **2.62 ms** | **90.57 ms** / **90.03 ms** |
-| **`BiVine-KEM-192`** (L3, 195.9b ADWXXZ-25) | **596.1 KB** | **40.6 KB** | **6.08 ms** | **2.92 ms** / **0.98 ms** | **7.89 ms** / **7.39 ms** | **216.84 ms** / **218.84 ms** |
-| **`BiVine-KEM-256`** (L5, 259.4b ADWXXZ-25) | **1,423.9 KB** | **71.2 KB** | **11.53 ms** | **5.77 ms** / **2.09 ms** | **16.56 ms** / **16.24 ms** | **431.40 ms** / **433.94 ms** |
+The level 3 and level 5 targets are the baselines before the final choice of $r_E$.
+
+### 4.3 End-to-End Attack Experiments
+
+We implemented the main attacks to check that no unexpected drop in cost appears as parameters grow, and to find where the scheme breaks if a design rule is weakened. The small cases use Python (`analysis/challenge_breaker.py`). The larger cases use a multi-threaded Rust attack suite with NEON (`crates/bivine-kem/examples/high_bit_attacks.rs`). The largest instance broken has 30.7 bits of security.
+
+1. **Support Minors, $b = 1$, on `BiVine-Toy` (30.7 bits).** We solved systems of size 1008 × 910 ($o = 6$, $r_E = 4$, 199 ms) and 5040 × 4284 ($o = 8$, $r_E = 5$, 3.20 s). We also solved the real `Params::TOY` instance ($o = 10$, $n = 30$, $K = 20$, $r_E = 6$; a 9900 × 9702 matrix) in 12.31 s. This recovers the 256-bit shared secret from the public key and ciphertext alone. The rank equals that of the uniform case (9701 in both, nullity 1), so the secret subspace causes no rank drop.
+2. **Support Minors, $b = 2$, at the aspect ratio of levels 1 and 5 ($r_E / o \in [0.80, 0.83]$).** On instances where $b = 1$ is underdetermined, we solved 3465 × 2310 ($o = 5$, $r_E = 4$, 0.67 s), 6552 × 5096 ($o = 6$, $r_E = 5$, 3.54 s) and 8820 × 6720 ($o = 7$, $r_E = 5$, 6.55 s). Each run recovers $(r, E)$ exactly. Again the rank equals the uniform case.
+3. **Combinatorial kernel attack (up to 24 bits).** At 2.12 million trials per second over $\mathbb{F}_{251}$, the attack breaks $r_E = 1$ (0.29 ms), $r_E = 2$ (16 bits, 4.33 ms) and $r_E = 3$ (24 bits, 4.92 million trials of an expected $251^3 = 15.81$ million, 2.32 s). This confirms the cost $q^{r_E}$.
+4. **Kipnis–Shamir key recovery.** For balanced bipartite keys ($r = 2$), the attack recovers both 56-dimensional secret subspaces at full level-1 size ($o = 56$, $n = 112$) in 86.2 ms. For $n = 2o + d$ with $K = v + 1$, a hybrid eigenvector search with a left-nullspace test breaks $d = 1$ (315 trials of an expected 251; 3.7 ms) and $d = 2$ (86,296 trials of an expected $251^2$; 560 ms). This confirms the cost $q^{n - 2o}$. At $K = v$ the scheme has an additional defense. Every eigenvector $x$ of a pencil $(\sum a_i M_i)^{-1}(\sum b_i M_i)$ causes a linear dependency among $M_0 x, \dots, M_{K-1} x$. This gives $\mathrm{rank}\,L(x) \le v - 1$ for secret and non-secret eigenvectors alike, so a simple rank test cannot recognize the secret ones.
+5. **Estimator extensions.** We extended `analysis/security_estimator.py` to search all $a \in [0, K-1]$. We also added a subspace-projection hybrid of Support Minors ($\delta \ge 0$) and a two-vector rectangular MinRank $[L(x_1) \mid L(x_2)]$. The latter costs 631.6, 813.5 and 1087.6 bits PQ for levels 1, 3 and 5. The best attacks remain at $\delta = 0$ and $a = 0$, with 156.0, 206.8 and 270.2 bits PQ under the cost model of this experiment. Table 4 gives the current estimates, which are lower.
+
+### 4.4 Further Attack Avenues
+
+`analysis/novel_attacks_1_to_4.py`, `crates/bivine-kem/examples/novel_attack_avenue5.rs` and the `analysis/redteam_*.py` scripts test the following attacks.
+
+1. **Decision distinguishers.** We tested four invariants:
+   - spectral irreducibility of $\chi_{M_0^{-1} M_1}$;
+   - the singularity spectrum of the pencil over $q = 7$;
+   - $\mathrm{GL}_n \times \mathrm{GL}_n$ trace moments;
+   - the dimension of the associative algebra $\mathbb{F}_q[W_1, \dots, W_{K-1}]$.
+
+   All four distinguish $r = 2$ from uniform with advantage 1: parabolic structure 27/36 and 48/64, singularity bias $z = +15.75$, irreducibility $z = -6.89$. At $r = 3$ the keys are statistically indistinguishable from uniform, and they generate the full matrix algebra $M_n$ (81/81, 144/144).
+2. **Bipartite Schur functors and hybrid wedge attacks.** A Weyl hook-length and Pieri scan over all partitions, with hybrid specializations $g \in [0, 15]$, shows that pure exterior powers at $g = 0$ are optimal: 209.4, 246.6 and 291.5 bits. A $(d_L, d_R) = (1, 2)$ bipartite wedge solver reaches the predicted threshold $K = \lceil (v+1)^2 / 2 \rceil = 13$ (rank 74/75) and recovers the secret Plücker tensor.
+3. **Multi-ciphertext compound-matrix attack** (Lean: `multi_ct_compound_rank1_annihilation`; [nonlinear_srsp_analysis.py](../analysis/nonlinear_srsp_analysis.py)). For every ciphertext $C_t$, $\bigwedge^{r_E+1}(O_L^T C_t O_R) = 0$. From $T$ ciphertexts, without the public key, linear algebra recovers the secret subspaces $(O_L, O_R)$ at $r_E = 1$. This needs $T = 110$ ciphertexts directly, or $T = 12$ with compound-wedge contraction at $d = o = 3$ (rank 399/400). For `BiVine-KEM-128`, $T_{\text{info}} = \lceil 2ov / (o - r_E)^2 \rceil = 88$ ciphertexts determine $(O_L, O_R)$ uniquely. However, every algorithm we tested fails at real parameters:
+   - Compound-wedge linearization needs $T \ge 2^{189.5}$ ciphertexts (at $d = 56$) and at least $2^{527.5}$ operations at level 1. It needs $2^{269.1}$ and $2^{356.8}$ ciphertexts at levels 3 and 5.
+   - Gröbner basis or XL with per-ciphertext kernel witnesses $W_t \in \mathbb{F}_{251}^{o \times (o - r_E)}$ lowers the degree from 90 to 2 or 3. At $T = 88$ this gives 59,008 cubic or 177,280 quadratic variables. The ratio of equations to variables stays below $o / r_E = 1.27$ for all $T$, so $d_{\text{reg}} = \Theta(n)$ and the cost exceeds $2^{1000}$ operations.
+   - Local search fails because of a flat landscape. We show that $\mathrm{rank}(U^T C_t O_R) = \min(o, r_E + o - d)$, where $d = \dim(U \cap O_L)$, and confirm it for $d = 0, \dots, 10$ on `BiVine-Toy`. The rank objective is constant (56) outside a region of density $2^{-36{,}230.7}$ ($d \ge 45$).
+4. **Non-commutative rank and hybrid IQS.** The blow-up $\sum_i M_i \otimes X_i$ for $d = 1, 2, 3$ shows a non-commutative rank deficiency at $r = 1.75$ (6/7, 12/14, 18/21) and full non-commutative rank at $r = 3$. A hybrid of random restriction and IQS on a reduced subspace costs 1335, 1718 and 2292 bits quantum.
+5. **Plücker-augmented Support Minors, bilateral Cauchy–Binet, and partial key leakage.**
+   - Bi-degree $(1, 2)$ Support Minors has fewer columns only when $\binom{n'}{r_E} \le K$, because the Plücker relations are already spanned once the system is solvable. It is 55.0, 73.5 and 109.4 bits worse at levels 1, 3 and 5.
+   - Bilateral Cauchy–Binet has degree $r_E$, which gives at least $2^{130}$ monomials at level 1.
+   - Partial key leakage is fatal. One leaked vector $u \in O_L$ gives $K = 2o$ linear equations in $3o$ unknowns, and their $o$-dimensional kernel reveals $O_R$ and $O_L$. A constant-time implementation with complete erasure of secrets is therefore essential.
+6. **Row-annihilator rank drop and multi-contraction inclusion** ([frontier_1_and_2.py](../analysis/frontier_1_and_2.py)).
+   - *Row-annihilator rank drop ($K < n$).* For a public vector $a \in \mathbb{F}_q^n$, the space $B_a = \lbrace b : a^T M_i b = 0 \text{ for all } i \rbrace$ has dimension $n - K = o$. The row $a^T C B_a = a^T E B_a$ is then known without any secret, and removing it lowers the rank from $r_E$ to $r_E - 1$ on $o - 1$ columns. On `BiVine-Toy` this lowers $r_E$ from 6 to 5 and shrinks the Support Minors columns from 9,702 to 2,394, a gain of 0.1 bits. On the three real parameter sets, the column limit $n' \le o - 1$ costs 86.6, 196.4 and 305.1 bits. With $n' = 69$, only a fraction $2^{-22.9}$ of the minors lies inside $B_a$.
+   - *Multi-contraction inclusion.* Degree-$s$ contractions $\Phi_s$ in $(M_0, \dots, M_{K-1})$ factor through $\Phi_1$, so $\ker \Phi_1 \subseteq \ker \Phi_s$, and they add no new linear equations ($\mathrm{rank}(\Phi_1 U \Phi_2) = 72 = \mathrm{rank}(\Phi_1)$).
+7. **Red-team campaign** (`analysis/goal_shave_7bits_audit.py`, `goal_shave_10bits_audit.py`, `redteam_frontier_attacks_1_to_5.py`, `redteam_section_a_attacks.py`). The campaign covered about 90 attack ideas.
+   - *Stacked Support Minors with rectangular matrix multiplication.* Stack all $(n' - r_E)$ blocks $W_{\text{col}}$, $\text{col} \notin S$, into one $((n' - r_E) n) \times (K+1)$ matrix. Then $\kappa = \log(K+1) / \log((n' - r_E) n) \approx 0.567$–$0.575$ and $\omega(1, \kappa, 1) \approx 2.058$ (WXXZ, SODA 2024; ADWXXZ, SODA 2025). This saves 9.5, 11.7 and 13.8 bits compared with the standard cost of Bardet et al. (2020), giving 132.15, 195.93 and 259.41 bits. These are the "fast MM" values in Table 4. Reaching the Krylov limit $1 \cdot (r_E + 1) M^2$ (131.47, 195.19 and 258.66 bits) needs only a dual exponent $\alpha \ge 0.578$, not $\omega = 2$.
+   - *Plücker ideal and Schur modules.* On $\mathrm{Gr}(2, 5)$, bi-degree $(d_c = 2, b = 1)$ modulo $I_{\text{Plücker}}$ maps the equations onto $S_{(2^r, 1)}$ with hook-length ratio $\frac{d_c (n' - r)}{r + d_c}$. It solves an underdetermined case ($n = 6$, $K = 8$, nullity 1). However, $\dim H^0(\mathrm{Gr}, \mathcal{O}(d_c))$ grows faster than the column reduction: 35.2, 63.1 and 94.7 bits worse at $b = 1$. Degree $d_c = 1$ is always better than $d_c \ge 2$. Mixed $(r+2)$-minors add no independent equations.
+   - *Ciphertexts reveal no information beyond the public key.* For all $Z \in \mathcal{M}^\perp$, $\langle Z, C^{(t)} \rangle = \langle Z, E^{(t)} \rangle$ (checked in 100 of 100 trials). Any number of ciphertexts can therefore be simulated from the public key alone.
+   - *Other approaches ruled out:*
+     - Toeplitz or Hankel displacement compression (full rank in 50 of 50 trials);
+     - Kronecker separability (Schmidt rank $= n'$);
+     - bilateral left-and-right Support Minors (block diagonal);
+     - dual MaxMinors (underdetermined by 71 to 181 bits);
+     - combinatorial GRS or AGHT (53 to 94 bits worse, also with Grover);
+     - punctured-column rank-drop hybrids (48 to 111 bits worse);
+     - unrestricted Double-KKM (gain below 0.003 bits);
+     - Frobenius homogenization with $C^{-1}$ (gain below 0.015 bits).
+
+### 4.5 Search-to-Decision and Public Key Compression
+
+These results use [s2d_and_compression.py](../analysis/s2d_and_compression.py) and [fullrank_s2d_r3.py](../analysis/fullrank_s2d_r3.py), with Lean theorems 45 to 48.
+
+- **Search-to-decision at $r = 3$ ($n = 3o$, $K = 2o$).** Consider the hybrid chain $\mathcal{H}_{o,o} \to \dots \to \mathcal{H}_{o,2} \to \mathcal{H}_{o,1} \approx \mathcal{U}$, indexed by subspace dimension. $\mathcal{H}_{o,1}$ is statistically uniform (excess $-167$ at level 1). $\mathcal{H}_{o,2}$ is already statistically far from uniform (excess $+5{,}940$ constraints, $\mathrm{TV} > 1 - 2^{-47{,}351}$).
+  - *Constant-dimension distinguishers.* For any distinguisher at constant $d^\ast$, including $\mathcal{H}_{o,2}$ against uniform, there is a polynomial-time search-to-decision reduction with cost $O(n q^{d^\ast})$. It shrinks $\mathcal{H}_{o,o}$ to $\mathcal{H}_{o,d^\ast}$ with $T_v(M_i) = M_i + u_i v^T$ (Lean Theorem 46) and then applies the partial-key-leakage attack of Section 4.4, item 5. We ran the reduction end to end at $d^\ast = 2$, $r = 3$, and it recovered the full $(O_L, O_R)$.
+  - *Full-rank distinguishers.* For a distinguisher that works only at $d^\ast = \Theta(o)$, we analyzed four mechanisms:
+    1. Ambient lifting $[M_i \mid M_i x]$ is a $\mathrm{GL}_{n+1}$ column operation. It gives dimension $o + 1$ for both $x \in O_R$ and $x \notin O_R$, so it gives no information.
+    2. The dual left annihilator $U_x = \ker(L(x)^T)$ already gives a polynomial-time membership test without a decision oracle ($\dim = o$ against $\dim = 1$). The remaining obstacle is bit extraction without an $\mathcal{H}_{o,o-1}$ oracle.
+    3. Shared rank-$s$ perturbations preserve the subspace with probability exactly $q^{-s \cdot d^\ast}$. At $s = 1$ this is $2^{-366.7}$, $2^{-542.1}$ and $2^{-717.4}$ for levels 1, 3 and 5 (Lean Theorem 45).
+    4. $\mathrm{GL}_n \times \mathrm{GL}_n \times \mathrm{GL}_K$ preserves $(o, d^\ast)$ (Lean Theorem 47). This gives worst-case to average-case self-reducibility within $\mathcal{H}_{o,d^\ast}$, but no black-box link between dimensions.
+- **Lower bound on public key size.** An exact counting argument (Lean Theorem 48) shows the following. Any unstructured seed compression `Expand(pk_seed, aux)` needs $|\mathsf{aux}| \ge K o^2 \log_2 q$ bits when $(O_L, O_R)$ is independent of `pk_seed`. Petzoldt compression meets this bound. If key generation is unrestricted, the bound is $|\mathsf{aux}| \ge (K o^2 - 2ov) \log_2 q$ bits. At level 1 this is 329.6 KB, or 96.1% of 343.0 KB.
+- **Smallest public key at 128 bits.** Consider all unstructured parameters $(q, o, n = 3o, K \le v, r_E)$ with at least 128 bits PQ, including the multi-row annihilator rank drop, which beats Support Minors when $K < v$. The smallest public key is 155.5 KB ($q = 127$, $o = 45$, $K = 90$, $r_E = 35$; 128.3 bits PQ). Over $\mathbb{F}_{251}$ it is 169.5 KB ($o = 45$, $K = 86$, $r_E = 36$; 129.5 bits PQ).
+
+### 4.6 Open Challenge Ladder
+
+`crates/bivine-kem/examples/challenge_ladder.rs` generates 11 public challenges, listed in [challenges/manifest.txt](../crates/bivine-kem/challenges/manifest.txt). Their estimated post-quantum security is 30.6, 37.0, 47.6, 56.0, 66.3, 85.5 ($b = 2$), 106.4, 132.4, 135.1 (`BiVine-KEM-128`), 197.5 (`BiVine-KEM-192`) and 260.2 bits (`BiVine-KEM-256`). The 30.6-bit tier is for calibration; `high_bit_attacks` solves it in about 12 s. Solutions can be verified against public commitments, for shared-secret recovery (`--check-ss`) and for key recovery (`--check-key`), without the secret key.
 
 ---
 
-## 5. Machine-Checked Lean 4 Proof (`lean/BiVineProof`) & `inlean` Rust Equivalence (`crates/bivine-inlean`)
+## 5. Implementation
 
-All **85 theorems** across 15 modules are formally verified in Lean `v4.35.0` (`cd lean && lake build`), with **zero `sorry`** and **zero custom axioms** (**77 constructive** algebraic, arithmetic, rank-counting, 1st- & 2nd-order $2$-SNI probing security, triple-encoded CFI fault soundness, concrete finite-`PMF` game-hopping, and sharp factor-2 finite-Hilbert QROM O2H proofs, plus **8** top-level composition theorems in `SecurityComposition.lean` / `QROMFO.lean`):
+The Rust crate `crates/bivine-kem` has no dependencies and no C code. It provides:
 
-| Module | Key Proved Theorems | Role in the Composition |
+- **Build variants:** `no_std` without allocation (`--no-default-features`), with `alloc`, with `std`, and with `parallel`.
+- **SIMD and hashing:** NEON (ARM64) and AVX2 (x86-64) kernels. Public matrices are expanded with 2-way hardware SHA3 on ARMv8.2-A, or 4-way AVX2 Keccak on x86-64.
+- **Key types:** optional pre-expanded keys. Secret keys and XOF states are erased when dropped.
+
+### 5.1 Side-Channel and Fault Countermeasures
+
+**Constant time.** The plain decapsulation has no secret-dependent branches or memory accesses. The tools that check this are:
+
+- **`dudect`:** a Welch $t$-test, which passes with $|t| < 1.0$ (threshold 4.5).
+- **`scripts/audit_asm.py`:** an assembly audit. It finds no division instructions on x86-64 and ARM64. On Cortex-M3 it also finds no `UMULL`/`UMLAL` that touch secret data, because these instructions have variable latency on that core. On 32-bit targets, all field reductions use 32-bit folding (Lean: `fold16_mod251_exact`, `fold16_mod250_exact`).
+
+**Masked decapsulation** (`decaps_masked_dfa`, `crates/bivine-kem/src/masked.rs`). Internal red-team rounds found three implementation weaknesses, and we fixed them:
+
+- a DPA leak of the unmasked FO values `solve_ok` and `r_hat` (attack 41);
+- a single-bit glitch oracle on `fo1_0` (attack 69);
+- an unmasking of `s_rej` in `verify_share_mac_ct` (attack 87).
+
+The decapsulation then moved to second-order (3-share, 2-SNI) masking. Its main elements are:
+
+1. **Masking.**
+   - The secret matrices $S_L$, $S_R$, $T_L$ and $T_R$ use 3-share additive masking, and $s_{\text{rej}}$ uses 3-share Boolean masking. Shares are refreshed with 3-mask 2-SNI refresh gadgets (Barthe et al.).
+   - The projection, the $\mathrm{GL}_o \times \mathrm{GL}_o$ blinding and the RREF use ISW gadgets.
+   - The linear solve uses a dummy-blended, 3-share right-hand side. Before the projected system is unmasked, it is multiplied on the right by two independent random invertible $K \times K$ matrices, one share at a time. A rank-deficient system then reveals only its rank, not its row space.
+   - The conversion gadgets are a bitsliced 2-step mod-251 A2B (Lean Theorem 78) and a Kogge–Stone B2A (Lean Theorem 77). Hashing uses a 3-share masked SHAKE256, and output selection uses 3-share `SecMux_32` gadgets.
+2. **Shuffling.** Division-free Fisher–Yates permutations randomize the order of the MAC row checks and of the loops over $0, \dots, K-1$ in every call.
+3. **Fault countermeasures.**
+   - **Integrity checks:** a 3-share homomorphic share-MAC and a 3-share Freivalds check.
+   - **FO zero check:** the check that $\hat{E}$ matches is encoded three times: a primary OR, a duplicate OR, and a complemented AND (Lean Theorem 79). Two independent A2B passes compute the encodings, the second on a re-shared copy, and public lane counters check that both passes ran to completion. A single common-mode fault, such as a loop abort, therefore cannot make all encodings agree.
+   - **Control flow:** a 3-share masked control-flow sponge covers all five pipeline stages and folds any deviation into the output. It also absorbs public progress counters and compares them with the expected counts, so it checks loop completion and not only stage order.
+   - **Output selection:** two 3-share `SecMux_32` gadgets select the output. The reject selector is computed independently, not as the complement of the accept selector (Lean Theorem 80; Theorem 80b proves that the complement design has a single-fault bypass).
+   - **Late check:** a final consistency check compares every duplicated selector input. Whether a fault is detected then does not depend on secret kernel or rank bits (Lean Theorem 80c). Faults on the AND/OR gate outputs of the selectors remain a residual channel, conditioned on the result of the other branch. Detection by duplication cannot close this channel.
+   - **Infective poison:** on a fault, the output is replaced by `fold(D) ⊕ (R ∧ [D ≠ 0])`, where $R$ is fresh mask randomness. This value is uniform and cannot cancel for $D \neq 0$ (Lean Theorem 81).
+4. **Key handling.** Mask randomness is bound to a per-key call counter, so reused caller entropy does not repeat a mask stream. Callers can persist the counter across reloads. `MaskedSecretKey::from_bytes` verifies the share-MAC in masked form.
+5. **Validation.** The validation steps are:
+   - single-fault, double-fault and stage-skip fault tests;
+   - first- and second-order bivariate TVLA with a Hamming-weight model on 4,000 simulated traces ($|t| < 4.5$ for both orders);
+   - an instruction-skip campaign on the compiled ARM64 binary (`scripts/binary_fi_audit.py`), with no successful bypass in 340 runs.
+
+**Bare-metal API** (`crates/bivine-kem/src/baremetal.rs`). The `no_std` API without allocation runs in constant time, but it is not masked. It has two additional protections:
+
+- a redundant FO decision: two independent re-encryption checks with loop counters, an independent reject selector, and an infective fallback to the rejection key;
+- a `ValidatedSecretKey` token, which is checked again on every call.
+
+**Scope.** All side-channel and fault results above come from simulation and software tests. They are not hardware measurements. A certified secure element also needs hardware countermeasures, such as an active shield, dual-rail logic, sensors and a certified TRNG, and accredited laboratory testing.
+
+### 5.2 Benchmarks
+
+We measured with `cargo run --release` in `crates/bivine-kem`, using Rust 1.101 and the default features. With the `parallel` feature, key generation, encapsulation and decapsulation use several threads.
+
+The two machines are:
+
+- an Apple M5 Pro (ARM64, NEON, hardware SHA3, 15 cores);
+- an Intel Core i5-12400T (x86-64, AVX2, 6 cores and 12 threads).
+
+The Intel machine had some background load, so each value is the better of two runs. "Stream" expands the public matrices from the seed during each call. "Pre-exp." uses a pre-expanded key.
+
+**Table 6.** Sizes.
+
+| Parameter set | Public key | Ciphertext | Shared secret |
+|---|---:|---:|---:|
+| `BiVine-Toy` (testing only) | 2.0 KB | 0.9 KB | 32 B |
+| `BiVine-KEM-128` | 181.9 KB | 18.6 KB | 32 B |
+| `BiVine-KEM-192` | 596.1 KB | 40.6 KB | 32 B |
+| `BiVine-KEM-256` | 1,423.9 KB | 71.2 KB | 32 B |
+
+**Table 7.** Apple M5 Pro. Times in milliseconds (stream / pre-exp.).
+
+| Parameter set | KeyGen | Encaps | Decaps | Masked decaps | Bare-metal decaps |
+|---|---:|---:|---:|---:|---:|
+| `BiVine-Toy` | 0.07 | 0.04 / 0.01 | 0.14 / 0.08 | 3.34 / 3.29 | — |
+| `BiVine-KEM-128` | 2.04 | 1.06 / 0.31 | 2.86 / 2.24 | 83.9 / 83.8 | 7.55 |
+| `BiVine-KEM-192` | 5.50 | 2.85 / 0.94 | 7.37 / 6.16 | 202.5 / 203.1 | 23.1 |
+| `BiVine-KEM-256` | 10.58 | 5.29 / 1.88 | 14.05 / 13.32 | 392.4 / 396.7 | 53.3 |
+
+**Table 8.** Intel Core i5-12400T. Times in milliseconds (stream / pre-exp.).
+
+| Parameter set | KeyGen | Encaps | Decaps | Masked decaps | Bare-metal decaps |
+|---|---:|---:|---:|---:|---:|
+| `BiVine-Toy` | 0.14 | 0.09 / 0.03 | 0.31 / 0.19 | 12.5 / 12.4 | — |
+| `BiVine-KEM-128` | 4.05 | 2.41 / 0.77 | 6.66 / 4.99 | 315.7 / 313.3 | 15.2 |
+| `BiVine-KEM-192` | 15.33 | 5.75 / 1.96 | 16.00 / 12.90 | 763.5 / 771.9 | 45.0 |
+| `BiVine-KEM-256` | 30.94 | 11.91 / 4.16 | 31.18 / 26.11 | 1,483.9 / 1,498.6 | 103.9 |
+
+Bare-metal decapsulation runs on one core with the `no_std` API, and we measured it separately (best of 5 × 40 calls).
+
+---
+
+## 6. Machine-Checked Proofs
+
+The Lean 4 project in `lean/` (`BiVineProof`, Lean v4.35.0) proves 85 theorems in 15 modules, with no `sorry` and no custom axioms. Run `cd lean && lake build` to check them.
+
+- **77 theorems** are constructive results: algebra, field arithmetic, rank counting, probing security of the masking gadgets, fault soundness, finite game hopping, and a finite-dimensional QROM one-way-to-hiding (O2H) lemma.
+- **8 theorems** in `SecurityComposition.lean` and `QROMFO.lean` compose these results into scheme-level bounds.
+
+**Table 9.** Lean modules.
+
+| Module | Main theorems | Content |
 |---|---|---|
-| `MatrixAlg.lean` | `bivine_keygen_orthogonality`, `bivine_projection_cancels_signal` | Proves $O_L^T M_i O_R = 0$ and $O_L^T C O_R = O_L^T E O_R$ over any `CommRing` |
-| `DualKernelRecovery.lean` | `right_kernel_exact_recovery`, `left_kernel_exact_recovery`, `dual_branch_unique_recovery`, `fo_reencryption_equivalence` | Proves exact error annihilation & unique recovery on both kernel branches + exact $\mathsf{FO}^{\not\perp}$ re-encryption check |
-| `SecurityComposition.lean` | `bivine_kem_cpa_composition`, `bivine_kem_multi_challenge_composition`, `kem_dem_pke_composition`, `pq_000067_scheme_composition`, `qpoly_advice_closure` | Proves classical & post-quantum hybrid bounds for `BiVine-KEM`, `BiVine-PKE`, and Note 000067 + $\mathsf{QPT/qpoly}$ advice budget |
-| `Attacks.lean` | `bilinear_dual_annihilation`, `single_product_sylvester_kernel`, `multi_ct_compound_rank1_annihilation` | Machine-checks all three novel cryptanalytic theorems (Bilinear Dual, Sylvester/Schur, Multi-CT Compound-Matrix) |
-| `EndToEndComposition.lean` | `CommRing F251`, `bivine_end_to_end_correctness`, `bivine_pke_end_to_end_security`, `tensor_bilinear_commutativity` | Instantiates exact $\mathbb{F}_{251}$ and composes all correctness & PQ security theorems end-to-end |
-| `Field251Barrett.lean` | `f251_inv_chain_correct`, `barrett_u32_exact`, `barrett_u64_fold_exact`, `barrett_u16_exact`, `fold16_mod251_exact`, `fold16_mod250_exact`, `fo_branchless_check_soundness` | Proves `Field F251` (`a^249` Rust chain), exact `u32`/`u64` & ARM NEON single-sub `u16` Barrett refinement, and branchless FO soundness |
-| `ProbDFR.lean` | `dual_branch_product_independence`, `badMatCount_geom_bound`, `single_branch_failure_bound`, `dual_branch_dfr_squared_bound` | Proves finite-field matrix-rank counting, product-space independence, and squared dual-branch DFR bound |
-| `CTGJCorrectness.lean` | `row_elim_preserves_kernel`, `row_swap_preserves_kernel`, `row_elim_preserves_linear_sys`, `onehot_rref_kernel_sound`, `reduced_sys_unique_solution` | Proves correctness of the branchless one-hot RREF nullspace and linear-solver algorithms |
-| `QROMFO.lean` | `qrom_fo_ind_cca2_composition`, `qrom_o2h_ow_bound_composition`, `qrom_fo_ind_cca2_from_first_principles_o2h`, `qrom_fo_ind_cca2_dual_o2h_sharp` | Proves the 4-hop QROM $\mathsf{FO}^{\not\perp}$ IND-CCA2 composition, with BOTH the DFR hop and challenge-reprogramming hop wired to the sharp factor-2 `QuantumO2H` bound |
-| `Rank1S2D.lean` | `rank1_perturbation_preserves_subspace`, `rank1_perturbation_drops_dim_exact`, `rank1_hybrid_adjacent_gap` | Proves exact $v = 0$ Rank-1 Hybrid Transition ($\mathcal{H}_d \to \mathcal{H}_d$ vs. $\mathcal{H}_{d-1}$) and adjacent-hybrid distinguishing gap |
-| `MaskedDecaps.lean` | `masked_isw_projection_exact`, `blinded_kernel_exact_correspondence`, `homomorphic_share_mac_invariance`, `masked_freivalds_identity`, `masked_isw_freivalds_2share_exact`, `masked_proj_linear_solve_exact`, `masked_rref_row_update_exact`, `masked_dummy_blended_solve_exact` | Proves exact algebraic correctness of ISW 2-share masked projection, $\mathrm{GL}_o \times \mathrm{GL}_o$ blinding, homomorphic share-MAC invariance, 2-share ISW masked Freivalds DFA, SIMD 2-share ISW masked RREF row update, & dummy-blended secret-projected linear solve (algebraic soundness, not probing-security) |
-| `S2DAndCompression.lean` | `shared_rank_s_perturbation_preserves_subspace`, `shared_rank1_shrink_subspace_exact`, `group_action_preserves_bipartite_orthogonality`, `unstructured_pk_compression_counting_bound` | Proves higher-rank $q^{-s \cdot d^*}$ barrier, $r = 3$ subspace-shrinking S2D operator $T_v$, $\mathrm{GL}_n \times \mathrm{GL}_n \times \mathrm{GL}_K$ orbit invariance, & unconditional $(K o^2 - 2 o v)\log_2 q$ PK compression counting lower bound |
-| `MaskedProbingSecurity.lean` | `additive_share_uniform_marginal`, ..., `isw_bool_and_1sni_probing_secure`, `one_bit_b2a_mod_q_first_order_probing_secure`, `a2b_mod251_add5_exact`, `isw_bool_and_3share_2sni_probing_secure`, `one_bit_b2a_3share_mod_q_exact`, `a2b_3share_mod251_two_step_exact`, `triple_encoded_fo_dual_fault_and_cfi_sound`, `independent_selector_single_fault_sound` (80), `complement_selector_single_fault_bypass` (80b), `late_check_post_flip_detection_secret_independent` (80c), `keyed_poison_uniform_and_noncancelling` (81) | Proves 1st-order inductive 1-SNI **and 2nd-order (3-share, $2$-SNI)** ISW/Boolean/A2B/B2A probing security, triple-encoded De Morgan FO & CFI dual-fault soundness, plus `BiVine-KEM v2` pure single-matrix FO soundness |
-| `ConcreteGameHopping.lean` | `concrete_pmf_distinguishing_le_tv`, `concrete_pmf_data_processing`, `concrete_pmf_hybrid_telescope`, `concrete_pmf_bad_event_difference_lemma` | Concrete finite-distribution (`FinDist N`) probabilistic game-hopping: exact TV bound, pushforward data-processing equality, hybrid telescoping, & sharp Shoup bad-event difference lemma ($\le \max$) |
-| `QuantumO2H.lean` | `quantum_oracle_is_unitary`, `quantum_oracle_diff_bound`, `quantum_sum_normSq_le`, `quantum_o2h_first_principles`, `quantum_measurement_diff_bound`, `quantum_o2h_measurement_advantage`, `quantum_measurement_diff_sharp`, `quantum_o2h_measurement_advantage_sharp` | First-principles finite-Hilbert ($\mathbb{Z}[i]^N$) QROM One-Way-to-Hiding: unitary oracle operators, Lagrange Cauchy–Schwarz, & **sharp factor-2 AHU measurement-advantage O2H bound** (wired into both quantum hops of `QROMFO.lean`) |
+| `MatrixAlg.lean` | `bivine_keygen_orthogonality`, `bivine_projection_cancels_signal` | $O_L^T M_i O_R = 0$ and $O_L^T C O_R = O_L^T E O_R$ over any commutative ring. |
+| `DualKernelRecovery.lean` | `right_kernel_exact_recovery`, `left_kernel_exact_recovery`, `dual_branch_unique_recovery`, `fo_reencryption_equivalence` | Exact recovery on both kernel branches; the FO check is equivalent to re-encryption. |
+| `SecurityComposition.lean` | `bivine_kem_cpa_composition`, `bivine_kem_multi_challenge_composition`, `kem_dem_pke_composition`, `pq_000067_scheme_composition`, `qpoly_advice_closure` | Hybrid bounds for `BiVine-KEM`, `BiVine-PKE` and post-quantum Note 000067, including the quantum advice budget. |
+| `Attacks.lean` | `bilinear_dual_annihilation`, `single_product_sylvester_kernel`, `multi_ct_compound_rank1_annihilation` | The identities behind Theorems A and B and the multi-ciphertext attack. |
+| `EndToEndComposition.lean` | `CommRing F251`, `bivine_end_to_end_correctness`, `bivine_pke_end_to_end_security`, `tensor_bilinear_commutativity` | Instantiates $\mathbb{F}_{251}$ and composes correctness and security. |
+| `Field251Barrett.lean` | `f251_inv_chain_correct`, `barrett_u32_exact`, `barrett_u64_fold_exact`, `barrett_u16_exact`, `fold16_mod251_exact`, `fold16_mod250_exact`, `fo_branchless_check_soundness` | Field axioms for $\mathbb{F}_{251}$ (inversion by $a^{249}$), exact Barrett and 32-bit folding reductions, branchless FO check. |
+| `ProbDFR.lean` | `dual_branch_product_independence`, `badMatCount_geom_bound`, `single_branch_failure_bound`, `dual_branch_dfr_squared_bound` | Rank counting over finite fields, independence of the branches, squared DFR bound. |
+| `CTGJCorrectness.lean` | `row_elim_preserves_kernel`, `row_swap_preserves_kernel`, `row_elim_preserves_linear_sys`, `onehot_rref_kernel_sound`, `reduced_sys_unique_solution` | Correctness of the branchless RREF, nullspace and linear solver. |
+| `QROMFO.lean` | `qrom_fo_ind_cca2_composition`, `qrom_o2h_ow_bound_composition`, `qrom_fo_ind_cca2_from_first_principles_o2h`, `qrom_fo_ind_cca2_dual_o2h_sharp` | 4-hop QROM IND-CCA2 composition. The DFR hop and the reprogramming hop both use the O2H bound of `QuantumO2H.lean`. |
+| `Rank1S2D.lean` | `rank1_perturbation_preserves_subspace`, `rank1_perturbation_drops_dim_exact`, `rank1_hybrid_adjacent_gap` | Rank-1 hybrid transition and the gap between adjacent hybrids. |
+| `MaskedDecaps.lean` | `masked_isw_projection_exact`, `blinded_kernel_exact_correspondence`, `homomorphic_share_mac_invariance`, `masked_freivalds_identity`, `masked_isw_freivalds_2share_exact`, `masked_proj_linear_solve_exact`, `masked_rref_row_update_exact`, `masked_dummy_blended_solve_exact` | Functional correctness of the masked projection, blinding, share-MAC, Freivalds check, RREF row update and dummy-blended solve. These are correctness results, not probing-security results. |
+| `S2DAndCompression.lean` | `shared_rank_s_perturbation_preserves_subspace`, `shared_rank1_shrink_subspace_exact`, `group_action_preserves_bipartite_orthogonality`, `unstructured_pk_compression_counting_bound` | The $q^{-s \cdot d^\ast}$ barrier, the shrinking operator $T_v$, group-action invariance, and the public key compression bound. |
+| `MaskedProbingSecurity.lean` | `isw_bool_and_1sni_probing_secure`, `isw_bool_and_3share_2sni_probing_secure`, `a2b_3share_mod251_two_step_exact`, `triple_encoded_fo_dual_fault_and_cfi_sound`, `independent_selector_single_fault_sound` (80), `complement_selector_single_fault_bypass` (80b), `late_check_post_flip_detection_secret_independent` (80c), `keyed_poison_uniform_and_noncancelling` (81), and others | First-order (1-SNI) and second-order (3-share, 2-SNI) probing security of the ISW, Boolean, A2B and B2A gadgets; soundness of the fault countermeasures. |
+| `ConcreteGameHopping.lean` | `concrete_pmf_distinguishing_le_tv`, `concrete_pmf_data_processing`, `concrete_pmf_hybrid_telescope`, `concrete_pmf_bad_event_difference_lemma` | Game hopping over finite distributions: TV bound, data processing, hybrid telescoping, Shoup's difference lemma. |
+| `QuantumO2H.lean` | `quantum_oracle_is_unitary`, `quantum_oracle_diff_bound`, `quantum_o2h_first_principles`, `quantum_measurement_diff_sharp`, `quantum_o2h_measurement_advantage_sharp`, and others | One-way-to-hiding in a finite-dimensional Hilbert space over $\mathbb{Z}[i]^N$, with the factor-2 bound of Ambainis–Hamburg–Unruh. |
 
-In addition, **`crates/bivine-inlean/`** embeds **21 verified `bivine-kem` primitives** (including the 3-share $2$-SNI gadgets `isw_refresh3`, `isw_mul3`, `sec_and3_u64`, and `a2b_3share_add5`) directly inside Rust via `inlean::lean!` (`inlean 0.2.3`, Lean `v4.36.0`), with vendored offline artifacts in `.inlean/` and exhaustive differential equivalence tests against `bivine-kem`.
+The crate `crates/bivine-inlean` uses `inlean` 0.2.3 (Lean v4.36.0) to define 21 primitives of `bivine-kem` in Lean and compile them into Rust. These include the 3-share gadgets `isw_refresh3`, `isw_mul3`, `sec_and3_u64` and `a2b_3share_add5`. Differential tests compare each primitive with the `bivine-kem` implementation. The Lean results are stored in `.inlean/`, so the crate builds without Lean. CI checks these stored results against Lean.
 
 ---
 
-## 6. Candid Assessment: Fundamental Limits of Oil-and-Vinegar
+## 7. Limitations
 
-A critical, honest question often raised by skeptical cryptographers (and highlighted during this project) is: *Are Oil-and-Vinegar schemes fundamentally less safe than lattices or codes?*
+Are oil-and-vinegar schemes less safe than lattice-based or code-based schemes? In several ways, yes:
 
-**Where that skepticism is genuinely right:**
-1. **No Worst-Case-to-Average-Case Reduction:** Unlike LWE (Regev 2005; Peikert 2009), where breaking average-case LWE solves worst-case lattice problems (GapSVP/SIVP), Secret Subspace / UOV is a purely **average-case planted-structure** assumption (conceptually closer to Planted Clique, as noted by Liu–Qiao–Tang–Zhang 2026).
-2. **Rich Algebraic Attack Surface on the Planted Subspace:** Even with zero added ring or cyclic structure, the planted subspace $O$ itself creates algebraic geometry in exterior and Schur algebras that cryptanalysts have repeatedly sharpened—from Kipnis–Shamir (1998) to Beullens' Intersection (2020), Ran's Exterior Wedge (2025), and Merz–Ran's Schur–Macaulay (2026). Future algebraic-geometry breakthroughs remain an ongoing risk.
-3. **Sharp Phase Cliffs & Unavoidable Key Size Floor:** Secret-subspace problems have cliff transitions (collapsing to polynomial time at $r \le 2$ via non-commutative rank and at $K = \Omega(v^2)$ via linearization) and inherently require $\Omega(n^3)$ uncompressed / $\Omega(K o^2)$ compressed public keys (~182 KB in compact v2 vs. ~1 KB for ML-KEM-768).
-4. **Two Assumptions for Practical Encryption:** Achieving practical sizes (`BiVine-KEM`) requires combining **Decisional Secret Subspace** with **Decisional MinRank**, whereas pure single-assumption PKE from Search Secret Subspace alone (Note 000067) remains astronomically large ($\lambda > 2^{2.6 \times 10^{13}}$) even after our tightening.
+1. **No worst-case to average-case reduction.** For LWE, solving average-case instances solves worst-case lattice problems such as GapSVP and SIVP (Regev 2005; Peikert 2009). The secret subspace problem is an average-case assumption about a planted structure. In this respect it is closer to planted clique (Liu–Qiao–Tang–Zhang 2026).
+2. **Algebraic attack surface.** Even without rings or cyclic structure, the planted subspace creates algebraic structure in exterior and Schur algebras. Attacks on it have improved several times: Kipnis–Shamir (1998), Beullens' intersection attack (2020), Ran's exterior wedge attack (2025), and the Schur–Macaulay attack of Merz and Ran (2026). Further progress is possible.
+3. **Phase transitions and key size.** Secret subspace problems become polynomial at $r \le 2$ (non-commutative rank) and at $K = \Omega(v^2)$ (linearization). Public keys need $\Omega(n^3)$ field elements uncompressed, or $\Omega(K o^2)$ compressed. At level 1 this is about 182 KB, compared with about 1 KB for ML-KEM-768.
+4. **Two assumptions.** Practical sizes need two assumptions: decisional secret subspace and decisional MinRank. Encryption from search secret subspace alone (Note 000067) still needs $\lambda > 2^{2.6 \times 10^{13}}$, even after our improvements.
 
-**Where the scientific value lies:**
-- **Production recommendation:** For real-world deployment today, **ML-KEM (LWE)**—ideally hybridized with **Classic McEliece** or X25519—remains strictly safer, smaller, and far better vetted than any Oil-and-Vinegar PKE.
-- **Why this work matters:** (a) Post-quantum cryptography needs **mathematical diversity** outside Euclidean lattices in case a lattice breakthrough ever emerges; (b) moving from symmetric/alternating UOV to unstructured **Bipartite Secret Subspace** at $r = 3, K = v$ systematically neutralizes the strongest known UOV structural attacks (reconciliation, intersection, Pfaffians, and squares exterior/Schur-Macaulay complexity); and (c) lifting Note 000067 to Uniform QPT / $\mathsf{QPT/poly}$ / $\mathsf{QPT/qpoly}$ with machine-checked Lean 4 proofs settles the foundational Minicrypt-vs-Cryptomania question for post-quantum Oil-and-Vinegar.
+**Recommendation.** For deployment today, use ML-KEM, ideally in a hybrid with X25519 or Classic McEliece. It is smaller and much better studied than any oil-and-vinegar PKE.
+
+**Value of this work.**
+
+- Post-quantum cryptography benefits from assumptions outside lattices, in case lattice cryptanalysis improves.
+- The bipartite secret subspace at $r = 3$ and $K = v$ removes the strongest known structural attacks on UOV (reconciliation, intersection and Pfaffian MinRank), and it squares the exterior and Schur–Macaulay complexity.
+- The post-quantum version of Note 000067, with machine-checked proofs, shows that the search secret subspace assumption implies public-key encryption also against quantum adversaries.
