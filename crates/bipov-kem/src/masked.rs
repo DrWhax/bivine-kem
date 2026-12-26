@@ -120,6 +120,9 @@ struct FaultHooks {
     fo1_cmp_post_glitch: bool,
     /// Flip one share of the reject-path `hkr_b2` after its A2B conversion (safe-error probe).
     hkr_b2_glitch: bool,
+    /// Test-only: force `has_kernel = 0` for branch 1 or 2 at its source, so the other branch
+    /// alone must decrypt (exercises each branch's solve/unblind pipeline independently).
+    disable_branch: u8,
 }
 
 /// Per-call mask seed `SHAKE256("BipOV2-MASK-CALL-SEED" || id || LE64(counter) || entropy)`.
@@ -1543,7 +1546,7 @@ pub struct MaskedSecretKey {
     /// Per-key decapsulation counter mixed into every call's mask seed (with the caller's
     /// `fresh_entropy`), so reusing an entropy value never repeats the mask stream within the
     /// lifetime of this in-memory key. Not serialized: it restarts at 0 after
-    /// `from_bytes`, so it does not protect against entropy reuse across reloads.
+    /// `from_bytes` unless restored with `advance_call_counter`.
     pub(crate) call_counter: u64,
 }
 
@@ -1654,6 +1657,25 @@ impl MaskedSecretKey {
     #[inline]
     pub fn pk_hash(&self) -> &[u8; 32] {
         &self.pk_hash
+    }
+
+    /// Number of masked decapsulations run on this in-memory key (mixed into every per-call mask
+    /// seed). It is not part of the serialized key: persist it next to the key, and restore it
+    /// with [`Self::advance_call_counter`] after `from_bytes`, to keep the entropy-reuse guard
+    /// across reloads.
+    #[inline]
+    pub fn call_counter(&self) -> u64 {
+        self.call_counter
+    }
+
+    /// Raises the call counter to at least `floor` and never lowers it. Pass a persisted
+    /// [`Self::call_counter`] value or a hardware monotonic counter after reloading a key, so
+    /// per-call mask seeds do not repeat values used before the reload even if `fresh_entropy`
+    /// repeats (e.g. a weak RNG after a cold boot). Persist the counter BEFORE using a call's
+    /// result (or reserve ahead, e.g. persist `counter + 1024` and restore that), so a crash
+    /// cannot roll it back. This does not replace fresh, unpredictable entropy.
+    pub fn advance_call_counter(&mut self, floor: u64) {
+        self.call_counter = core::cmp::max(self.call_counter, floor);
     }
 
     /// Test/fault-injection-harness hook: adds 1 to one entry of the first `S_L` share, which
@@ -2081,8 +2103,10 @@ impl MaskedSecretKey {
     ///
     /// The per-key decapsulation call counter is not serialized: a reloaded key starts again at
     /// counter 0, so the counter's protection against reused `fresh_entropy` does not span
-    /// reloads (e.g. a cold reboot). Callers that reload keys must supply fresh, unpredictable
-    /// entropy to every `decaps_masked*` call.
+    /// reloads (e.g. a cold reboot) unless the caller persists it: save `call_counter()` with
+    /// the key and call `advance_call_counter(saved)` after loading (or feed a hardware
+    /// monotonic counter). Callers must still supply fresh, unpredictable entropy to every
+    /// `decaps_masked*` call.
     pub fn from_bytes(
         params: Params,
         bytes: &[u8],
@@ -2148,6 +2172,17 @@ impl ExpandedMaskedSecretKey {
     #[inline]
     pub fn pk_hash(&self) -> &[u8; 32] {
         &self.msk.pk_hash
+    }
+
+    /// See [`MaskedSecretKey::call_counter`].
+    #[inline]
+    pub fn call_counter(&self) -> u64 {
+        self.msk.call_counter
+    }
+
+    /// See [`MaskedSecretKey::advance_call_counter`].
+    pub fn advance_call_counter(&mut self, floor: u64) {
+        self.msk.advance_call_counter(floor);
     }
 
     #[inline]
@@ -2301,6 +2336,26 @@ fn mul_proj_vec(pi: &Matrix, vec_in: &[Fp]) -> Vec<Fp> {
 /// 2nd-order ($2$-SNI) 3-share ISW matrix-matrix projection `(Pi_0+Pi_1+Pi_2) * (A_0+A_1+A_2)`:
 /// keeps `Pi` strictly in 3 independent additive shares (never materialized in plaintext),
 /// eliminating the single-trace `(Pi, Pi * A)` template/SASCA key-recovery path.
+/// Uniform random invertible `k x k` matrix (rejection sampling; the expected number of draws
+/// is below 1.005 over F_251, and the retry count depends only on fresh randomness).
+fn sample_gl(k: usize, rng: &mut MaskRng) -> Matrix {
+    loop {
+        let mut d = vec![Fp::ZERO; k * k];
+        rng.fill_fp(&mut d);
+        let mut m = Matrix::from_vec(k, k, d);
+        if m.ct_has_full_col_rank() != 0 {
+            return m;
+        }
+        m.zeroize();
+    }
+}
+
+/// `m * v` for a matrix `m` and column vector `v`.
+fn mat_vec(m: &Matrix, v: &[Fp]) -> Vec<Fp> {
+    assert_eq!(m.cols, v.len());
+    (0..m.rows).map(|r| dot_fp(m.row(r), v)).collect()
+}
+
 fn isw_mul_proj_mat3(pi: &[Matrix; 3], a: &[Matrix; 3], rng: &mut MaskRng) -> [Matrix; 3] {
     let mp = pi[0].rows;
     let k = a[0].cols;
@@ -2685,9 +2740,14 @@ fn decaps_masked_dfa_inner(
     }
 
     // Step 4 (Full 3-Share 2-SNI ISW Masked RREF):
-    let (mut ns_r_b, hk_r) = ct_masked_right_nullspace_fixed3(&by, t, &mut mask_rng);
+    let (mut ns_r_b, mut hk_r) = ct_masked_right_nullspace_fixed3(&by, t, &mut mask_rng);
     let mut by_t = [by[0].transpose(), by[1].transpose(), by[2].transpose()];
-    let (mut ns_l_b, hk_l) = ct_masked_right_nullspace_fixed3(&by_t, t, &mut mask_rng);
+    let (mut ns_l_b, mut hk_l) = ct_masked_right_nullspace_fixed3(&by_t, t, &mut mask_rng);
+    match faults.disable_branch {
+        1 => hk_r = [Fp::ZERO; 3],
+        2 => hk_l = [Fp::ZERO; 3],
+        _ => {}
+    }
 
     // Step 4B + Step 5 (3-Share Masked Unblinding & ISW Kernel Lifting):
     let mut xs = [Vec::with_capacity(t), Vec::with_capacity(t), Vec::with_capacity(t)];
@@ -3037,8 +3097,9 @@ fn decaps_masked_dfa_inner(
 
     // Step 6B (3-Share Masked Projection `Pi_r/Pi_l` + Consistent Dummy Blend + 3-Share-RHS Solve):
     // Keeping `Pi_r, Pi_l` strictly in 3 independent shares (never unmasked in memory) ensures
-    // `ap_r = Pi_r * A_R` alone is statistically uniform on F_251^{m_proj x K} (zero mutual
-    // information with `O_R` or `hk_r`), closing the single-trace `(Pi_r, ap_r)` SASCA path.
+    // `ap_r = Pi_r * A_R` alone is statistically uniform on F_251^{m_proj x K} when `A_R` has full
+    // column rank (zero mutual information with `O_R` or `hk_r`), closing the single-trace
+    // `(Pi_r, ap_r)` SASCA path; the right-blinding below covers the rank-deficient case.
     let m_proj = core::cmp::min(tn, params.k + PROJ_EXTRA_ROWS);
     let mut pi_r = core::array::from_fn(|_| {
         let mut d = vec![Fp::ZERO; m_proj * tn];
@@ -3076,8 +3137,9 @@ fn decaps_masked_dfa_inner(
     let mut hkl = isw_refresh3_fp(hk_l, &mut mask_rng);
     let nhkl = [Fp::ONE - hkl[0], -hkl[1], -hkl[2]];
 
-    let mut ap_r = Matrix::zeros(m_proj, params.k);
-    let mut ap_l = Matrix::zeros(m_proj, params.k);
+    // Blended projected systems, kept in 3 shares until after right-blinding (below).
+    let mut apb_r_sh: [Matrix; 3] = core::array::from_fn(|_| Matrix::zeros(m_proj, params.k));
+    let mut apb_l_sh: [Matrix; 3] = core::array::from_fn(|_| Matrix::zeros(m_proj, params.k));
     for i in 0..(m_proj * params.k) {
         let mr = isw_mul3_ref(
             hkr,
@@ -3092,7 +3154,9 @@ fn decaps_masked_dfa_inner(
             ],
             &mut mask_rng,
         );
-        ap_r.data[i] = sr[0] + sr[1] + sr[2];
+        for s in 0..3 {
+            apb_r_sh[s].data[i] = sr[s];
+        }
 
         let ml = isw_mul3_ref(
             hkl,
@@ -3107,7 +3171,34 @@ fn decaps_masked_dfa_inner(
             ],
             &mut mask_rng,
         );
-        ap_l.data[i] = sl[0] + sl[1] + sl[2];
+        for s in 0..3 {
+            apb_l_sh[s].data[i] = sl[s];
+        }
+    }
+
+    // Right-blinding before unmasking. `Pi * A` is uniform only when `A` has full column rank:
+    // for a rank-deficient `A_R` (with `hk = 1`) its row space is `rowspace(A_R)`, a function of
+    // the secret kernel vectors. Multiplying by `B = B0 * B1` (two independent uniform `GL_K`
+    // matrices, applied share-wise and never multiplied together in memory) makes the row space of
+    // the recombined `ap' = ap * B` a uniformly random subspace of the same dimension, so only
+    // `rank(ap)` is revealed. Recovering `ap` needs `ap'`, `B0` and `B1`: three intermediates,
+    // beyond the 2nd-order probing bound. The solve then yields `y = B^{-1} r` in shares and
+    // `r = B0 * (B1 * y)` is applied share-wise. Sampling retries depend only on fresh randomness.
+    let mut blind_r = [sample_gl(params.k, &mut mask_rng), sample_gl(params.k, &mut mask_rng)];
+    let mut blind_l = [sample_gl(params.k, &mut mask_rng), sample_gl(params.k, &mut mask_rng)];
+    let mut ap_r = Matrix::zeros(m_proj, params.k);
+    let mut ap_l = Matrix::zeros(m_proj, params.k);
+    for s in 0..3 {
+        let mut tr = apb_r_sh[s].mul(&blind_r[0]);
+        let mut br = tr.mul(&blind_r[1]);
+        let mut tl = apb_l_sh[s].mul(&blind_l[0]);
+        let mut bl = tl.mul(&blind_l[1]);
+        for i in 0..(m_proj * params.k) {
+            ap_r.data[i] += br.data[i];
+            ap_l.data[i] += bl.data[i];
+        }
+        tr.zeroize(); br.zeroize(); tl.zeroize(); bl.zeroize();
+        apb_r_sh[s].zeroize(); apb_l_sh[s].zeroize();
     }
 
     // Keep `bp_eff_r` and `bp_eff_l` in 3 additive shares — NEVER recombine!
@@ -3130,10 +3221,30 @@ fn decaps_masked_dfa_inner(
         }
     }
 
-    let (mut r_hat1, rank_ok1) =
+    let (mut y1, rank_ok1) =
         Matrix::ct_solve_masked_rhs_3share(&ap_r, &bp_eff_r[0], &bp_eff_r[1], &bp_eff_r[2]);
-    let (mut r_hat2, rank_ok2) =
+    let (mut y2, rank_ok2) =
         Matrix::ct_solve_masked_rhs_3share(&ap_l, &bp_eff_l[0], &bp_eff_l[1], &bp_eff_l[2]);
+    // Unblind share-wise: r = B0 * (B1 * y).
+    let mut r_hat1: [Vec<Fp>; 3] = core::array::from_fn(|s| {
+        let mut t = mat_vec(&blind_r[1], &y1[s]);
+        let r = mat_vec(&blind_r[0], &t);
+        zeroize_fp(&mut t);
+        r
+    });
+    let mut r_hat2: [Vec<Fp>; 3] = core::array::from_fn(|s| {
+        let mut t = mat_vec(&blind_l[1], &y2[s]);
+        let r = mat_vec(&blind_l[0], &t);
+        zeroize_fp(&mut t);
+        r
+    });
+    for s in 0..3 {
+        zeroize_fp(&mut y1[s]);
+        zeroize_fp(&mut y2[s]);
+    }
+    for b in blind_r.iter_mut().chain(blind_l.iter_mut()) {
+        b.zeroize();
+    }
     for i in 0..params.k {
         let rf1 = isw_refresh3_fp([r_hat1[0][i], r_hat1[1][i], r_hat1[2][i]], &mut mask_rng);
         let rf2 = isw_refresh3_fp([r_hat2[0][i], r_hat2[1][i], r_hat2[2][i]], &mut mask_rng);
@@ -3574,7 +3685,8 @@ fn decaps_masked_dfa_inner(
 /// `fresh_entropy` must be fresh, unpredictable randomness for every call: it seeds all masks,
 /// shuffles and blinding. It is combined with a per-key call counter, so reusing a value on
 /// the same in-memory key does not repeat the mask stream; the counter is not serialized and
-/// restarts at 0 after `MaskedSecretKey::from_bytes`, so that guard does not span reloads.
+/// restarts at 0 after `MaskedSecretKey::from_bytes`, so that guard spans reloads only if the
+/// caller restores it with `MaskedSecretKey::advance_call_counter`.
 /// Prefer `decaps_masked_os` under `std`.
 pub fn decaps_masked_dfa(
     msk: &mut MaskedSecretKey,
@@ -4100,6 +4212,97 @@ mod tests {
 
     /// Reusing the same `fresh_entropy` must not repeat the mask stream: the per-key counter
     /// advances on every call and is mixed into the per-call seed; results stay correct.
+    #[test]
+    fn test_each_branch_decrypts_alone() {
+        // Dual-branch redundancy hides a broken branch (the other one still decrypts), so check
+        // each branch's projection / blinded solve / unblinding pipeline on its own.
+        for params in [Params::TOY, Params::BIPOV_128] {
+            let (pk, sk) = keygen_deterministic(params, &[0x3A; 32]);
+            for i in 0..3u8 {
+                let (ct, ss) = encaps_deterministic(&pk, &[0x40 + i; 32]);
+                for branch in [1u8, 2] {
+                    let mut msk = MaskedSecretKey::from_secret_key(&sk, &[0x51 + i; 32]);
+                    let out = decaps_masked_dfa_inner(
+                        &mut msk,
+                        None,
+                        &ct,
+                        &[0x62 + i; 32],
+                        FaultHooks { disable_branch: branch, ..Default::default() },
+                    )
+                    .map(|s| *s.as_bytes());
+                    assert_eq!(
+                        out,
+                        Ok(*ss.as_bytes()),
+                        "{}: decaps with branch {branch} disabled must succeed via the other",
+                        params.name
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_right_blinding_hides_rank_deficient_rowspace() {
+        // A rank-1 projected system `ap` (every row a multiple of a fixed secret direction `u`)
+        // must, after `ap * B0 * B1`, keep rank 1 (so the solve's rank decision is unchanged) but
+        // point in a fresh direction each call, unrelated to `u`.
+        let (m, k) = (12usize, 8usize);
+        let u: Vec<Fp> = (0..k).map(|j| Fp::from_u32(j as u32 + 3)).collect();
+        let mut ap = Matrix::zeros(m, k);
+        for r in 0..m {
+            for c in 0..k {
+                ap.data[r * k + c] = Fp::from_u32((r as u32 % 7) + 1) * u[c];
+            }
+        }
+        let proportional = |a: &[Fp], b: &[Fp]| {
+            (0..k).all(|i| (0..k).all(|j| a[i] * b[j] == a[j] * b[i]))
+        };
+        let mut dirs: Vec<Vec<Fp>> = Vec::new();
+        for call in 0..6u8 {
+            let mut rng = MaskRng::new(1, &[call; 32]);
+            let b0 = sample_gl(k, &mut rng);
+            let b1 = sample_gl(k, &mut rng);
+            assert_eq!(b0.rank(), k);
+            assert_eq!(b1.rank(), k);
+            let blinded = ap.mul(&b0).mul(&b1);
+            assert_eq!(blinded.rank(), 1, "blinding must preserve rank");
+            let dir = blinded.row(0).to_vec();
+            assert!(!proportional(&dir, &u), "blinded row space must not reveal u");
+            assert!(dirs.iter().all(|d| !proportional(d, &dir)), "directions must be fresh");
+            // Unblinding inverts the blinding on any solution: ap' y = b  =>  r = B0 (B1 y).
+            let y: Vec<Fp> = (0..k).map(|j| Fp::from_u32(j as u32 * 5 + call as u32)).collect();
+            let r = mat_vec(&b0, &mat_vec(&b1, &y));
+            assert_eq!(mat_vec(&blinded, &y), mat_vec(&ap, &r));
+            dirs.push(dir);
+        }
+    }
+
+    #[test]
+    fn test_call_counter_persists_across_reload_and_never_rolls_back() {
+        let params = Params::TOY;
+        let (pk, sk) = keygen_deterministic(params, &[0x7A; 32]);
+        let (ct, ss) = encaps_deterministic(&pk, &[0x7B; 32]);
+        let mut msk = MaskedSecretKey::from_secret_key(&sk, &[0x7C; 32]);
+        for _ in 0..3 {
+            assert_eq!(decaps_masked(&mut msk, &ct, &[0x7D; 32]).as_bytes(), ss.as_bytes());
+        }
+        let saved = msk.call_counter();
+        assert_eq!(saved, 3);
+        let bytes = msk.to_bytes();
+        let mut reloaded = MaskedSecretKey::from_bytes(params, &bytes, &[0x7E; 32]).unwrap();
+        assert_eq!(reloaded.call_counter(), 0, "counter is not serialized");
+        reloaded.advance_call_counter(saved);
+        assert_eq!(reloaded.call_counter(), saved);
+        reloaded.advance_call_counter(1);
+        assert_eq!(reloaded.call_counter(), saved, "advance must never lower the counter");
+        // The next call uses a counter value never used before the reload.
+        assert_eq!(decaps_masked(&mut reloaded, &ct, &[0x7D; 32]).as_bytes(), ss.as_bytes());
+        assert_eq!(reloaded.call_counter(), saved + 1);
+        let mut emsk = ExpandedMaskedSecretKey::from_masked_secret_key(reloaded);
+        emsk.advance_call_counter(100);
+        assert_eq!(emsk.call_counter(), 100);
+    }
+
     #[test]
     fn test_entropy_reuse_is_separated_by_call_counter() {
         let params = Params::TOY;
