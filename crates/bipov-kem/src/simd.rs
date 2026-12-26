@@ -11,7 +11,7 @@ use crate::field::Fp;
 /// Scalar reference dot product over F_251.
 #[inline]
 pub fn dot_fp_scalar(a: &[Fp], b: &[Fp]) -> Fp {
-    debug_assert_eq!(a.len(), b.len());
+    assert_eq!(a.len(), b.len());
     let mut acc: u64 = 0;
     for i in 0..a.len() {
         acc += (a[i].value() as u64) * (b[i].value() as u64);
@@ -22,7 +22,7 @@ pub fn dot_fp_scalar(a: &[Fp], b: &[Fp]) -> Fp {
 /// Scalar reference `dst[j] += coeff * src[j]` into `u32` accumulators.
 #[inline]
 pub fn axpy_u32_scalar(dst: &mut [u32], coeff: u8, src: &[Fp]) {
-    debug_assert_eq!(dst.len(), src.len());
+    assert_eq!(dst.len(), src.len());
     let c = coeff as u32;
     for j in 0..dst.len() {
         dst[j] += c * (src[j].value() as u32);
@@ -32,7 +32,7 @@ pub fn axpy_u32_scalar(dst: &mut [u32], coeff: u8, src: &[Fp]) {
 /// Scalar reference constant-time row elimination: `dst[j] = (dst[j] - factor * piv[j]) mod 251`.
 #[inline]
 pub fn ct_row_elim_scalar(dst: &mut [Fp], factor: Fp, piv: &[Fp]) {
-    debug_assert_eq!(dst.len(), piv.len());
+    assert_eq!(dst.len(), piv.len());
     for j in 0..dst.len() {
         dst[j] -= factor * piv[j];
     }
@@ -41,7 +41,7 @@ pub fn ct_row_elim_scalar(dst: &mut [Fp], factor: Fp, piv: &[Fp]) {
 /// Scalar reference constant-time conditional swap of two `Fp` slices.
 #[inline]
 pub fn ct_cswap_slice_scalar(a: &mut [Fp], b: &mut [Fp], mask: u8) {
-    debug_assert_eq!(a.len(), b.len());
+    assert_eq!(a.len(), b.len());
     for j in 0..a.len() {
         let va = a[j];
         let vb = b[j];
@@ -53,7 +53,7 @@ pub fn ct_cswap_slice_scalar(a: &mut [Fp], b: &mut [Fp], mask: u8) {
 /// Scalar reference constant-time masked select: `dst[j] = select(if_true[j], dst[j], mask)`.
 #[inline]
 pub fn ct_select_into_scalar(dst: &mut [Fp], if_true: &[Fp], mask: u8) {
-    debug_assert_eq!(dst.len(), if_true.len());
+    assert_eq!(dst.len(), if_true.len());
     for j in 0..dst.len() {
         dst[j] = Fp::ct_select(if_true[j], dst[j], mask);
     }
@@ -63,7 +63,7 @@ pub fn ct_select_into_scalar(dst: &mut [Fp], if_true: &[Fp], mask: u8) {
 /// `dst[j] = select(piv[j], dst[j] - eff_factor * piv[j], pm)`.
 #[inline]
 pub fn ct_elim_or_write_scalar(dst: &mut [Fp], eff_factor: Fp, piv: &[Fp], pm: u8) {
-    debug_assert_eq!(dst.len(), piv.len());
+    assert_eq!(dst.len(), piv.len());
     for j in 0..dst.len() {
         let elim = dst[j] - eff_factor * piv[j];
         dst[j] = Fp::ct_select(piv[j], elim, pm);
@@ -102,35 +102,41 @@ mod neon {
     #[inline]
     pub fn dot_fp(a: &[Fp], b: &[Fp]) -> Fp {
         let len = a.len();
-        debug_assert_eq!(len, b.len());
+        assert_eq!(len, b.len());
         let a_ptr = a.as_ptr() as *const u8;
         let b_ptr = b.as_ptr() as *const u8;
         let mut i = 0usize;
-        let mut acc: u32 = unsafe {
-            let mut vacc0 = vdupq_n_u32(0);
-            let mut vacc1 = vdupq_n_u32(0);
-            while i + 16 <= len {
-                let va = vld1q_u8(a_ptr.add(i));
-                let vb = vld1q_u8(b_ptr.add(i));
-                let prod_lo = vmull_u8(vget_low_u8(va), vget_low_u8(vb));
-                let prod_hi = vmull_high_u8(va, vb);
-                vacc0 = vpadalq_u16(vacc0, prod_lo);
-                vacc1 = vpadalq_u16(vacc1, prod_hi);
-                i += 16;
-            }
-            vaddvq_u32(vaddq_u32(vacc0, vacc1))
-        };
+        let mut total: u64 = 0;
+        // Chunk every 65,536 elements (<= 4.096B < u32::MAX) so arbitrary-length slices never wrap u32.
         while i < len {
-            acc += (a[i].value() as u32) * (b[i].value() as u32);
-            i += 1;
+            let chunk_end = core::cmp::min(len, i + 65_536);
+            let mut acc: u32 = unsafe {
+                let mut vacc0 = vdupq_n_u32(0);
+                let mut vacc1 = vdupq_n_u32(0);
+                while i + 16 <= chunk_end {
+                    let va = vld1q_u8(a_ptr.add(i));
+                    let vb = vld1q_u8(b_ptr.add(i));
+                    let prod_lo = vmull_u8(vget_low_u8(va), vget_low_u8(vb));
+                    let prod_hi = vmull_high_u8(va, vb);
+                    vacc0 = vpadalq_u16(vacc0, prod_lo);
+                    vacc1 = vpadalq_u16(vacc1, prod_hi);
+                    i += 16;
+                }
+                vaddvq_u32(vaddq_u32(vacc0, vacc1))
+            };
+            while i < chunk_end {
+                acc += (a[i].value() as u32) * (b[i].value() as u32);
+                i += 1;
+            }
+            total += acc as u64;
         }
-        Fp::from_u32(acc)
+        Fp::from_u64(total)
     }
 
     #[inline]
     pub fn axpy_u32(dst: &mut [u32], coeff: u8, src: &[Fp]) {
         let len = dst.len();
-        debug_assert_eq!(len, src.len());
+        assert_eq!(len, src.len());
         let src_ptr = src.as_ptr() as *const u8;
         let dst_ptr = dst.as_mut_ptr();
         let mut i = 0usize;
@@ -164,7 +170,7 @@ mod neon {
     #[inline]
     pub fn ct_row_elim(dst: &mut [Fp], factor: Fp, piv: &[Fp]) {
         let len = dst.len();
-        debug_assert_eq!(len, piv.len());
+        assert_eq!(len, piv.len());
         // dst[j] - factor * piv[j] == dst[j] + (-factor) * piv[j] (mod 251)
         // Each sum <= 250 + 250*250 = 62750 < 2^16 -> exact u16 NEON Barrett!
         let neg_f = (-factor).value();
@@ -197,7 +203,7 @@ mod neon {
     #[inline]
     pub fn ct_elim_or_write(dst: &mut [Fp], eff_factor: Fp, piv: &[Fp], pm: u8) {
         let len = dst.len();
-        debug_assert_eq!(len, piv.len());
+        assert_eq!(len, piv.len());
         let neg_f = (-eff_factor).value();
         let dst_ptr = dst.as_mut_ptr() as *mut u8;
         let piv_ptr = piv.as_ptr() as *const u8;
@@ -231,7 +237,7 @@ mod neon {
     #[inline]
     pub fn ct_cswap_slice(a: &mut [Fp], b: &mut [Fp], mask: u8) {
         let len = a.len();
-        debug_assert_eq!(len, b.len());
+        assert_eq!(len, b.len());
         let a_ptr = a.as_mut_ptr() as *mut u8;
         let b_ptr = b.as_mut_ptr() as *mut u8;
         let mut i = 0usize;
@@ -259,7 +265,7 @@ mod neon {
     #[inline]
     pub fn ct_select_into(dst: &mut [Fp], if_true: &[Fp], mask: u8) {
         let len = dst.len();
-        debug_assert_eq!(len, if_true.len());
+        assert_eq!(len, if_true.len());
         let d_ptr = dst.as_mut_ptr() as *mut u8;
         let t_ptr = if_true.as_ptr() as *const u8;
         let mut i = 0usize;
@@ -301,40 +307,45 @@ mod avx2 {
     #[target_feature(enable = "avx2")]
     pub unsafe fn dot_fp(a: &[Fp], b: &[Fp]) -> Fp {
         let len = a.len();
-        debug_assert_eq!(len, b.len());
+        assert_eq!(len, b.len());
         let a_ptr = a.as_ptr() as *const u8;
         let b_ptr = b.as_ptr() as *const u8;
         let mut i = 0usize;
-        let mut acc: u32 = unsafe {
-            let mut vacc = _mm256_setzero_si256();
-            while i + 16 <= len {
-                let va8 = _mm_loadu_si128(a_ptr.add(i) as *const __m128i);
-                let vb8 = _mm_loadu_si128(b_ptr.add(i) as *const __m128i);
-                let va16 = _mm256_cvtepu8_epi16(va8);
-                let vb16 = _mm256_cvtepu8_epi16(vb8);
-                // Each lane in 0..=250 -> product sum per pair <= 125_000 << i32::MAX
-                let prod = _mm256_madd_epi16(va16, vb16);
-                vacc = _mm256_add_epi32(vacc, prod);
-                i += 16;
-            }
-            let lo = _mm256_castsi256_si128(vacc);
-            let hi = _mm256_extracti128_si256::<1>(vacc);
-            let s4 = _mm_add_epi32(lo, hi);
-            let s2 = _mm_add_epi32(s4, _mm_srli_si128::<8>(s4));
-            let s1 = _mm_add_epi32(s2, _mm_srli_si128::<4>(s2));
-            _mm_cvtsi128_si32(s1) as u32
-        };
+        let mut total: u64 = 0;
+        // Chunk every 65,536 elements (<= 4.096B < u32::MAX) so arbitrary-length slices never wrap u32.
         while i < len {
-            acc += (a[i].value() as u32) * (b[i].value() as u32);
-            i += 1;
+            let chunk_end = core::cmp::min(len, i + 65_536);
+            let mut acc: u32 = unsafe {
+                let mut vacc = _mm256_setzero_si256();
+                while i + 16 <= chunk_end {
+                    let va8 = _mm_loadu_si128(a_ptr.add(i) as *const __m128i);
+                    let vb8 = _mm_loadu_si128(b_ptr.add(i) as *const __m128i);
+                    let va16 = _mm256_cvtepu8_epi16(va8);
+                    let vb16 = _mm256_cvtepu8_epi16(vb8);
+                    let prod = _mm256_madd_epi16(va16, vb16);
+                    vacc = _mm256_add_epi32(vacc, prod);
+                    i += 16;
+                }
+                let lo = _mm256_castsi256_si128(vacc);
+                let hi = _mm256_extracti128_si256::<1>(vacc);
+                let s4 = _mm_add_epi32(lo, hi);
+                let s2 = _mm_add_epi32(s4, _mm_srli_si128::<8>(s4));
+                let s1 = _mm_add_epi32(s2, _mm_srli_si128::<4>(s2));
+                _mm_cvtsi128_si32(s1) as u32
+            };
+            while i < chunk_end {
+                acc += (a[i].value() as u32) * (b[i].value() as u32);
+                i += 1;
+            }
+            total += acc as u64;
         }
-        Fp::from_u32(acc)
+        Fp::from_u64(total)
     }
 
     #[target_feature(enable = "avx2")]
     pub unsafe fn axpy_u32(dst: &mut [u32], coeff: u8, src: &[Fp]) {
         let len = dst.len();
-        debug_assert_eq!(len, src.len());
+        assert_eq!(len, src.len());
         let src_ptr = src.as_ptr() as *const u8;
         let dst_ptr = dst.as_mut_ptr();
         let mut i = 0usize;
@@ -359,7 +370,7 @@ mod avx2 {
     #[target_feature(enable = "avx2")]
     pub unsafe fn ct_row_elim(dst: &mut [Fp], factor: Fp, piv: &[Fp]) {
         let len = dst.len();
-        debug_assert_eq!(len, piv.len());
+        assert_eq!(len, piv.len());
         let neg_f = (-factor).value();
         let dst_ptr = dst.as_mut_ptr() as *mut u8;
         let piv_ptr = piv.as_ptr() as *const u8;
@@ -390,7 +401,7 @@ mod avx2 {
     #[target_feature(enable = "avx2")]
     pub unsafe fn ct_elim_or_write(dst: &mut [Fp], eff_factor: Fp, piv: &[Fp], pm: u8) {
         let len = dst.len();
-        debug_assert_eq!(len, piv.len());
+        assert_eq!(len, piv.len());
         let neg_f = (-eff_factor).value();
         let dst_ptr = dst.as_mut_ptr() as *mut u8;
         let piv_ptr = piv.as_ptr() as *const u8;
@@ -424,7 +435,7 @@ mod avx2 {
     #[target_feature(enable = "avx2")]
     pub unsafe fn ct_cswap_slice(a: &mut [Fp], b: &mut [Fp], mask: u8) {
         let len = a.len();
-        debug_assert_eq!(len, b.len());
+        assert_eq!(len, b.len());
         let a_ptr = a.as_mut_ptr() as *mut u8;
         let b_ptr = b.as_mut_ptr() as *mut u8;
         let mut i = 0usize;
@@ -452,7 +463,7 @@ mod avx2 {
     #[target_feature(enable = "avx2")]
     pub unsafe fn ct_select_into(dst: &mut [Fp], if_true: &[Fp], mask: u8) {
         let len = dst.len();
-        debug_assert_eq!(len, if_true.len());
+        assert_eq!(len, if_true.len());
         let d_ptr = dst.as_mut_ptr() as *mut u8;
         let t_ptr = if_true.as_ptr() as *const u8;
         let mut i = 0usize;
@@ -704,5 +715,21 @@ mod tests {
             ct_row_elim_scalar(&mut d2, f, &piv_max);
             assert_eq!(d1, d2);
         }
+    }
+
+    #[test]
+    fn test_simd_dot_fp_no_u32_overflow_long_slices() {
+        // 70,000 * 250 * 250 = 4,375,000,000 > u32::MAX (4,294,967,295): must match u64 scalar!
+        let a = vec![Fp::new_checked(250); 70_000];
+        let b = vec![Fp::new_checked(250); 70_000];
+        assert_eq!(dot_fp(&a, &b), dot_fp_scalar(&a, &b));
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_simd_mismatched_lengths_panics_safely() {
+        let mut a = vec![Fp::ONE; 32];
+        let mut b = vec![Fp::ONE; 16];
+        ct_cswap_slice(&mut a, &mut b, 0xFF);
     }
 }

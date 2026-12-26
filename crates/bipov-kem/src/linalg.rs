@@ -85,7 +85,7 @@ impl Matrix {
         assert_eq!(self.cols, rhs.rows);
         let m = self.rows;
         let n = rhs.cols;
-        let rhs_t = rhs.transpose();
+        let mut rhs_t = rhs.transpose();
         let mut out = Matrix::zeros(m, n);
         for i in 0..m {
             let a_row = self.row(i);
@@ -94,6 +94,7 @@ impl Matrix {
                 c_row[j] = dot_fp(a_row, rhs_t.row(j));
             }
         }
+        rhs_t.zeroize();
         out
     }
 

@@ -179,8 +179,8 @@ impl SecretKey {
     }
 
     /// Deserialize a secret key, validating parameter invariants, length, parameter ID,
-    /// canonical F_251 entries, AND bipartite trapdoor consistency `O_L^T M_0 O_R == 0`
-    /// against the embedded public key.
+    /// canonical F_251 entries, AND full bipartite trapdoor consistency `O_L^T M_idx O_R == 0`
+    /// across all `K` forms against the embedded public key.
     pub fn from_bytes(params: Params, bytes: &[u8]) -> Option<Self> {
         if !params.validate() || bytes.len() != params.sk_bytes() || bytes[0] != params.id {
             return None;
@@ -191,7 +191,10 @@ impl SecretKey {
         let mut pos = 1usize;
         let mut s_l = Matrix::from_bytes(v, o, &bytes[pos..pos + vo])?;
         pos += vo;
-        let mut s_r = Matrix::from_bytes(v, o, &bytes[pos..pos + vo])?;
+        let Some(mut s_r) = Matrix::from_bytes(v, o, &bytes[pos..pos + vo]) else {
+            s_l.zeroize();
+            return None;
+        };
         pos += vo;
         let mut s_rej = [0u8; 32];
         s_rej.copy_from_slice(&bytes[pos..pos + 32]);

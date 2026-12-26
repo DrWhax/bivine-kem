@@ -370,7 +370,9 @@ unsafe fn keccak_f1600x2_sha3(s0: &mut [u64; 25], s1: &mut [u64; 25]) {
     for i in 0..25 {
         s0[i] = vgetq_lane_u64::<0>(a[i]);
         s1[i] = vgetq_lane_u64::<1>(a[i]);
+        unsafe { core::ptr::write_volatile(&mut a[i], vdupq_n_u64(0)) };
     }
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
 }
 
 #[inline]
@@ -521,6 +523,7 @@ unsafe fn keccak_f1600x4_avx2(s: &mut [[u64; 25]; 4]) {
         // SAFETY: `tmp` is a valid 32-byte aligned/unaligned stack buffer for `_mm256_storeu_si256`.
         unsafe {
             _mm256_storeu_si256(tmp.as_mut_ptr() as *mut __m256i, a[i]);
+            core::ptr::write_volatile(&mut a[i], _mm256_set1_epi64x(0));
         }
         s[0][i] = tmp[0];
         s[1][i] = tmp[1];
@@ -528,6 +531,7 @@ unsafe fn keccak_f1600x4_avx2(s: &mut [[u64; 25]; 4]) {
         s[3][i] = tmp[3];
     }
     zeroize_u64(&mut tmp);
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
 }
 
 #[inline]
