@@ -5,6 +5,13 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
   rust:
     name: Rust (${{ matrix.os }})
@@ -18,6 +25,11 @@ jobs:
         with:
           components: clippy
           targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            crates/bivine-kem
+            crates/bivine-inlean
       - name: Clippy (-D warnings, parallel + std + alloc + pure no_std zero-alloc + wasm32)
         working-directory: crates/bivine-kem
         run: |
@@ -32,6 +44,15 @@ jobs:
           cargo test --release
           cargo test --release --lib --no-default-features --features std
           cargo test --release --lib --no-default-features
+      - name: Exhaustive 2^32 check of the 32-bit fold16 reductions (mod 251 / mod 250)
+        if: runner.os == 'Linux'
+        working-directory: crates/bivine-kem
+        run: cargo test --release --lib fold16 -- --include-ignored
+      - name: Rustdoc (-D warnings)
+        working-directory: crates/bivine-kem
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --no-deps
       - name: Assembly audit (0 div/idiv/udiv/sdiv + SIMD vector emission)
         run: |
           if [ "${{ runner.os }}" = "Linux" ]; then
@@ -39,6 +60,10 @@ jobs:
           else
             python3 scripts/audit_asm.py
           fi
+      - name: Binary fault-injection audit (instruction-skip campaign on real ARM64 machine code)
+        if: runner.os == 'macOS'
+        working-directory: crates/bivine-kem
+        run: python3 ../../scripts/binary_fi_audit.py
       - name: Verify NIST-style KAT vectors
         working-directory: crates/bivine-kem
         run: cargo run --release --example gen_kat -- --verify
@@ -54,6 +79,50 @@ jobs:
           INLEAN_OFFLINE: "1"
         run: |
           cargo clippy --all-targets -- -D warnings
+          cargo test --release
+
+  embedded:
+    name: Cortex-M3 (thumbv7m-none-eabi, pure no_std)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: thumbv7m-none-eabi
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/bivine-kem
+      - name: Build & clippy the zero-alloc no_std library for Cortex-M3
+        working-directory: crates/bivine-kem
+        run: |
+          cargo build --release --lib --no-default-features --target thumbv7m-none-eabi
+          cargo clippy --lib --no-default-features --target thumbv7m-none-eabi -- -D warnings
+      - name: Cortex-M3 assembly audit (no udiv/sdiv/umlal/smlal; umull only as checked_mul)
+        run: python3 scripts/audit_asm.py --target thumbv7m-none-eabi
+
+  inlean-freshness:
+    name: inlean vendored results match Lean v4.36.0
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/bivine-inlean
+      - name: Install elan & Lean v4.36.0
+        run: |
+          curl https://elan.lean-lang.org/elan-init.sh -sSf | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> $GITHUB_PATH
+          "$HOME/.elan/bin/elan" toolchain install leanprover/lean4:v4.36.0
+      - name: Re-check every vendored .inlean result against real Lean
+        # INLEAN_OFFLINE (used in the rust job) trusts .inlean/*.jsonl as committed; this job
+        # fails if any committed result is missing or differs from what Lean produces.
+        working-directory: crates/bivine-inlean
+        env:
+          INLEAN_VENDOR: check
+        run: |
+          cargo build --all-targets
           cargo test --release
 
   lean:

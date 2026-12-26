@@ -396,7 +396,7 @@ fn keccak_f1600x2(s0: &mut [u64; 25], s1: &mut [u64; 25]) {
     }
 }
 
-/// True 4-way SIMD AVX2 Keccak-f[1600] permutation executing 4 independent 1600-bit
+/// True 4-way SIMD AVX2 `Keccak-f[1600]` permutation executing 4 independent 1600-bit
 /// sponges simultaneously in `YMM` 256-bit vector registers (4 x u64 lanes).
 #[cfg(all(target_arch = "x86_64", any(feature = "std", target_feature = "avx2")))]
 #[target_feature(enable = "avx2")]
@@ -1117,7 +1117,7 @@ impl Shake128x2 {
 }
 
 /// 4-way parallel FIPS-202 SHAKE128 sponge (rate 168 bytes per lane).
-/// Uses true 4-lane AVX2 SIMD Keccak-f[1600] on `x86_64`, and 2x hardware ARMv8.2-A SHA3
+/// Uses true 4-lane AVX2 SIMD `Keccak-f[1600]` on `x86_64`, and 2x hardware ARMv8.2-A SHA3
 /// (`keccak_f1600x2`) on `aarch64`. Zeroizes all 4 states and buffers on `Drop`.
 pub struct Shake128x4 {
     st: [[u64; 25]; 4],
