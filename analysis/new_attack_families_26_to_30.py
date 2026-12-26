@@ -253,9 +253,9 @@ def run_attack_27():
     # 27B: Asymptotic bi-graded Hilbert XL complexity on BiVine-KEM-128 / 192 / 256!
     print("  [27B Bi-Graded Hilbert XL] tr(D_s^T U V^T) = c_s across submatrix m' x n':")
     for name, n_p, K_p, rE_p in [
-        ("BiVine-KEM-128", 138, 88, 38),
-        ("BiVine-KEM-192", 204, 132, 58),
-        ("BiVine-KEM-256", 270, 180, 77),
+        ("BiVine-KEM-128", 186, 124, 38),
+        ("BiVine-KEM-192", 273, 180, 59),
+        ("BiVine-KEM-256", 360, 240, 80),
     ]:
         # Optimal overdetermined submatrix: m' = n_p, n' = n_p -> n_u = (n-rE)*rE, n_v = n*rE, m = n^2 - K
         # Note: even at bi-deg (1,1), monomials = (n_u+1)*(n_v+1) >> m; check degree via bihomog_hilbert_dreg!
@@ -515,11 +515,11 @@ def run_attack_30():
     assert len(rec_OR) == o and mat_rank(O_R_T + rec_OR, q) == o
     assert len(rec_OL) == o and mat_rank(O_L_T + rec_OL, q) == o
     print(f"  [30A-v2 Bare-PKE Reaction] o={o}, n={n}, K={K}: RECOVERED 100% OF BOTH O_L & O_R in {queries} queries (5.7x fewer than 5,466!)")
-    print(f"          BiVine-PKE-128 (2 vecs): ~{2 * 92 * 125:,} queries | BiVine-PKE-192 (2 vecs): ~{2 * 136 * 125:,} | BiVine-PKE-256 (1 vec!): ~{180 * 125:,} (135x faster!)")
+    print(f"          BiVine-PKE-128 (1 vec): ~{124 * 125:,} queries | BiVine-PKE-192 (2 vecs): ~{2 * 182 * 125:,} | BiVine-PKE-256 (1 vec): ~{240 * 125:,}")
 
     # 30B: Offline Failure-Boosting Immunity Proof for FO-hardened BiVine-KEM
     print("  [30B BiVine-KEM Offline Failure-Boosting Audit] (ct_derive_e_factors via SHAKE256):")
-    for name, n_p, rE_p in [("BiVine-KEM-128", 138, 38), ("BiVine-KEM-192", 204, 58), ("BiVine-KEM-256", 270, 77)]:
+    for name, n_p, rE_p in [("BiVine-KEM-128", 186, 38), ("BiVine-KEM-192", 273, 59), ("BiVine-KEM-256", 360, 80)]:
         rank_drop_bits = (n_p - rE_p + 1) * math.log2(q)
         print(
             f"    {name}: All rank-{rE_p} E have IDENTICAL DFR (GL_n transitivity); "

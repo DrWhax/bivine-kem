@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2024"
 description = "Unstructured post-quantum KEM and PKE from Bipartite Oil-and-Vinegar (Secret Subspace) and MinRank"
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/DrWhax/bivine-kem"
+readme = "../../README.md"
+keywords = ["cryptography", "post-quantum", "kem", "pke", "no-std"]
+categories = ["cryptography", "no-std"]
 
 [features]
 default = ["std", "alloc", "parallel"]

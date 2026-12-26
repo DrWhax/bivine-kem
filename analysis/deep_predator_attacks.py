@@ -428,15 +428,21 @@ def run_attack_11():
     for name, n, K, rE, np in [
         ("BiVine-Chal-31", 30, 20, 6, 11),
         ("BiVine-Chal-37", 36, 24, 8, 14),
-        ("BiVine-KEM-128", 138, 88, 38, 59),
-        ("BiVine-KEM-192", 204, 132, 58, 87),
-        ("BiVine-KEM-256", 270, 180, 77, 118),
+        ("BiVine-KEM-128", 186, 124, 38,  60),
+        ("BiVine-KEM-192", 273, 180, 59,  89),
+        ("BiVine-KEM-256", 360, 240, 80, 115),
     ]:
         da = n - K
         tot = math.comb(np, rE)
-        dropped = math.comb(da - 1, rE)
-        delta_bits = 2.0 * math.log2((tot - dropped) / tot)
-        print(f"  {name:14s} (n'={np:3d}, da-1={da-1:2d}): dropped {dropped}/{tot} minors -> {delta_bits:+.5f} bits")
+        if da - 1 >= np:
+            print(
+                f"  {name:14s} (n'={np:3d}, da-1={da-1:3d}): da-1 >= n' -> ALL {np} cols fit in B_a "
+                f"(full r_E={rE} -> {rE-1} row-annihilator rank drop; accounted for in security_estimator.py!)"
+            )
+        else:
+            dropped = math.comb(da - 1, rE)
+            delta_bits = 2.0 * math.log2((tot - dropped) / tot)
+            print(f"  {name:14s} (n'={np:3d}, da-1={da-1:3d}): dropped {dropped}/{tot} minors -> {delta_bits:+.5f} bits")
 
 
 def main():

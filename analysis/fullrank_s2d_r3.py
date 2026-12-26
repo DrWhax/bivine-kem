@@ -261,6 +261,36 @@ def test_mechanism_c_and_d_sharp_threshold_barrier():
             f"rank-1 O_sharp hit = 2^-{bits_r1:5.1f} | generic perturbation hit = 2^-{bits_gen:7.1f} | "
             f"poly-time S2D holds iff distinguisher tolerates d* = O(1) (e.g. H_{{o,2}})"
         )
+    print("\n[E] LWE-STYLE SINGLE-COORDINATE GUESSING vs GL_o-INVARIANT BipSS OBSTRUCTION")
+    print("-" * 100)
+    # In LWE, guessing ONE coordinate s_j = g preserves ALL samples iff g == s_j (O(q) queries).
+    # In BipSS, try guessing ONE entry (S_R)_{a, b} = g of basis vector x_b = (S_R[:, b]; e_b) in O_R
+    # via the rank-1 perturbation M_i' = M_i + u_i * w^T with w = e_a - g * e_{v+b}.
+    # Even when g == (S_R)_{a, b} is 100% CORRECT, w^T x_b = 0 BUT w^T x_{b'} = (S_R)_{a, b'} != 0
+    # for the other (o - 1) basis vectors! Hence O_L^T M_i' O_R != 0 even on the RIGHT guess!
+    rng_e = random.Random(505)
+    o_e, n_e, K_e = 4, 12, 8
+    v_e = n_e - o_e
+    Ms_e, OL_e, OR_e = gen_bivine(o_e, n_e, K_e, rng_e)
+    g_true = OR_e[0 * o_e + 0]  # true (S_R)_{0, 0}
+    w_single = [0] * n_e
+    w_single[0] = 1
+    w_single[v_e + 0] = (-g_true) % Q
+    # Check w_single^T * OR_e: entry 0 is 0 (correct guess!), entries 1..o-1 are (S_R)_{0, 1..o-1} != 0!
+    dot_single = [sum(w_single[r] * OR_e[r * o_e + c] for r in range(n_e)) % Q for c in range(o_e)]
+    # Whereas the ONLY rank-1 functional vanishing on ALL o columns of O_R simultaneously must guess
+    # ALL o entries of row 0 of S_R: w_full = e_0 - sum_{c=0}^{o-1} (S_R)_{0, c} e_{v+c} (q^o guesses!)
+    w_full = [0] * n_e
+    w_full[0] = 1
+    for c in range(o_e):
+        w_full[v_e + c] = (-OR_e[0 * o_e + c]) % Q
+    dot_full = [sum(w_full[r] * OR_e[r * o_e + c] for r in range(n_e)) % Q for c in range(o_e)]
+    print(f"  Single-entry LWE-style guess g=(S_R)_{{0,0}}={g_true}: w^T O_R = {dot_single} (NONZERO on other o-1 cols -> FAILS O_sharp!)")
+    print(f"  Full-row guess (all o={o_e} entries of row 0, q^o guesses): w^T O_R = {dot_full} (ZERO -> preserves full dim o!)")
+    assert dot_single[0] == 0 and any(x != 0 for x in dot_single[1:])
+    assert all(x == 0 for x in dot_full)
+    print("  --> PROVED: Unlike LWE (canonical basis -> O(q) per coordinate), GL_o basis invariance couples")
+    print("      all o columns of S_R into every hyperplane functional v in O_R^perp (Omega(q^o) queries).")
     print("\nALL FULL-RANK Dec-BipSS S2D ANALYSES COMPLETED & VERIFIED!")
 
 

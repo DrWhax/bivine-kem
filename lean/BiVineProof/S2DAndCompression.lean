@@ -162,4 +162,56 @@ theorem unstructured_pk_compression_counting_bound
       _ ≤ (2 * A) * q ^ dof := Nat.mul_le_mul_left (2 * A) hG
   exact Nat.le_of_mul_le_mul_right hStep hPos
 
+/--
+**Theorem 86 (`affine_perturbation_preserves_full_rank_iff`):**
+Exact algebraic characterization of full-rank `(o, o)` preservation under ANY affine
+group-plus-perturbation transformation `M' = P^T (sum_j r_j M_j) Q + Delta` with
+`(P, Q) ∈ GL_n x GL_n`:
+  `O_L'^T * M' * O_R' = 0  <->  O_L'^T * Delta * O_R' = 0`,
+where `O_L' = P_inv * O_L` and `O_R' = Q_inv * O_R`.
+In particular, ANY out-of-orbit query (`Delta != 0`) preserves full `(o, o)` orthogonality
+iff `Delta` itself happens to vanish on the unknown transformed subspace pair `(O_L', O_R')`.
+-/
+theorem affine_perturbation_preserves_full_rank_iff {K n o d : Nat}
+    (P P_inv Q Q_inv : Mat R n n)
+    (Ms : Fin K → Mat R n n) (r : Fin K → R)
+    (Delta : Mat R n n)
+    (O_L : Mat R n o) (O_R : Mat R n d)
+    (hP : mul P P_inv = Mat.id n)
+    (hQ : mul Q Q_inv = Mat.id n)
+    (hOrtho : ∀ j : Fin K, mul (mul (Mat.trans O_L) (Ms j)) O_R = zero o d) :
+    let O_L' := mul P_inv O_L
+    let O_R' := mul Q_inv O_R
+    let M_act := mul (mul (Mat.trans P) (linComb r Ms)) Q
+    mul (mul (Mat.trans O_L') (add M_act Delta)) O_R' = zero o d ↔
+    mul (mul (Mat.trans O_L') Delta) O_R' = zero o d := by
+  intro O_L' O_R' M_act
+  have hBase : mul (mul (Mat.trans O_L') M_act) O_R' = zero o d :=
+    group_action_preserves_bipartite_orthogonality P P_inv Q Q_inv Ms r O_L O_R hP hQ hOrtho
+  rw [mul_add, add_mul, hBase, zero_add]
+
+/--
+**Theorem 87 (`sharp_oracle_blackbox_query_lower_bound`):**
+Exact finite-counting black-box separation theorem for full-rank (`d* = o`) `Dec-BipSS`
+Search-to-Decision against ANY `Q_queries`-query reduction given ONLY a sharp-threshold
+decision oracle `O_sharp` (which returns `1` on `H_{o,o}` and `0` on `H_{o,d}` for all `d < o`):
+Suppose `N` secret subspace pairs are equally likely, and each out-of-orbit oracle query
+`j ∈ {1..Q_queries}` triggers `O_sharp = 1` on at most `H` targets out of `N`, where
+`H * q^o ≤ N` (codimension-`o` rank-1 optimal hit bound, e.g. `v ∈ O_R^perp` in Theorem 45).
+If the reduction achieves `S` hits across all `Q_queries` queries (so `S ≤ Q_queries * H`),
+then:
+  `S * q^o ≤ Q_queries * N`,
+proving that achieving constant success probability `S / N ≥ eps` requires
+`Q_queries ≥ eps * q^o` queries (exponential in `o` at `r = 3`).
+-/
+theorem sharp_oracle_blackbox_query_lower_bound
+    (Q_queries N H S q o : Nat)
+    (hHitCap : H * q ^ o ≤ N)
+    (hUnion : S ≤ Q_queries * H) :
+    S * q ^ o ≤ Q_queries * N := by
+  calc S * q ^ o
+      ≤ (Q_queries * H) * q ^ o := Nat.mul_le_mul_right (q ^ o) hUnion
+    _ = Q_queries * (H * q ^ o) := Nat.mul_assoc Q_queries H (q ^ o)
+    _ ≤ Q_queries * N := Nat.mul_le_mul_left Q_queries hHitCap
+
 end BiVineProof

@@ -122,3 +122,5 @@ and post-quantum Note 000067 (zero `sorry`, zero custom axioms):
 #print axioms BiVineProof.late_check_post_flip_detection_secret_independent
 #print axioms BiVineProof.fold16_mod251_exact
 #print axioms BiVineProof.fold16_mod250_exact
+#print axioms BiVineProof.affine_perturbation_preserves_full_rank_iff
+#print axioms BiVineProof.sharp_oracle_blackbox_query_lower_bound

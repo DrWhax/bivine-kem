@@ -20,7 +20,7 @@ Deep Research Analysis of the Two Open Theoretical Problems for BiVine-KEM:
           |aux| >= (K o^2 - 2 o v) * log2(q) bits (even for unbounded KeyGen!),
           and |aux| >= K o^2 * log2(q) bits for pk_seed-independent (O_L, O_R).
         Compares the floors with the actual Petzoldt-compressed public keys of the current
-        parameter sets (BiVine-KEM-128: 446,553 B = 436.1 KB).
+        parameter sets (BiVine-KEM-128: 476,689 B = 465.5 KB).
     2B. Exact Pareto Frontier Search over ALL unstructured parameters (q, o, n >= 3o, K <= v, r_E)
         subject to ALL known attacks (Support-Minors b=1..5 + hybrid, Multi-Row Annihilator
         Rank-Drop for K < v, Combinatorial Kernel, Kipnis-Shamir, Bipartite Wedge/Schur,

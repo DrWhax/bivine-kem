@@ -11,6 +11,13 @@
 
 #![allow(clippy::too_many_arguments)]
 
+pub mod decaps_refinement;
+pub use decaps_refinement::{
+    ct_decaps_fo_finalize_verified, ct_decaps_masked3_select_ss_verified, ct_dot_slice_verified,
+    ct_eq_slice_verified, ct_project_y_verified, ct_select_slice_verified, fold16_mod250_verified,
+    fold16_mod251_verified, independent_selector_fault_check_verified, keyed_poison3_verified,
+};
+
 inlean::lean!(r#"
 /-- Constant-time canonical F_251 addition matching `bivine_kem::field::Fp::add`. -/
 @[export fp_add_verified]
