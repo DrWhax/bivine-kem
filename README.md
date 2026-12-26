@@ -9,9 +9,9 @@ This repository resolves open problems from [Crypto Note 000067 (*Oil and Vinega
 | [SPEC.md](SPEC.md) | Byte-level FIPS-203-style wire specification for `BipOV-KEM v2` & `BipOV-PKE v2` (field encoding, parameter table, domain separation registry, exact XOF sampling, wire layouts, pseudocode, and normative KAT vectors). |
 | [paper/main.md](paper/main.md) | Full research paper: Secret Subspace audit, two novel attacks, Post-Quantum & tightened Note 000067 theorems, standalone `BipOV-KEM`/`BipOV-PKE` specification & security proofs, and candid assessment of Oil-and-Vinegar's fundamental limits. |
 | [paper/proofs/qrom_fo_and_s2d.md](paper/proofs/qrom_fo_and_s2d.md) | Concrete QROM $\mathsf{FO}^{\not\perp}$ IND-CCA2 bound (injectivity + DFR + O2H at $q = 2^{64}$), Single-Stage Transpose-Free Bipartite Search-to-Decision Theorem, and Exact $v = 0$ Rank-1 Hybrid Transition Theorem + $\Omega(q^d)$ Codimension-$d$ Barrier. |
-| [crates/bipov-kem/](crates/bipov-kem/) | Zero-dependency `#![no_std] + alloc` standalone Rust implementation (zero C FFI) of `BipOV-KEM v2` (`128/192/256`, hardened `r_E = 38/58/79`) and `BipOV-PKE` over $\mathbb{F}_{251}$: pure single-matrix ciphertext $C$, OS CSPRNG, `#[must_use]` / non-`Clone` `SecretKey` & zeroizing `SharedSecret`, optional `parallel` feature + `set_max_threads()`, pre-expanded key caches, 4-way AVX2 `Shake128x4` / 2-way ARMv8.2 SHA3 `Shake128x2`, ARM64 NEON + x86_64 AVX2 SIMD, **full end-to-end 1st-order DPA-masked (2-share ISW RREF, consistent dummy `ct_solve_masked_rhs`, bitsliced mod-251 A2B, `MaskedShake256`, Goubin+Kogge-Stone `b2a_u64_mod251`, masked FO Pass 2 & `SecMux_32`) & 4-layer DFA-hardened `decaps_masked_dfa`**, KATs, fuzz/stress tests, `dudect`, and `0`-division ASM audit. |
+| [crates/bipov-kem/](crates/bipov-kem/) | Zero-dependency `#![no_std] + alloc` standalone Rust implementation (zero C FFI) of `BipOV-KEM v2` (`128/192/256`, hardened `r_E = 38/59/79`) and `BipOV-PKE` over $\mathbb{F}_{251}$: pure single-matrix ciphertext $C$, OS CSPRNG, `#[must_use]` / non-`Clone` `SecretKey` & zeroizing `SharedSecret`, optional `parallel` feature + `set_max_threads()`, pre-expanded key caches, 4-way AVX2 `Shake128x4` / 2-way ARMv8.2 SHA3 `Shake128x2`, ARM64 NEON + x86_64 AVX2 SIMD, **EAL5/6-ready (`AVA_VAN.5` software layer) 2nd-order (3-share, $2$-SNI) DPA-masked, division-free Fisher–Yates loop-shuffled, triple-encoded De Morgan FO & 3-share infective-CFI `decaps_masked_dfa`**, single/double/stage-skip FI suite, 1st+2nd-order bivariate HW TVLA, KATs, fuzz/stress tests, `dudect`, and `0`-division ASM audit. |
 | [crates/bipov-inlean/](crates/bipov-inlean/) | Companion **`inlean 0.2.3`** Rust $\leftrightarrow$ Lean 4 (`v4.36.0`) compile-time verified crate proving **17 `bipov-kem` primitives** directly inside `inlean::lean!` with vendored `.inlean/` offline builds (`INLEAN_OFFLINE=1`). |
-| [lean/](lean/) | Self-contained Lean 4 (`v4.35.0`) formalization (`BipOVProof`) proving **75 theorems across 15 modules** with zero `sorry` and zero custom axioms — including inductive 1-SNI ISW/Boolean/A2B/B2A probing security (`MaskedProbingSecurity`), concrete finite-`PMF` game-hopping (`ConcreteGameHopping`), and first-principles sharp factor-2 QROM O2H wired into `QROMFO` (`QuantumO2H` $\to$ `QROMFO`). |
+| [lean/](lean/) | Self-contained Lean 4 (`v4.35.0`) formalization (`BipOVProof`) proving **79 theorems across 15 modules** with zero `sorry` and zero custom axioms — including 1st- and 2nd-order ($2$-SNI, 3-share) ISW/Boolean/A2B/B2A probing security & triple-encoded infective-CFI fault soundness (`MaskedProbingSecurity`), concrete finite-`PMF` game-hopping (`ConcreteGameHopping`), and first-principles sharp factor-2 QROM O2H wired into `QROMFO` (`QuantumO2H` $\to$ `QROMFO`). |
 | [analysis/security_estimator.py](analysis/security_estimator.py) | Reproducible classical & post-quantum security estimator (Support Minors $b=1\dots5$ + hybrid Grover, Kernel, Kipnis–Shamir, Intersection, Rectangular MinRank, Wedge/Schur–Macaulay, Bilinear Dual). |
 | [analysis/cryptanalysis_suite.py](analysis/cryptanalysis_suite.py) | Empirical verification of 6 cryptanalytic theorems & invariants (Intersection transition at $r=3$, Schur-complement determinant attack on $\rho=1$, Bilinear Dual Attack threshold, Support-Minors $b=1$ & $b=2$ Macaulay rank parity, and dual-branch DFR). |
 | [analysis/advanced_cryptanalysis.py](analysis/advanced_cryptanalysis.py) | Advanced audit suite: $b=3$ Support-Minors parity, empirical Bipartite vs. Alternating exterior/Schur–Macaulay contraction ($15 \to 225$), multi-ciphertext correlation audit, and NIST `MAXDEPTH` physical quantum gate estimates. |
@@ -29,7 +29,7 @@ This repository resolves open problems from [Crypto Note 000067 (*Oil and Vinega
 | [analysis/differential_test.py](analysis/differential_test.py) | Independent Python reference implementation for bit-exact differential testing against the Rust crate. |
 | [scripts/audit_asm.py](scripts/audit_asm.py) | Automated division-free (`0 div/idiv/udiv/sdiv`) & SIMD (NEON/AVX2) assembly audit gate run in CI. |
 | [analysis/revlex_sm_optimizer.py](analysis/revlex_sm_optimizer.py) & `analysis/redteam_attacks_*.py` | 50-attack red-team campaign (Waves 1–6): Double-KKM Support-Minors, Block-Lanczos & asymmetric Block-Wiedemann, Koszul/Derksen–Makam/Burnside/Jordan/cross-ratio/biclique `Dec-BipSS` invariants ($r=2$ broken, $r=3$ parity), lattice audit, and CHES Attack-41 DPA discovery + patched 1,000-trace TVLA (`|t|=1.82`). |
-| [.github/workflows/ci.yml](.github/workflows/ci.yml) | Automated CI: Rust feature-matrix clippy (`parallel`, `std`, `no_std`, `wasm32`), release tests, ASM audit, KAT & challenge checks, offline `bipov-inlean` (17 primitives), Lean 4 `lake build` (75 theorems), and Python differential/cryptanalysis checks. |
+| [.github/workflows/ci.yml](.github/workflows/ci.yml) | Automated CI: Rust feature-matrix clippy (`parallel`, `std`, `no_std`, `wasm32`), release tests, ASM audit, KAT & challenge checks, offline `bipov-inlean` (17 primitives), Lean 4 `lake build` (79 theorems), and Python differential/cryptanalysis checks. |
 
 ## Quickstart & Verification
 
@@ -49,7 +49,7 @@ python3 ../../scripts/audit_asm.py
 cd ../bipov-inlean
 INLEAN_OFFLINE=1 cargo test --release
 
-# 2. Verify all 75 Lean 4 theorems and audit axioms (zero sorry, zero custom axioms)
+# 2. Verify all 79 Lean 4 theorems and audit axioms (zero sorry, zero custom axioms)
 cd ../../lean
 lake build
 
@@ -65,10 +65,10 @@ python3 mosaic_tightening.py
 python3 differential_test.py
 ```
 
-## Headline Results (Standalone `BipOV-KEM v2`, $\mathbb{F}_{251}$, Zero Structure, Hardened $r_E = 38/58/79$, Double-KKM + Block-Lanczos Bounds)
+## Headline Results (Standalone `BipOV-KEM v2`, $\mathbb{F}_{251}$, Zero Structure, Hardened $r_E = 38/59/79$, Double-KKM + Stacked-$\mathbf{W}_{\bar{S}}$ Bounds)
 
-| Parameter Set | NIST Level | Conservative PQ Security | DFR | Compressed PK | Ciphertext | KeyGen (Multi-Core) | Encaps (Stream / Pre-Exp) | Oblivious CT Decaps (Stream / Pre-Exp) | Full-Masked FO DPA+DFA Decaps (Stream / Pre-Exp) |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `BipOV-KEM-128` | 1 | **132.5 bits** *(139.0 std)* | $< 2^{-143.5}$ | **181.9 KB** | **18.6 KB** | **2.46 ms** | **1.06 ms** / **0.29 ms** | **2.73 ms** / **2.15 ms** | **21.92 ms** / **21.69 ms** |
-| `BipOV-KEM-192` | 3 | **193.1 bits** *(200.2 std)* | $< 2^{-175.4}$ | **596.1 KB** | **40.6 KB** | **5.80 ms** | **2.56 ms** / **0.81 ms** | **6.84 ms** / **5.91 ms** | **51.76 ms** / **52.13 ms** |
-| `BipOV-KEM-256` | 5 | **259.7 bits** *(267.2 std)* | $< 2^{-191.3}$ | **1,423.9 KB** | **71.2 KB** | **10.79 ms** | **4.96 ms** / **1.74 ms** | **13.59 ms** / **12.94 ms** | **101.28 ms** / **103.41 ms** |
+| Parameter Set | NIST Level | ADWXXZ-25 `1M` BW / Double-KKM `cons` | DFR | Compressed PK | Ciphertext | KeyGen (Multi-Core) | Encaps (Stream / Pre-Exp) | Oblivious CT Decaps (Stream / Pre-Exp) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `BipOV-KEM-128` | 1 | **132.1** / **132.5 bits** *(139.0 std)* | $< 2^{-143.5}$ | **181.9 KB** | **18.6 KB** | **2.46 ms** | **1.06 ms** / **0.29 ms** | **2.73 ms** / **2.15 ms** |
+| `BipOV-KEM-192` | 3 | **195.9** / **196.2 bits** *(203.3 std)* | $< 2^{-159.4}$ | **596.1 KB** | **40.6 KB** | **5.80 ms** | **2.56 ms** / **0.81 ms** | **6.84 ms** / **5.91 ms** |
+| `BipOV-KEM-256` | 5 | **259.4** / **259.7 bits** *(267.2 std)* | $< 2^{-191.3}$ | **1,423.9 KB** | **71.2 KB** | **10.79 ms** | **4.96 ms** / **1.74 ms** | **13.59 ms** / **12.94 ms** |

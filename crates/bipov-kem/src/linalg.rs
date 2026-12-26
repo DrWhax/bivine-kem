@@ -539,6 +539,90 @@ impl Matrix {
         (x0, x1, full_rank_mask)
     }
 
+    /// 100% branchless, constant-time overdetermined linear solver for `A * x = b0 + b1 + b2`
+    /// (`m x k`, `m >= k`) preserving full 3-share (2nd-order) separation across `(b0, b1, b2)`
+    /// without ever recombining any pair of RHS shares or performing a redundant-row consistency check.
+    ///
+    /// Returns `([x0, x1, x2], full_rank_mask)` where `x0 + x1 + x2 == x` whenever consistent.
+    pub fn ct_solve_masked_rhs_3share(
+        a_in: &Matrix,
+        b0_in: &[Fp],
+        b1_in: &[Fp],
+        b2_in: &[Fp],
+    ) -> ([Vec<Fp>; 3], u8) {
+        let m = a_in.rows;
+        let k = a_in.cols;
+        assert_eq!(m, b0_in.len());
+        assert_eq!(m, b1_in.len());
+        assert_eq!(m, b2_in.len());
+        assert!(m >= k);
+
+        let mut a = a_in.clone();
+        let mut b0 = b0_in.to_vec();
+        let mut b1 = b1_in.to_vec();
+        let mut b2 = b2_in.to_vec();
+        let mut full_rank_mask: u8 = 0xFF;
+        let mut piv_buf = vec![Fp::ZERO; k];
+
+        for c in 0..k {
+            let mut found_mask: u8 = 0;
+            for i in c..m {
+                let nz = a.get(i, c).ct_is_nonzero_mask();
+                let swap_m = (!found_mask) & nz;
+                a.ct_cswap_rows(c, i, swap_m);
+                if c != i {
+                    let b0_c = b0[c];
+                    let b0_i = b0[i];
+                    b0[c] = core::hint::black_box(Fp::ct_select(b0_i, b0_c, swap_m));
+                    b0[i] = core::hint::black_box(Fp::ct_select(b0_c, b0_i, swap_m));
+                    let b1_c = b1[c];
+                    let b1_i = b1[i];
+                    b1[c] = core::hint::black_box(Fp::ct_select(b1_i, b1_c, swap_m));
+                    b1[i] = core::hint::black_box(Fp::ct_select(b1_c, b1_i, swap_m));
+                    let b2_c = b2[c];
+                    let b2_i = b2[i];
+                    b2[c] = core::hint::black_box(Fp::ct_select(b2_i, b2_c, swap_m));
+                    b2[i] = core::hint::black_box(Fp::ct_select(b2_c, b2_i, swap_m));
+                }
+                found_mask |= nz;
+            }
+            full_rank_mask &= found_mask;
+
+            let inv = a.get(c, c).inv();
+            let piv_slice = a.row_mut(c);
+            for j in c..k {
+                piv_slice[j] = piv_slice[j] * inv;
+            }
+            piv_buf[c..k].copy_from_slice(&piv_slice[c..k]);
+            let p_b0 = core::hint::black_box(b0[c] * inv);
+            b0[c] = p_b0;
+            let p_b1 = core::hint::black_box(b1[c] * inv);
+            b1[c] = p_b1;
+            let p_b2 = core::hint::black_box(b2[c] * inv);
+            b2[c] = p_b2;
+
+            for i in 0..m {
+                if i != c {
+                    let factor = a.get(i, c);
+                    ct_row_elim(&mut a.row_mut(i)[c..k], factor, &piv_buf[c..k]);
+                    b0[i] = core::hint::black_box(b0[i] - factor * p_b0);
+                    b1[i] = core::hint::black_box(b1[i] - factor * p_b1);
+                    b2[i] = core::hint::black_box(b2[i] - factor * p_b2);
+                }
+            }
+        }
+
+        let x0 = b0[..k].to_vec();
+        let x1 = b1[..k].to_vec();
+        let x2 = b2[..k].to_vec();
+        a.zeroize();
+        zeroize_fp(&mut b0);
+        zeroize_fp(&mut b1);
+        zeroize_fp(&mut b2);
+        zeroize_fp(&mut piv_buf);
+        ([x0, x1, x2], full_rank_mask)
+    }
+
     /// 100% branchless, constant-time check that `self` (`m x k`, `m >= k`) has full column rank `k`.
     /// Returns `0xFF` iff `rank(self) == k`, and `0x00` otherwise.
     pub fn ct_has_full_col_rank(&self) -> u8 {

@@ -114,11 +114,11 @@ const LADDER: [ChallengeTier; 11] = [
     },
     ChallengeTier {
         params: Params::BIPOV_192,
-        pq_bits: "193.7",
-        sm_regime: "Double-KKM b=4 (n'_eff=83.93)",
+        pq_bits: "196.2",
+        sm_regime: "Double-KKM b=5 (n'_eff=83.00)",
         wedge_bits: "236.6",
-        dfr_bits: "2^-175",
-        status: "OPEN (Production v2 NIST Level 3)",
+        dfr_bits: "2^-159",
+        status: "OPEN (Production v2 NIST Level 3, rE=59)",
     },
     ChallengeTier {
         params: Params::BIPOV_256,

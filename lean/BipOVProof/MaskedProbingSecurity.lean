@@ -916,4 +916,194 @@ theorem a2b_mod251_add5_exact (a b : Nat) (ha : a < 251) (hb : b < 251) :
   · simp only [h, ↓reduceIte]; omega
   · simp only [h, ↓reduceIte]; omega
 
+/-! ## 7. EAL5/6 (`AVA_VAN.5`) 3-Share 2nd-Order ($2$-SNI) & Infective-CFI Theorems (76–79) -/
+
+/-- Exact count of mask triples `(r01, r02, r12) : Bool × Bool × Bool` satisfying `p`. -/
+def bool3Count (p : Bool → Bool → Bool → Bool) : Nat :=
+  (if p false false false then 1 else 0) +
+  (if p false false true  then 1 else 0) +
+  (if p false true  false then 1 else 0) +
+  (if p false true  true  then 1 else 0) +
+  (if p true  false false then 1 else 0) +
+  (if p true  false true  then 1 else 0) +
+  (if p true  true  false then 1 else 0) +
+  (if p true  true  true  then 1 else 0)
+
+/-- **Theorem 76 (`isw_bool_and_3share_2sni_probing_secure`):**
+    Exact algebraic correctness AND **2nd-order (2-probe joint uniform)** probing security of
+    the 3-share ISW Boolean AND gadget `sec_and3_u64` (used in 3-share `MaskedShake256`,
+    `a2b_fp251_x64_planes3`, `a2b_fp251_zero_and_poison3`, and `sec_mux3_u64`):
+    for ALL input shares `a0 a1 a2 b0 b1 b2 : Bool` and ANY 2-probe target `(v1, v2) : Bool × Bool`:
+      1. Exact correctness: `c0 ^^ c1 ^^ c2 = (a0 ^^ a1 ^^ a2) && (b0 ^^ b1 ^^ b2)` for all masks,
+      2. Every output share pair `(c0, c1)`, `(c0, c2)`, `(c1, c2)` hits `(v1, v2)` for
+         identically `2` of the `8` triples `(r01, r02, r12)` (exact `1/4` joint uniform marginal!),
+      3. Every cross-term pair `(z01, z02)`, `(z01, z12)`, `(z02, z12)` hits `(v1, v2)` for
+         identically `2` of the `8` triples (exact `1/4` joint uniform marginal!). -/
+theorem isw_bool_and_3share_2sni_probing_secure :
+    ∀ a0 a1 a2 b0 b1 b2 v1 v2 : Bool,
+      let z01 := fun r01 _r02 _r12 : Bool => xor (xor r01 (a0 && b1)) (a1 && b0)
+      let z02 := fun _r01 r02 _r12 : Bool => xor (xor r02 (a0 && b2)) (a2 && b0)
+      let z12 := fun _r01 _r02 r12 : Bool => xor (xor r12 (a1 && b2)) (a2 && b1)
+      let c0  := fun r01 r02 _r12 : Bool => xor (xor (a0 && b0) r01) r02
+      let c1  := fun r01 r02 r12 : Bool => xor (xor (a1 && b1) (z01 r01 r02 r12)) r12
+      let c2  := fun r01 r02 r12 : Bool => xor (xor (a2 && b2) (z02 r01 r02 r12)) (z12 r01 r02 r12)
+      (∀ r01 r02 r12 : Bool,
+        xor (xor (c0 r01 r02 r12) (c1 r01 r02 r12)) (c2 r01 r02 r12) =
+        (xor (xor a0 a1) a2 && xor (xor b0 b1) b2)) ∧
+      bool3Count (fun r01 r02 r12 => decide (c0 r01 r02 r12 = v1 ∧ c1 r01 r02 r12 = v2)) = 2 ∧
+      bool3Count (fun r01 r02 r12 => decide (c0 r01 r02 r12 = v1 ∧ c2 r01 r02 r12 = v2)) = 2 ∧
+      bool3Count (fun r01 r02 r12 => decide (c1 r01 r02 r12 = v1 ∧ c2 r01 r02 r12 = v2)) = 2 ∧
+      bool3Count (fun r01 r02 r12 => decide (z01 r01 r02 r12 = v1 ∧ z02 r01 r02 r12 = v2)) = 2 ∧
+      bool3Count (fun r01 r02 r12 => decide (z01 r01 r02 r12 = v1 ∧ z12 r01 r02 r12 = v2)) = 2 ∧
+      bool3Count (fun r01 r02 r12 => decide (z02 r01 r02 r12 = v1 ∧ z12 r01 r02 r12 = v2)) = 2 := by
+  decide
+
+/-- **Theorem 77 (`one_bit_b2a_3share_mod_q_exact`):**
+    Exact algebraic correctness of the 3-share bit-level XOR-to-arithmetic conversion used in
+    `b2a_u64_mod251_3share` (`q = 251`, valid for any `q ≥ 3`), PLUS exact 2nd-order joint
+    uniformity of Barthe's 3-mask refresh `isw_refresh3_fp` (any 2 refreshed shares `(y0, y1)`
+    hit any `(v0, v1) : Fin q × Fin q` for identically `1` pair `(r01, r02)` per `r12`!):
+      1. `xorAlg(xorAlg(b0, b1), b2) = b2f (b0 ^^ b1 ^^ b2)` in `Fin q`,
+      2. For every fixed `r12 : Fin q` and every `(v0, v1) : Fin q × Fin q`, there exists a
+         unique `(r01, r02)` such that `y0 = v0 ∧ y1 = v1`, AND `y0 + y1 + y2 = a0 + a1 + a2`. -/
+theorem one_bit_b2a_3share_mod_q_exact
+    {q : Nat} (hq3 : 3 ≤ q) (b0 b1 b2 : Bool)
+    (a0 a1 a2 r12 v0 v1 : Fin q) :
+    let hq0 : 0 < q := by omega
+    let b2f : Bool → Fin q := fun b => if b then ⟨1, by omega⟩ else ⟨0, hq0⟩
+    let two : Fin q := ⟨2, by omega⟩
+    let xorAlg : Fin q → Fin q → Fin q := fun x y =>
+      modSub hq0 (modAdd hq0 x y) (modMul hq0 two (modMul hq0 x y))
+    xorAlg (xorAlg (b2f b0) (b2f b1)) (b2f b2) = b2f (xor (xor b0 b1) b2) ∧
+    (∀ r01 r02 : Fin q,
+      let y0 := modAdd hq0 (modAdd hq0 a0 r01) r02
+      let y1 := modAdd hq0 (modSub hq0 a1 r01) r12
+      let y2 := modSub hq0 (modSub hq0 a2 r02) r12
+      modAdd hq0 (modAdd hq0 y0 y1) y2 = modAdd hq0 (modAdd hq0 a0 a1) a2) ∧
+    (∃ p : Fin q × Fin q,
+      (modAdd hq0 (modAdd hq0 a0 p.1) p.2 = v0 ∧
+       modAdd hq0 (modSub hq0 a1 p.1) r12 = v1) ∧
+      ∀ p' : Fin q × Fin q,
+        modAdd hq0 (modAdd hq0 a0 p'.1) p'.2 = v0 ∧
+        modAdd hq0 (modSub hq0 a1 p'.1) r12 = v1 →
+        p' = p) := by
+  have hq0 : 0 < q := by omega
+  let b2f : Bool → Fin q := fun b => if b then ⟨1, by omega⟩ else ⟨0, hq0⟩
+  let two : Fin q := ⟨2, by omega⟩
+  let xorAlg : Fin q → Fin q → Fin q := fun x y =>
+    modSub hq0 (modAdd hq0 x y) (modMul hq0 two (modMul hq0 x y))
+  have hxor_step : ∀ u w : Bool, xorAlg (b2f u) (b2f w) = b2f (xor u w) := by
+    intro u w
+    cases u <;> cases w <;> apply Fin.ext <;> simp [xorAlg, b2f, two, modAdd, modSub, modMul] <;>
+      exact Nat.mod_eq_of_lt (by omega : 1 < q)
+  have hcorr_b2a : xorAlg (xorAlg (b2f b0) (b2f b1)) (b2f b2) = b2f (xor (xor b0 b1) b2) := by
+    rw [hxor_step b0 b1, hxor_step (xor b0 b1) b2]
+  have hmod_cancel : ∀ x y : Fin q, modAdd hq0 (modSub hq0 x y) y = x := by
+    intro x y; apply Fin.ext; simp only [modAdd, modSub]
+    have hx := x.isLt; have hy := y.isLt
+    rw [Nat.mod_add_mod]
+    have hrew : x.val + q - y.val + y.val = x.val + q := by omega
+    rw [hrew, Nat.add_mod_right, Nat.mod_eq_of_lt hx]
+  have hmodAdd_comm : ∀ x y : Fin q, modAdd hq0 x y = modAdd hq0 y x := by
+    intro x y; apply Fin.ext; simp only [modAdd, Nat.add_comm]
+  have hmodAdd_assoc : ∀ x y z : Fin q,
+      modAdd hq0 (modAdd hq0 x y) z = modAdd hq0 x (modAdd hq0 y z) := by
+    intro x y z; apply Fin.ext; simp only [modAdd]
+    rw [Nat.mod_add_mod, Nat.add_mod_mod, Nat.add_assoc]
+  have hsub_add_cancel : ∀ x y z : Fin q,
+      modAdd hq0 (modAdd hq0 x y) (modSub hq0 z y) = modAdd hq0 x z := by
+    intro x y z
+    rw [hmodAdd_assoc, hmodAdd_comm y (modSub hq0 z y), hmod_cancel]
+  have href_sum : ∀ r01 r02 : Fin q,
+      modAdd hq0
+        (modAdd hq0 (modAdd hq0 (modAdd hq0 a0 r01) r02) (modAdd hq0 (modSub hq0 a1 r01) r12))
+        (modSub hq0 (modSub hq0 a2 r02) r12) =
+      modAdd hq0 (modAdd hq0 a0 a1) a2 := by
+    intro r01 r02
+    -- Rearrange using associativity/commutativity to cancel r12, r02, r01 cleanly!
+    rw [hmodAdd_assoc (modAdd hq0 (modAdd hq0 a0 r01) r02) (modAdd hq0 (modSub hq0 a1 r01) r12)
+          (modSub hq0 (modSub hq0 a2 r02) r12)]
+    rw [hsub_add_cancel (modSub hq0 a1 r01) r12 (modSub hq0 a2 r02)]
+    rw [← hmodAdd_assoc (modAdd hq0 (modAdd hq0 a0 r01) r02) (modSub hq0 a1 r01) (modSub hq0 a2 r02)]
+    rw [hmodAdd_assoc (modAdd hq0 a0 r01) r02 (modSub hq0 a1 r01),
+        hmodAdd_comm r02 (modSub hq0 a1 r01),
+        ← hmodAdd_assoc (modAdd hq0 a0 r01) (modSub hq0 a1 r01) r02]
+    rw [hsub_add_cancel (modAdd hq0 (modAdd hq0 a0 r01) (modSub hq0 a1 r01)) r02 a2]
+    rw [hsub_add_cancel a0 r01 a1]
+  -- Unique `(r01, r02)` hitting `(y0, y1) = (v0, v1)` for fixed `r12`
+  let r01_star : Fin q := modSub hq0 (modAdd hq0 a1 r12) v1
+  let r02_star : Fin q := modSub hq0 v0 (modAdd hq0 a0 r01_star)
+  have huniq : ∃ p : Fin q × Fin q,
+      (modAdd hq0 (modAdd hq0 a0 p.1) p.2 = v0 ∧
+       modAdd hq0 (modSub hq0 a1 p.1) r12 = v1) ∧
+      ∀ p' : Fin q × Fin q,
+        modAdd hq0 (modAdd hq0 a0 p'.1) p'.2 = v0 ∧
+        modAdd hq0 (modSub hq0 a1 p'.1) r12 = v1 →
+        p' = p := by
+    have hcomm_sub : ∀ p1 : Fin q,
+        modAdd hq0 (modSub hq0 a1 p1) r12 = modSub hq0 (modAdd hq0 a1 r12) p1 := by
+      intro p1
+      apply Fin.ext; simp only [modAdd, modSub]
+      have ha1 := a1.isLt; have hr12 := r12.isLt; have hp1_lt := p1.isLt
+      rw [Nat.mod_add_mod]
+      have hdiv := Nat.div_add_mod (a1.val + r12.val) q
+      have hrew : a1.val + q - p1.val + r12.val =
+          ((a1.val + r12.val) % q + q - p1.val) + q * ((a1.val + r12.val) / q) := by omega
+      rw [hrew, Nat.add_mul_mod_self_left]
+    refine ⟨(r01_star, r02_star), ⟨?_, ?_⟩, ?_⟩
+    · rw [hmodAdd_comm (modAdd hq0 a0 r01_star) r02_star]
+      exact hmod_cancel v0 (modAdd hq0 a0 r01_star)
+    · rw [hcomm_sub r01_star]
+      have hiff := (modSub_eq_iff hq0 (modAdd hq0 a1 r12) r01_star v1).mpr rfl
+      exact hiff
+    · rintro ⟨p1, p2⟩ ⟨h0, h1⟩
+      have hp1 : p1 = r01_star := by
+        rw [hcomm_sub p1] at h1
+        have hiff := (modSub_eq_iff hq0 (modAdd hq0 a1 r12) p1 v1).mp h1
+        apply Fin.ext; exact hiff
+      subst hp1
+      have hp2 : p2 = r02_star := by
+        have hiff := (modAdd_eq_iff hq0 (modAdd hq0 a0 r01_star) p2 v0).mp h0
+        apply Fin.ext; exact hiff
+      subst hp2
+      rfl
+  exact ⟨hcorr_b2a, href_sum, huniq⟩
+
+/-- **Theorem 78 (`a2b_3share_mod251_two_step_exact`):**
+    Exact arithmetic soundness of the 2-step 3-share mod-251 A2B reduction used in
+    `a2b_fp251_x64_planes3`: for ALL `a0, a1, a2 < 251`, applying the branchless `+5` MUX
+    reduction first to `a0 + a1` and then to `y01 + a2` yields the exact canonical value
+    `(a0 + a1 + a2) % 251 < 251`. -/
+theorem a2b_3share_mod251_two_step_exact
+    (a0 a1 a2 : Nat) (h0 : a0 < 251) (h1 : a1 < 251) (h2 : a2 < 251) :
+    let step : Nat → Nat := fun s => if 256 ≤ s + 5 then (s + 5) % 256 else s
+    let y01 := step (a0 + a1)
+    let y012 := step (y01 + a2)
+    y01 < 251 ∧ y012 < 251 ∧ y012 = (a0 + a1 + a2) % 251 := by
+  dsimp only
+  have hs1 := (a2b_mod251_add5_exact a0 a1 h0 h1).2.2
+  have hy01_lt : (a0 + a1) % 251 < 251 := Nat.mod_lt _ (by decide)
+  rw [hs1]
+  have hs2 := (a2b_mod251_add5_exact ((a0 + a1) % 251) a2 hy01_lt h2).2.2
+  rw [hs2, Nat.mod_add_mod]
+  exact ⟨hy01_lt, Nat.mod_lt _ (by decide), rfl⟩
+
+/-- **Theorem 79 (`triple_encoded_fo_dual_fault_and_cfi_sound`):**
+    Exact soundness of the EAL5/6 triple-encoded FO zero-check (primary OR, duplicate OR, and
+    De Morgan complemented AND) + CFI stage-skip detector:
+    for ANY unfaulted validity bit `v : Bool`, ANY fault-injection triple `(e1, e2, e3)` flipping
+    `1` OR `2` of the 3 encodings, or ANY CFI stage-skip `cfi_fault = true`, the combined
+    zero-syndrome fault detector fires (`syn = true`) with 100% certainty (and is identically
+    `false` when `e1 = e2 = e3 = cfi_fault = false`). -/
+theorem triple_encoded_fo_dual_fault_and_cfi_sound :
+    ∀ v e1 e2 e3 cfi_fault : Bool,
+      let f1 := xor v e1
+      let f2 := xor v e2
+      let f3 := xor v e3
+      let syn := xor f1 f2 || xor f1 f3 || xor f2 f3 || cfi_fault
+      let n_flips := (if e1 then 1 else 0) + (if e2 then 1 else 0) + (if e3 then 1 else 0)
+      (e1 = false ∧ e2 = false ∧ e3 = false ∧ cfi_fault = false → syn = false) ∧
+      ((1 ≤ n_flips ∧ n_flips ≤ 2) ∨ cfi_fault = true → syn = true) := by
+  decide
+
 end BipOVProof

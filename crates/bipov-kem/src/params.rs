@@ -41,15 +41,15 @@ impl Params {
         r_e: 38,
     };
 
-    /// NIST Security Level 3 (Compact v2: 596.1 KB PK, 40.6 KB CT, 193.7b Double-KKM cons /
-    /// 200.8b std PQ, DFR < 2^-175, Annih = 355.7b, KernQ = 251.0b, KS-Q = 292.5b, WedgeBip = 236.6b).
+    /// NIST Security Level 3 (Compact v2 hardened r_E=59: 596.1 KB PK, 40.6 KB CT, 196.2b Double-KKM
+    /// cons / 203.3b std PQ, 195.9b ADWXXZ-25 1M BW, DFR < 2^-159, Annih = 355.7b, KernQ = 251.0b).
     pub const BIPOV_192: Self = Self {
         name: "BipOV-KEM-192",
         id: 3,
         o: 68,
         n: 204,
         k: 132,
-        r_e: 58,
+        r_e: 59,
     };
 
     /// NIST Security Level 5 (Compact v2 hardened r_E=79: 1423.9 KB PK, 71.2 KB CT, 260.3b Double-KKM
@@ -82,12 +82,12 @@ impl Params {
             return false;
         }
         let Some(vo) = v.checked_mul(self.o) else { return false };
-        let Some(vo4) = vo.checked_mul(4) else { return false };
+        let Some(vo6) = vo.checked_mul(6) else { return false };
         let Some(kv2) = v.checked_mul(8) else { return false };
-        let Some(ko4) = self.o.checked_mul(16) else { return false };
-        let Some(t1) = vo4.checked_add(129) else { return false };
+        let Some(ko6) = self.o.checked_mul(24) else { return false };
+        let Some(t1) = vo6.checked_add(161) else { return false };
         let Some(t2) = t1.checked_add(kv2) else { return false };
-        let Some(t3) = t2.checked_add(ko4) else { return false };
+        let Some(t3) = t2.checked_add(ko6) else { return false };
         t3.checked_add(pk).is_some()
     }
 
@@ -116,14 +116,15 @@ impl Params {
 
     #[inline]
     pub const fn masked_sk_bytes(&self) -> usize {
-        // 1B param id + 4*(v*o) (s_l0, s_l1, s_r0, s_r1) + 64B (s_rej0, s_rej1)
-        // + 2*(4*v) (mac_a_l, mac_a_r) + 4*(4*o) (mac_t_l0, mac_t_l1, mac_t_r0, mac_t_r1)
+        // 3-share 2nd-order (2-SNI) MaskedSecretKey layout:
+        // 1B param id + 6*(v*o) (s_l0..2, s_r0..2) + 96B (s_rej0..2)
+        // + 2*(4*v) (mac_a_l, mac_a_r) + 6*(4*o) (mac_t_l0..2, mac_t_r0..2)
         // + 32B (mac_a_commit) + 32B (s_rej_commit) + pk_bytes
         let k_mac = 4;
-        1 + 4 * self.v() * self.o
-            + 64
+        1 + 6 * self.v() * self.o
+            + 96
             + 2 * k_mac * self.v()
-            + 4 * k_mac * self.o
+            + 6 * k_mac * self.o
             + 32
             + 32
             + self.pk_bytes()

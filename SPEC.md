@@ -24,18 +24,18 @@ All production tiers satisfy $r = n / o = 3$, $v = n - o = 2o$, even $K \le v$ (
 
 | Parameter Set | `id` (`u8`) | $o$ | $n$ | $v$ | $K$ | $r_E$ | `pk_bytes` | `sk_bytes` | `masked_sk_bytes` | `ct_bytes` | DFR | Min PQ (Cons / Std) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **`BipOV-Toy`** *(test only)* | `0x00` | 10 | 30 | 20 | 20 | 6 | 2,033 B | 2,466 B | 3,282 B | 900 B | $< 2^{-79.7}$ | 30.7 / 35.1 bits *(INSECURE)* |
-| **`BipOV-KEM-128`** (L1) | `0x01` | 46 | 138 | 92 | 88 | 38 | 186,241 B *(181.9 KB)* | 194,738 B | 204,770 B | 19,044 B *(18.6 KB)* | $< 2^{-143.5}$ | **132.5** / 139.0 bits |
-| **`BipOV-KEM-192`** (L3) | `0x03` | 68 | 204 | 136 | 132 | 58 | 610,401 B *(596.1 KB)* | 628,930 B | 649,698 B | 41,616 B *(40.6 KB)* | $< 2^{-175.4}$ | **193.1** / 200.2 bits |
-| **`BipOV-KEM-256`** (L5) | `0x05` | 90 | 270 | 180 | 180 | 79 | 1,458,033 B *(1,423.9 KB)* | 1,490,466 B | 1,525,842 B | 72,900 B *(71.2 KB)* | $< 2^{-191.3}$ | **259.7** / 267.2 bits |
+| **`BipOV-Toy`** *(test only)* | `0x00` | 10 | 30 | 20 | 20 | 6 | 2,033 B | 2,466 B | 3,794 B | 900 B | $< 2^{-79.7}$ | 30.7 / 35.1 bits *(INSECURE)* |
+| **`BipOV-KEM-128`** (L1) | `0x01` | 46 | 138 | 92 | 88 | 38 | 186,241 B *(181.9 KB)* | 194,738 B | 213,634 B | 19,044 B *(18.6 KB)* | $< 2^{-143.5}$ | **132.5** / 139.0 bits |
+| **`BipOV-KEM-192`** (L3) | `0x03` | 68 | 204 | 136 | 132 | 59 | 610,401 B *(596.1 KB)* | 628,930 B | 668,770 B | 41,616 B *(40.6 KB)* | $< 2^{-159.4}$ | **196.2** / 203.3 bits |
+| **`BipOV-KEM-256`** (L5) | `0x05` | 90 | 270 | 180 | 180 | 79 | 1,458,033 B *(1,423.9 KB)* | 1,490,466 B | 1,558,994 B | 72,900 B *(71.2 KB)* | $< 2^{-191.3}$ | **259.7** / 267.2 bits |
 
-*Min PQ bounds reflect Double-KKM Support-Minors + Block-Lanczos ($2M$ SpMVs), the tightest known attack across 50 audited vectors.*
+*Min PQ bounds reflect Double-KKM Support-Minors + Block-Lanczos ($2M$ SpMVs); under Stacked-$\mathbf{W}_{\bar{S}}$ Rectangular-MM (ADWXXZ-25) + $1M$ BW, bounds are `132.1 / 195.9 / 259.4 bits` (`+3.2..+3.5 bits` above NIST even at $\alpha \ge 0.578$).*
 
 Size formulas:
 - `pk_bytes = 1 + 32 + K * o * o`
 - `ct_bytes = n * n` (pure single-matrix ciphertext; zero auxiliary mask `d`)
 - `sk_bytes = 1 + 2 * v * o + 32 + pk_bytes`
-- `masked_sk_bytes = 1 + 4 * v * o + 64 + 8 * v + 16 * o + 64 + pk_bytes`
+- `masked_sk_bytes = 1 + 6 * v * o + 96 + 8 * v + 24 * o + 64 + pk_bytes` *(3-share 2nd-order $2$-SNI)*
 
 ---
 
@@ -58,9 +58,10 @@ Every XOF call absorbs its ASCII domain tag verbatim (no length prefix, no NUL t
 | `"BipOV2-FAULT-REJ"` | `SHAKE256` | `tag \|\| id(1B) \|\| pk_hash(32B) \|\| entropy(32B) \|\| C_bytes(n^2 B)` | Fallback key for infallible masked wrapper on fault |
 | `"BipOV-MACA-COMMIT"` | `SHAKE256` | `tag \|\| pk_hash(32B) \|\| mac_a_l(4*v B) \|\| mac_a_r(4*v B)` | 32-byte `MaskedSecretKey.mac_a_commit` |
 | `"BipOV-SREJ-MAC"` | `SHAKE256` | `tag \|\| pk_hash(32B) \|\| s_rej(32B)` | 32-byte `MaskedSecretKey.s_rej_commit` |
-| `"BipOV-MASK-INIT"` | `SHAKE256` | `tag \|\| id(1B) \|\| mask_seed(32B)` | Initial additive/Boolean shares & MAC matrices |
-| `"BipOV-MASK-REFRESH"` | `SHAKE256` | `tag \|\| id(1B) \|\| refresh_seed(32B)` | Per-call share & MAC-tag re-randomization |
-| `"BipOV-MASK-DECAPS"` | `SHAKE256` | `tag \|\| id(1B) \|\| fresh_entropy(32B)` | Ephemeral `GL_o x GL_o` blinding & Freivalds vectors |
+| `"BipOV-MASK3-INIT"` | `SHAKE256` | `tag \|\| id(1B) \|\| mask_seed(32B)` | Initial 3-share additive/Boolean shares & MAC matrices |
+| `"BipOV-MASK3-REFRESH"` | `SHAKE256` | `tag \|\| id(1B) \|\| refresh_seed(32B)` | Per-call 3-mask $2$-SNI share & MAC-tag refresh |
+| `"BipOV-MASK3-DECAPS"` | `SHAKE256` | `tag \|\| id(1B) \|\| fresh_entropy(32B)` | Ephemeral `GL_o x GL_o` blinding |
+| `"BipOV-CFI-S1-MAC"` .. `"BipOV-CFI-S5-DUAL-CHK"` | `SHAKE256` | 5 ordered stage tokens | 3-share masked infective CFI rolling state sponge |
 | `"BipOV-ISW-MASK0"` / `"BipOV-ISW-MASK1"` | `SHAKE256` | `tag \|\| id(1B) \|\| fresh_entropy(32B) \|\| lane(0x00 or 0x01)` | 2-way buffered ISW gadget mask PRNG |
 
 ---
@@ -110,17 +111,18 @@ Every `R_idx` is stored row-major, canonical bytes `< 251`.
 ```
 On deserialization, implementations **MUST** validate `params`, length, `id`, canonical bytes `< 251`, and full bipartite trapdoor consistency `R_idx == -((S_L^T L_idx + Q_idx) S_R + S_L^T P_idx)` for **every** `idx ∈ 0..K`.
 
-### 5.3 DPA-Masked & DFA-Authenticated Secret Key (`masked_sk_bytes`)
+### 5.3 2nd-Order (3-Share, $2$-SNI) DPA-Masked & DFA-Authenticated Secret Key (`masked_sk_bytes`)
 ```text
 [ id (1B)
-  || s_l0 (v*o B) || s_l1 (v*o B) || s_r0 (v*o B) || s_r1 (v*o B)
-  || s_rej0 (32B) || s_rej1 (32B)
+  || s_l0 (v*o B) || s_l1 (v*o B) || s_l2 (v*o B)
+  || s_r0 (v*o B) || s_r1 (v*o B) || s_r2 (v*o B)
+  || s_rej0 (32B) || s_rej1 (32B) || s_rej2 (32B)
   || mac_a_l (4*v B) || mac_a_r (4*v B)
-  || mac_t_l0 (4*o B) || mac_t_l1 (4*o B) || mac_t_r0 (4*o B) || mac_t_r1 (4*o B)
+  || mac_t_l0..2 (3*4*o B) || mac_t_r0..2 (3*4*o B)
   || mac_a_commit (32B) || s_rej_commit (32B)
   || pk_bytes ]
 ```
-On deserialization, implementations **MUST** check `rank(mac_a_l) == 4`, `rank(mac_a_r) == 4`, and homomorphic Share-MAC verification `(A S^(0) - T^(0)) + (A S^(1) - T^(1)) == 0` plus `mac_a_commit` and `s_rej_commit`.
+On deserialization, implementations **MUST** check `rank(mac_a_l) == 4`, `rank(mac_a_r) == 4`, and 3-share homomorphic Share-MAC verification $\sum_{s=0}^2 (A S^{(s)} - T^{(s)}) = 0$ plus `mac_a_commit` and `s_rej_commit`.
 
 ### 5.4 KEM Ciphertext (`ct_bytes = n * n`)
 ```text
