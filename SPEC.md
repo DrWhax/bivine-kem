@@ -55,14 +55,16 @@ Every XOF call absorbs its ASCII domain tag verbatim (no length prefix, no NUL t
 | `"BipOV-DEM"` | `SHAKE256` | `tag \|\| id(1B) \|\| pk_hash(32B) \|\| ss(32B) \|\| LE64(\|ct\|) \|\| ct` | `k_enc(32B) \|\| k_mac(32B)` |
 | `"BipOV-STREAM"` | `SHAKE256` | `tag \|\| k_enc(32B)` | `\|plaintext\|`-byte XOR keystream |
 | `"BipOV-MAC"` | `SHAKE256` | `tag \|\| id(1B) \|\| pk_hash(32B) \|\| k_mac(32B) \|\| LE64(\|ct\|) \|\| ct \|\| LE64(\|aad\|) \|\| aad \|\| LE64(\|body\|) \|\| body` | 32-byte PKE MAC tag |
-| `"BipOV2-FAULT-REJ"` | `SHAKE256` | `tag \|\| id(1B) \|\| pk_hash(32B) \|\| entropy(32B) \|\| C_bytes(n^2 B)` | Fallback key for infallible masked wrapper on fault |
+| `"BipOV2-MASK-CALL-SEED"` | `SHAKE256` | `tag \|\| id(1B) \|\| LE64(call_counter) \|\| fresh_entropy(32B)` | Per-call masked-decaps seed `call_seed`; `call_counter` is the per-key decaps counter (in-memory only, not serialized; restarts at 0 on reload) |
+| `"BipOV2-FAULT-REJ"` | `SHAKE256` | `tag \|\| id(1B) \|\| pk_hash(32B) \|\| call_seed(32B) \|\| C_bytes(n^2 B)` | Fault scramble inside `decaps_masked_dfa` and fallback key of the infallible masked wrappers on fault (same layout in both) |
+| `"BipOV2-BM-SK-DIGEST"` | `SHAKE256` | `tag \|\| id(1B) \|\| S_L(v*o B) \|\| S_R(v*o B) \|\| s_rej(32B) \|\| pk_hash(32B)` | Digest bound into the bare-metal `ValidatedSecretKey` token; re-checked by `decaps_baremetal` |
 | `"BipOV-MACA-COMMIT"` | `SHAKE256` | `tag \|\| pk_hash(32B) \|\| mac_a_l(4*v B) \|\| mac_a_r(4*v B)` | 32-byte `MaskedSecretKey.mac_a_commit` |
 | `"BipOV-SREJ-MAC"` | `SHAKE256` | `tag \|\| pk_hash(32B) \|\| s_rej(32B)` | 32-byte `MaskedSecretKey.s_rej_commit` |
 | `"BipOV-MASK3-INIT"` | `SHAKE256` | `tag \|\| id(1B) \|\| mask_seed(32B)` | Initial 3-share additive/Boolean shares & MAC matrices |
 | `"BipOV-MASK3-REFRESH"` | `SHAKE256` | `tag \|\| id(1B) \|\| refresh_seed(32B)` | Per-call 3-mask $2$-SNI share & MAC-tag refresh |
-| `"BipOV-MASK3-DECAPS"` | `SHAKE256` | `tag \|\| id(1B) \|\| fresh_entropy(32B)` | Ephemeral `GL_o x GL_o` blinding |
-| `"BipOV-CFI-S1-MAC"` .. `"BipOV-CFI-S5-DUAL-CHK"` | `SHAKE256` | 5 ordered stage tokens | 3-share masked infective CFI rolling state sponge |
-| `"BipOV-ISW-MASK0"` / `"BipOV-ISW-MASK1"` | `SHAKE256` | `tag \|\| id(1B) \|\| fresh_entropy(32B) \|\| lane(0x00 or 0x01)` | 2-way buffered ISW gadget mask PRNG |
+| `"BipOV-MASK3-DECAPS"` | `SHAKE256` | `tag \|\| id(1B) \|\| call_seed(32B)` | Ephemeral `GL_o x GL_o` blinding and post-call share-refresh seed |
+| `"BipOV-CFI-S1-MAC"` .. `"BipOV-CFI-S5-DUAL-CHK"` | `SHAKE256` | `S1 \|\| S2 \|\| S3 \|\| s3_progress \|\| S4 \|\| s4_progress \|\| S5`, where `s3_progress = 6 × LE64` (kernel vectors lifted per share, right then left: expected `t` each) and `s4_progress = 4 × LE64` (zero-check lanes: branch 1 pass A, pass B, branch 2 pass A, pass B; expected `n^2` each) | 3-share masked infective CFI rolling state sponge; compared against the tag computed from the expected counts |
+| `"BipOV-ISW-MASK0"` / `"BipOV-ISW-MASK1"` | `SHAKE256` | `tag \|\| id(1B) \|\| seed(32B) \|\| lane(0x00 or 0x01)` | 2-way buffered ISW gadget mask PRNG; `seed = call_seed` in decapsulation, the caller's `fresh_entropy` in `MaskedSecretKey::from_bytes` |
 
 ---
 

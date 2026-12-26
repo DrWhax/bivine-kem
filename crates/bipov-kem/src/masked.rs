@@ -118,6 +118,16 @@ struct FaultHooks {
     zero_loop_abort: u8,
     /// Flip one share of `fo1_cmp` AFTER the Layer-3 triple check (safe-error probe).
     fo1_cmp_post_glitch: bool,
+    /// Flip one share of the reject-path `hkr_b2` after its A2B conversion (safe-error probe).
+    hkr_b2_glitch: bool,
+}
+
+/// Per-call mask seed `SHAKE256("BipOV2-MASK-CALL-SEED" || id || LE64(counter) || entropy)`.
+fn call_seed_for(params_id: u8, counter: u64, fresh_entropy: &[u8; 32]) -> [u8; 32] {
+    shake256_32(
+        b"BipOV2-MASK-CALL-SEED",
+        &[&[params_id], &counter.to_le_bytes(), fresh_entropy],
+    )
 }
 
 /// Little-endian encoding of public loop/progress counters absorbed into the CFI sponge, so
@@ -1532,7 +1542,8 @@ pub struct MaskedSecretKey {
     pub(crate) pk_hash: [u8; 32],
     /// Per-key decapsulation counter mixed into every call's mask seed (with the caller's
     /// `fresh_entropy`), so reusing an entropy value never repeats the mask stream within the
-    /// lifetime of this in-memory key. Not serialized.
+    /// lifetime of this in-memory key. Not serialized: it restarts at 0 after
+    /// `from_bytes`, so it does not protect against entropy reuse across reloads.
     pub(crate) call_counter: u64,
 }
 
@@ -1976,7 +1987,7 @@ impl MaskedSecretKey {
         ZeroizingBytes::new(out)
     }
 
-    /// Internal structural parser shared by `from_bytes` and `from_bytes_masked`.
+    /// Internal structural parser shared by `from_bytes` and `from_bytes_unmasked_check`.
     fn parse_bytes_unverified(params: Params, bytes: &[u8]) -> Option<Self> {
         if !params.validate() || bytes.len() != params.masked_sk_bytes() || bytes[0] != params.id {
             return None;
@@ -2067,6 +2078,11 @@ impl MaskedSecretKey {
     /// `verify_share_mac_masked` (NEVER reconstructs `S_L`, `S_R`, `T_L`, `T_R`, or `s_rej`
     /// in plaintext on load). `fresh_entropy` must be fresh, unpredictable randomness: it seeds
     /// the masking of the load-time check. See also `from_bytes_os`.
+    ///
+    /// The per-key decapsulation call counter is not serialized: a reloaded key starts again at
+    /// counter 0, so the counter's protection against reused `fresh_entropy` does not span
+    /// reloads (e.g. a cold reboot). Callers that reload keys must supply fresh, unpredictable
+    /// entropy to every `decaps_masked*` call.
     pub fn from_bytes(
         params: Params,
         bytes: &[u8],
@@ -2508,10 +2524,7 @@ fn decaps_masked_dfa_inner(
     // caller's entropy to be secret and fresh (use `decaps_masked_os` under `std`).
     let counter = msk.call_counter;
     msk.call_counter = counter.wrapping_add(1);
-    let call_seed = Scrub32(shake256_32(
-        b"BipOV2-MASK-CALL-SEED",
-        &[&[params.id], &counter.to_le_bytes(), fresh_entropy],
-    ));
+    let call_seed = Scrub32(call_seed_for(params.id, counter, fresh_entropy));
     let fresh_entropy = &call_seed.0;
 
     let mut mask_rng = MaskRng::new(params.id, fresh_entropy);
@@ -3376,6 +3389,9 @@ fn decaps_masked_dfa_inner(
     // (`Lean Theorem 80`).
     let mut hkr_b2 = a2b_fp251_bit3(isw_refresh3_fp(hkr, &mut mask_rng), &mut mask_rng);
     let mut hkl_b2 = a2b_fp251_bit3(isw_refresh3_fp(hkl, &mut mask_rng), &mut mask_rng);
+    if faults.hkr_b2_glitch {
+        hkr_b2[0] ^= 1;
+    }
     let mut nok1_u = sec_not3_u64(sec_and3_u64(
         [(hkr_b2[0] as u64) & r1_bit, (hkr_b2[1] as u64) & r1_bit, (hkr_b2[2] as u64) & r1_bit],
         [fo1_cmp[0] as u64, fo1_cmp[1] as u64, fo1_cmp[2] as u64],
@@ -3387,12 +3403,17 @@ fn decaps_masked_dfa_inner(
         &mut mask_rng,
     ));
     let mut nany_u = sec_and3_u64(nok1_u, nok2_u, &mut mask_rng);
-    // Late consistency check on the exact copies just consumed by the two selectors: a flip of
-    // `fo*` or `fo*_cmp` after the Layer-3 check is detected here unconditionally, so whether a
-    // fault aborts no longer depends on the secret-dependent `has_kernel & rank_ok` bits
-    // (closes the safe-error leak; `Lean Theorem 80c`).
+    // Late consistency check on EVERY duplicated input just consumed by the two selectors
+    // (`fo*` vs `fo*_cmp`, and the two independent A2B conversions `hk*_b` vs `hk*_b2`): a flip
+    // of any one copy is detected here unconditionally, so whether a fault aborts reveals
+    // neither the `has_kernel & rank_ok` bits nor whether re-encryption succeeded (closes the
+    // safe-error channel for selector inputs; `Lean Theorem 80c`). Flips of the AND/OR gate
+    // outputs themselves (`ok*_u`, `nok*_u`) remain a residual safe-error channel conditioned on
+    // the other branch: an inherent limit of duplication-based detection.
     let late_fo_syn = check_eq3_bit(fo1, fo1_cmp, &mut mask_rng)
-        | check_eq3_bit(fo2, fo2_cmp, &mut mask_rng);
+        | check_eq3_bit(fo2, fo2_cmp, &mut mask_rng)
+        | check_eq3_bit(hkr_b, hkr_b2, &mut mask_rng)
+        | check_eq3_bit(hkl_b, hkl_b2, &mut mask_rng);
 
     let mut ok1_m = [
         share_barrier_u8(0u8.wrapping_sub((ok1_u[0] & 1) as u8)),
@@ -3418,7 +3439,11 @@ fn decaps_masked_dfa_inner(
         &mut mask_rng,
     );
     let mut psel = sec_mux3_32(ok1_m, &p1, &p2, &mut mask_rng);
-    let syn_pub = mac_syndrome | freivalds_syndrome | 0u8.wrapping_sub(fo_glitch_syn) | cfi_syn;
+    let syn_pub = mac_syndrome
+        | freivalds_syndrome
+        | 0u8.wrapping_sub(fo_glitch_syn)
+        | 0u8.wrapping_sub(late_fo_syn)
+        | cfi_syn;
     let mut r_inf = [vec![0u8; params.k], vec![0u8; params.k], vec![0u8; params.k]];
     for i in 0..params.k {
         r_inf[0][i] = share_barrier_u8(r_sel[0][i] ^ psel[0][i & 31] ^ cfi_delta[0][i & 31] ^ not_any_m[0] ^ syn_pub);
@@ -3545,6 +3570,12 @@ fn decaps_masked_dfa_inner(
 
 /// 2nd-order ($2$-SNI) DPA-masked & 5-layer DFA/CFI-hardened decapsulation returning
 /// `Result<SharedSecret, FaultError>`.
+///
+/// `fresh_entropy` must be fresh, unpredictable randomness for every call: it seeds all masks,
+/// shuffles and blinding. It is combined with a per-key call counter, so reusing a value on
+/// the same in-memory key does not repeat the mask stream; the counter is not serialized and
+/// restarts at 0 after `MaskedSecretKey::from_bytes`, so that guard does not span reloads.
+/// Prefer `decaps_masked_os` under `std`.
 pub fn decaps_masked_dfa(
     msk: &mut MaskedSecretKey,
     ct: &Ciphertext,
@@ -3577,10 +3608,17 @@ pub fn decaps_masked(
     match decaps_masked_dfa(msk, ct, fresh_entropy) {
         Ok(ss) => ss,
         Err(_) => {
+            // Same layout as the inner fault scramble: 4 fields keyed by this call's seed
+            // (the inner call already advanced the counter, so this call used `counter - 1`).
             let c_bytes = ct.c.to_bytes();
+            let seed = Scrub32(call_seed_for(
+                msk.params.id,
+                msk.call_counter.wrapping_sub(1),
+                fresh_entropy,
+            ));
             SharedSecret::new(shake256_32(
                 b"BipOV2-FAULT-REJ",
-                &[&[msk.params.id], &msk.pk_hash, &msk.call_counter.to_le_bytes(), fresh_entropy, &c_bytes],
+                &[&[msk.params.id], &msk.pk_hash, &seed.0, &c_bytes],
             ))
         }
     }
@@ -3595,10 +3633,17 @@ pub fn decaps_masked_expanded(
     match decaps_masked_expanded_dfa(emsk, ct, fresh_entropy) {
         Ok(ss) => ss,
         Err(_) => {
+            // Same layout as the inner fault scramble: 4 fields keyed by this call's seed
+            // (the inner call already advanced the counter, so this call used `counter - 1`).
             let c_bytes = ct.c.to_bytes();
+            let seed = Scrub32(call_seed_for(
+                emsk.msk.params.id,
+                emsk.msk.call_counter.wrapping_sub(1),
+                fresh_entropy,
+            ));
             SharedSecret::new(shake256_32(
                 b"BipOV2-FAULT-REJ",
-                &[&[emsk.msk.params.id], &emsk.msk.pk_hash, &emsk.msk.call_counter.to_le_bytes(), fresh_entropy, &c_bytes],
+                &[&[emsk.msk.params.id], &emsk.msk.pk_hash, &seed.0, &c_bytes],
             ))
         }
     }
@@ -4035,20 +4080,21 @@ mod tests {
         let mut rnd = vec![Fp::ZERO; params.n * params.n];
         xof_r.squeeze_fp_public(&mut rnd);
         let random_ct = Ciphertext { c: Matrix::from_vec(params.n, params.n, rnd) };
-        for (ct_name, c) in [("valid", &ct), ("crafted", &crafted), ("random", &random_ct), ("tampered", &tampered)] {
-            let mut msk = MaskedSecretKey::from_secret_key(&sk, &init_mask);
-            assert_eq!(
-                decaps_masked_dfa_inner(
-                    &mut msk,
-                    None,
-                    c,
-                    &ent,
-                    FaultHooks { fo1_cmp_post_glitch: true, ..Default::default() }
-                )
-                .map(|s| *s.as_bytes()),
-                Err(FaultError::FinalizationFault),
-                "post-check fo1_cmp flip on {ct_name} ciphertext must abort unconditionally"
-            );
+        // Same for a flip of the reject-path `hkr_b2` copy (previously the abort happened only
+        // when `rank_ok & fo1_cmp = 1`, i.e. it revealed whether branch-1 decryption succeeded).
+        let probes = [
+            ("fo1_cmp post-check flip", FaultHooks { fo1_cmp_post_glitch: true, ..Default::default() }),
+            ("hkr_b2 flip", FaultHooks { hkr_b2_glitch: true, ..Default::default() }),
+        ];
+        for (probe, hooks) in probes {
+            for (ct_name, c) in [("valid", &ct), ("crafted", &crafted), ("random", &random_ct), ("tampered", &tampered)] {
+                let mut msk = MaskedSecretKey::from_secret_key(&sk, &init_mask);
+                assert_eq!(
+                    decaps_masked_dfa_inner(&mut msk, None, c, &ent, hooks).map(|s| *s.as_bytes()),
+                    Err(FaultError::FinalizationFault),
+                    "{probe} on {ct_name} ciphertext must abort unconditionally"
+                );
+            }
         }
     }
 

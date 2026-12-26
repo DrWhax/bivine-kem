@@ -1182,26 +1182,41 @@ theorem keyed_poison_uniform_and_noncancelling :
     (∀ r : Bool, xor false (r && false) = false) := by
   decide
 
+/-- Boolean model of the late-check decision stage used by Theorem 80c: returns
+    `(detected, detected_without_late_check)`. -/
+def lateCheckModel (pre1 pre2 v1 v2 hA hB pA pC : Bool) : Bool × Bool :=
+  let pre1a := xor pre1 hA
+  let pre1b := xor pre1 hB
+  let fA := xor v1 pA
+  let fC := xor v1 pC
+  let any := (pre1a && fA) || (pre2 && v2)
+  let nany := !(pre1b && fC) && !(pre2 && v2)
+  let late := xor fA fC || xor pre1a pre1b
+  (late || (any == nany), any == nany)
+
+set_option synthInstance.maxSize 4096 in
 /-- **Theorem 80c (`late_check_post_flip_detection_secret_independent`):**
-    The late consistency check (`masked.rs`: `late_fo_syn` compares the exact `fo*` and
-    `fo*_cmp` copies consumed by the two selectors; `baremetal.rs`: `fo_ok* ^ fo_ok*b`) makes
-    detection of a post-check flip of either encoding UNCONDITIONAL: for every value of the
-    secret-dependent precondition bits `pre1, pre2` and validity bits `v1, v2`, a single flip
-    `pA` or `pC` is detected, and with no flip nothing fires. Hence whether decapsulation
-    aborts reveals nothing about `has_kernel ∧ rank_ok` (no safe-error leak), whereas the
-    selector-mismatch test alone fires only when `pre1 = true`. -/
+    The late consistency check compares EVERY duplicated input consumed by the two selectors
+    (`masked.rs`: `late_fo_syn` over `fo*`/`fo*_cmp` and the two independent A2B conversions
+    `hk*_b`/`hk*_b2`; `baremetal.rs`: `fo_ok*`/`fo_ok*b` and `pre*a`/`pre*b`). Model: branch 1's
+    precondition `pre1` (`has_kernel ∧ rank_ok`) and validity `v1` each have an accept-path copy
+    and a reject-path copy, exposed to single flips `hA`/`hB` (precondition) and `pA`/`pC`
+    (validity). For every value of the secret-dependent bits `pre1, pre2, v1, v2`: with no flip
+    nothing fires, and ANY single flip is detected — so whether decapsulation aborts reveals
+    neither the precondition bits nor whether re-encryption succeeded (no safe-error leak on
+    selector inputs). The last two conjuncts machine-check the leak without the late check: a
+    flip of the reject-path validity or precondition copy goes undetected in states that
+    depend on secret bits (`pre1 = false`, respectively `v1 = false`). -/
 theorem late_check_post_flip_detection_secret_independent :
-    ∀ pre1 pre2 v1 v2 pA pC : Bool,
-      let fA := xor v1 pA
-      let fC := xor v1 pC
-      let any := (pre1 && fA) || (pre2 && v2)
-      let nany := !(pre1 && fC) && !(pre2 && v2)
-      let late := xor fA fC
-      let detected := late || (any == nany)
-      ((pA = false ∧ pC = false) → detected = false) ∧
-      ((xor pA pC) = true → detected = true) ∧
-      -- without the late check, detection of a `pC` flip depends on the secret bit `pre1`:
-      ((pA = false ∧ pC = true ∧ pre1 = false) → (any == nany) = false) := by
+    ∀ pre1 pre2 v1 v2 hA hB pA pC : Bool,
+      (bit hA + bit hB + bit pA + bit pC = 0 →
+        (lateCheckModel pre1 pre2 v1 v2 hA hB pA pC).1 = false) ∧
+      (bit hA + bit hB + bit pA + bit pC = 1 →
+        (lateCheckModel pre1 pre2 v1 v2 hA hB pA pC).1 = true) ∧
+      ((hA = false ∧ hB = false ∧ pA = false ∧ pC = true ∧ pre1 = false) →
+        (lateCheckModel pre1 pre2 v1 v2 hA hB pA pC).2 = false) ∧
+      ((hA = false ∧ hB = true ∧ pA = false ∧ pC = false ∧ v1 = false) →
+        (lateCheckModel pre1 pre2 v1 v2 hA hB pA pC).2 = false) := by
   decide
 
 end BipOVProof

@@ -58,7 +58,7 @@ impl Fp {
 
     /// 32-bit-only constant-time reduction mod 251 (exact for all `x: u32`;
     /// `Lean Theorem fold16_mod251_exact`). Uses `2^16 = 25 (mod 251)` to fold
-    /// `x -> 25*hi + lo` three times (`x < 2^32 -> < 1_703_401 -> < 66_161 -> < 65_561`), then a
+    /// `x -> 25*hi + lo` three times (`x < 2^32 -> <= 1_703_910 -> <= 66_160 -> <= 65_560`), then a
     /// 16-bit Barrett step `q = (y * 261) >> 16` (`y * 261 < 2^25`) leaving `r` in `0..=501`, and
     /// two branchless conditional subtractions. Every multiply is by a small constant with a
     /// 32-bit result (`MUL`, single-cycle and data-independent on Cortex-M3).
@@ -545,7 +545,7 @@ mod fold16_tests {
     #[test]
     fn test_32bit_only_reductions_match_modulo() {
         let edges = [0u32, 1, 249, 250, 251, 252, 500, 501, 502, 65_535, 65_536, 65_560, 65_561,
-            66_160, 66_161, 1_703_400, 1_703_401, u32::MAX - 1, u32::MAX];
+            66_160, 66_161, 1_703_909, 1_703_910, 1_703_911, u32::MAX - 1, u32::MAX];
         for &x in &edges {
             check(x);
         }

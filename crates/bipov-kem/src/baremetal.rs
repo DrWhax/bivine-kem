@@ -91,6 +91,8 @@ struct BmFaults {
     fo_b_post_flip: bool,
     /// Flip the accept selector after it is computed.
     any_flip: bool,
+    /// Flip branch 1's reject-path precondition copy (`has_ker & solve_ok`) after it is computed.
+    pre_b_flip: bool,
 }
 
 /// Minimum `Fp` scratchpad length required by `keygen_baremetal`:
@@ -1018,23 +1020,40 @@ fn decaps_baremetal_inner(
         fo_ok1b ^= 0xFF;
     }
 
-    let ok1 = has_ker_r & solve_ok1 & fo_ok1;
-    let ok2 = has_ker_l & solve_ok2 & fo_ok2;
+    // Precondition copies: one for the accept path, one recomputed for the reject path.
+    let pre1a = has_ker_r & solve_ok1;
+    let pre2a = has_ker_l & solve_ok2;
+    let mut pre1b = core::hint::black_box(has_ker_r & solve_ok1);
+    let pre2b = core::hint::black_box(has_ker_l & solve_ok2);
+    if faults.pre_b_flip {
+        pre1b ^= 0xFF;
+    }
+    let ok1 = pre1a & fo_ok1;
+    let ok2 = pre2a & fo_ok2;
     let mut any_ok = core::hint::black_box(ok1 | ok2);
     if faults.any_flip {
         any_ok ^= 0xFF;
     }
     // Independent reject selector from check B (NOT the complement of `any_ok`).
-    let nok1 = !(core::hint::black_box(has_ker_r & solve_ok1) & fo_ok1b);
-    let nok2 = !(core::hint::black_box(has_ker_l & solve_ok2) & fo_ok2b);
+    let nok1 = !(pre1b & fo_ok1b);
+    let nok2 = !(pre2b & fo_ok2b);
     let nany = core::hint::black_box(nok1 & nok2);
-    // Fault syndrome: the selectors must be complementary, checks A and B must agree per branch
-    // (compared directly, so whether a fault aborts never depends on the has_kernel/solve bits),
-    // and every check loop must have run to completion.
+    // Fault syndrome: the selectors must be complementary, every duplicated selector input must
+    // agree with its twin (checks A vs B, precondition copies a vs b; compared directly, so
+    // whether a fault aborts never depends on the has_kernel/solve bits or on whether
+    // re-encryption succeeded), and every check loop must have run to completion.
     let n_exp = core::hint::black_box(n);
     let cnt_bad = ((c1a != n_exp) | (c1b != n_exp) | (c2a != n_exp) | (c2b != n_exp)) as u8;
-    let fault = !(any_ok ^ nany) | (fo_ok1 ^ fo_ok1b) | (fo_ok2 ^ fo_ok2b) | 0u8.wrapping_sub(cnt_bad);
+    let dup_diff = (fo_ok1 ^ fo_ok1b) | (fo_ok2 ^ fo_ok2b) | (pre1a ^ pre1b) | (pre2a ^ pre2b);
+    let fault = !(any_ok ^ nany) | dup_diff | 0u8.wrapping_sub(cnt_bad);
     let fault_mask = core::hint::black_box(!ct_u8_is_zero_mask(fault));
+    // Second, independently evaluated fault mask (as `fm1`/`fm2` in `masked.rs`), so forcing one
+    // mask to zero does not by itself release `ss_ok`.
+    let fault_mask2 = core::hint::black_box(
+        !ct_u8_is_zero_mask(!(any_ok ^ nany))
+            | !ct_u8_is_zero_mask(dup_diff)
+            | 0u8.wrapping_sub(core::hint::black_box(cnt_bad)),
+    );
 
     // Constant-time select winning r_hat into r_hat1
     let ok1_sel = core::hint::black_box(ok1);
@@ -1058,6 +1077,7 @@ fn decaps_baremetal_inner(
         // Infective fallback: on any detected fault the output is the implicit-rejection key,
         // so even a skipped `FaultDetected` return below cannot release `ss_ok`.
         out[i] = (out[i] & !fault_mask) | (ss_rej[i] & fault_mask);
+        out[i] = (out[i] & !fault_mask2) | (ss_rej[i] & fault_mask2);
     }
 
     zeroize_bytes(&mut ss_rej);
@@ -1066,6 +1086,10 @@ fn decaps_baremetal_inner(
     zeroize_u32(scratch_u32);
     zeroize_bytes(scratch_u8);
     if core::hint::black_box(fault_mask) != 0 {
+        zeroize_bytes(&mut out);
+        return Err(BareMetalError::FaultDetected);
+    }
+    if core::hint::black_box(fault_mask2) != 0 {
         zeroize_bytes(&mut out);
         return Err(BareMetalError::FaultDetected);
     }
@@ -1347,6 +1371,7 @@ mod tests {
             ("check-A loop abort", BmFaults { fo_a_loop_abort: true, ..Default::default() }),
             ("check-B post flip", BmFaults { fo_b_post_flip: true, ..Default::default() }),
             ("accept selector flip", BmFaults { any_flip: true, ..Default::default() }),
+            ("reject precondition flip", BmFaults { pre_b_flip: true, ..Default::default() }),
         ];
         for (name, f) in cases {
             for (ct_name, c) in [("valid", &ct), ("tampered", &tampered), ("random", &random)] {
