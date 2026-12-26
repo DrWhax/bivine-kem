@@ -27,18 +27,35 @@ See [paper section 3](paper/main.md#3-bivine-kem--bivine-pke-practical-unstructu
 
 ## Benchmarks
 
-| Parameter set | NIST level | Public key | Ciphertext | KeyGen | Encaps | Decaps | Decaps (masked) | Decaps (bare metal) |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `BiVine-KEM-128` | 1 | 181.9 KB | 18.6 KB | 2.04 ms | 1.06 ms | 2.86 ms | 83.9 ms | 7.55 ms |
-| `BiVine-KEM-192` | 3 | 596.1 KB | 40.6 KB | 5.50 ms | 2.85 ms | 7.37 ms | 202.5 ms | 23.1 ms |
-| `BiVine-KEM-256` | 5 | 1,423.9 KB | 71.2 KB | 10.58 ms | 5.29 ms | 14.05 ms | 392.4 ms | 53.3 ms |
+| Parameter set | NIST level | Public key | Ciphertext | Shared secret |
+|---|---:|---:|---:|---:|
+| `BiVine-KEM-128` | 1 | 181.9 KB | 18.6 KB | 32 B |
+| `BiVine-KEM-192` | 3 | 596.1 KB | 40.6 KB | 32 B |
+| `BiVine-KEM-256` | 5 | 1,423.9 KB | 71.2 KB | 32 B |
+
+### ARM64: Apple M5 Pro (NEON, hardware SHA3)
+
+| Parameter set | KeyGen | Encaps | Decaps | Decaps (masked) | Decaps (bare metal) |
+|---|---:|---:|---:|---:|---:|
+| `BiVine-KEM-128` | 2.04 ms | 1.06 ms | 2.86 ms | 83.9 ms | 7.55 ms |
+| `BiVine-KEM-192` | 5.50 ms | 2.85 ms | 7.37 ms | 202.5 ms | 23.1 ms |
+| `BiVine-KEM-256` | 10.58 ms | 5.29 ms | 14.05 ms | 392.4 ms | 53.3 ms |
+
+### x86-64: Intel Core i5-12400T (AVX2)
+
+| Parameter set | KeyGen | Encaps | Decaps | Decaps (masked) | Decaps (bare metal) |
+|---|---:|---:|---:|---:|---:|
+| `BiVine-KEM-128` | 4.05 ms | 2.41 ms | 6.66 ms | 315.7 ms | 15.2 ms |
+| `BiVine-KEM-192` | 15.33 ms | 5.75 ms | 16.00 ms | 763.5 ms | 45.0 ms |
+| `BiVine-KEM-256` | 30.94 ms | 11.91 ms | 31.18 ms | 1,483.9 ms | 103.9 ms |
 
 How the numbers were measured:
 
-- **Setup:** Apple M5 Pro, Rust 1.101, `--release`. The shared secret is 32 bytes.
-- **Encaps and decaps:** these stream the public matrices from the seed. With a pre-expanded key they are faster, for example 0.31 ms encaps and 2.24 ms decaps at level 1.
+- **Setup:** Rust 1.101 with `--release` and the default features. The `parallel` feature spreads keygen, encaps and decaps work across threads (M5 Pro: 15 cores; i5-12400T: 6 cores, 12 threads). Bare-metal decaps uses one core.
+- **x86-64 runs:** the machine had some background load. Each figure is the better of two runs.
+- **Encaps and decaps:** these stream the public matrices from the seed. With a pre-expanded key they are faster. At level 1, encaps takes 0.31 ms on ARM64 and 0.77 ms on x86-64, and decaps takes 2.24 ms and 4.99 ms.
 - **Masked decaps:** 3-share masking with fault checks (`decaps_masked_dfa`).
-- **Bare-metal decaps:** the `no_std`, no-allocation API on one core (`decaps_baremetal`). It runs in constant time but is not masked.
+- **Bare-metal decaps:** the `no_std`, no-allocation API (`decaps_baremetal`) on one core. It runs in constant time but is not masked.
 - **Reproduce:** `cargo run --release` in `crates/bivine-kem` prints all columns except the bare-metal one.
 
 **Security and correctness:**
