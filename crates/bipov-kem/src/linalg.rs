@@ -52,21 +52,28 @@ impl Matrix {
         &mut self.data
     }
 
+    /// Panics if `rows * cols` overflows `usize` (checked in every build profile, so the
+    /// `data.len() == rows * cols` invariant cannot be satisfied by wrap-around in release).
     pub fn zeros(rows: usize, cols: usize) -> Self {
+        let len = rows.checked_mul(cols).expect("Matrix dimensions overflow usize");
         Self {
             rows,
             cols,
-            data: vec![Fp::ZERO; rows * cols],
+            data: vec![Fp::ZERO; len],
         }
     }
 
+    /// Panics if `rows * cols` overflows `usize` or differs from `data.len()`.
     pub fn from_vec(rows: usize, cols: usize, data: Vec<Fp>) -> Self {
-        assert_eq!(rows * cols, data.len());
+        let len = rows.checked_mul(cols).expect("Matrix dimensions overflow usize");
+        assert_eq!(len, data.len());
         Self { rows, cols, data }
     }
 
+    /// Returns `None` if `rows * cols` overflows `usize`, differs from `bytes.len()`, or any
+    /// byte is not a canonical F_251 element.
     pub fn from_bytes(rows: usize, cols: usize, bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != rows * cols {
+        if rows.checked_mul(cols) != Some(bytes.len()) {
             return None;
         }
         let mut data = Vec::with_capacity(bytes.len());

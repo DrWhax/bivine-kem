@@ -2084,17 +2084,17 @@ pub fn decaps_expanded(esk: &ExpandedSecretKey, ct: &Ciphertext) -> SharedSecret
     out
 }
 
-#[cfg(all(test, feature = "std"))]
+#[cfg(test)]
 mod tests {
     use super::*;
-    use crate::masked::{decaps_masked_os, keygen_masked};
+    use crate::masked::{MaskedSecretKey, decaps_masked_dfa};
 
     /// A `Ciphertext` whose matrix violates `data.len() == rows * cols` is only constructible
     /// inside the crate; both decapsulation paths must still reject it without panicking.
     #[test]
     fn test_malformed_shape_ciphertext_implicit_rejection() {
         let params = Params::TOY;
-        let (_pk, sk) = keygen(params).expect("OS keygen");
+        let (_pk, sk) = keygen_deterministic(params, &[0x5Eu8; 32]);
         let bad_ct = Ciphertext {
             c: Matrix {
                 rows: params.n,
@@ -2102,8 +2102,20 @@ mod tests {
                 data: vec![Fp::ZERO; 5], // intentionally wrong length
             },
         };
-        let _ = decaps(&sk, &bad_ct);
-        let (_pk_m, mut msk) = keygen_masked(params).expect("OS keygen_masked");
-        let _ = decaps_masked_os(&mut msk, &bad_ct).expect("malformed CT yields implicit rejection");
+        let ss = decaps(&sk, &bad_ct);
+        let mut msk = MaskedSecretKey::from_secret_key(&sk, &[0x6Fu8; 32]);
+        let ss_m = decaps_masked_dfa(&mut msk, &bad_ct, &[0x70u8; 32])
+            .expect("malformed CT yields implicit rejection, not a fault");
+        assert_eq!(ss_m, ss, "masked and unmasked implicit rejection must agree");
+    }
+
+    /// `rows * cols` overflow must be rejected in release builds too, not wrap around.
+    #[cfg(feature = "std")]
+    #[test]
+    fn test_matrix_shape_overflow_rejected() {
+        let big = usize::MAX / 2 + 1; // big * 2 wraps to 0
+        assert!(Matrix::from_bytes(big, 2, &[]).is_none());
+        assert!(std::panic::catch_unwind(|| Matrix::from_vec(big, 2, Vec::new())).is_err());
+        assert!(std::panic::catch_unwind(|| Matrix::zeros(big, 2)).is_err());
     }
 }
