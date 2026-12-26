@@ -106,27 +106,27 @@ const LADDER: [ChallengeTier; 11] = [
     },
     ChallengeTier {
         params: Params::BIVINE_128,
-        pq_bits: "133.1",
-        sm_regime: "Double-KKM b=3 (n'_eff=55.86)",
-        wedge_bits: "185.1",
-        dfr_bits: "2^-143",
+        pq_bits: "133.4",
+        sm_regime: "Double-KKM b=2 (n'_eff=57.68)",
+        wedge_bits: "222.1",
+        dfr_bits: "2^-398",
         status: "OPEN (Production v2 NIST Level 1)",
     },
     ChallengeTier {
         params: Params::BIVINE_192,
-        pq_bits: "196.2",
-        sm_regime: "Double-KKM b=5 (n'_eff=83.00)",
-        wedge_bits: "236.6",
-        dfr_bits: "2^-159",
-        status: "OPEN (Production v2 NIST Level 3, rE=59)",
+        pq_bits: "198.9",
+        sm_regime: "Double-KKM b=3 (n'_eff=87.55)",
+        wedge_bits: "284.9",
+        dfr_bits: "2^-526",
+        status: "OPEN (Production v2 NIST Level 3)",
     },
     ChallengeTier {
         params: Params::BIVINE_256,
-        pq_bits: "260.3",
-        sm_regime: "Double-KKM b=5 (n'_eff=114.44)",
-        wedge_bits: "284.9",
-        dfr_bits: "2^-191",
-        status: "OPEN (Production v2 NIST Level 5, rE=79)",
+        pq_bits: "260.7",
+        sm_regime: "Double-KKM b=4 (n'_eff=116.41)",
+        wedge_bits: "339.5",
+        dfr_bits: "2^-653",
+        status: "OPEN (Production v2 NIST Level 5)",
     },
 ];
 
@@ -284,7 +284,7 @@ fn main() {
         ol.set(0, 0, ol.get(0, 0) + Fp::ONE);
         assert!(!verify_subspace_solution(&pk, &ol, &or_), "tampered key must fail");
 
-        println!("CHALLENGE MANIFEST VERIFIED: all 11 tiers (30.6 -> 260.2 bits PQ) + subspace verifier PASSED!");
+        println!("CHALLENGE MANIFEST VERIFIED: all 11 tiers (30.6 -> 260.7 bits PQ) + subspace verifier PASSED!");
         return;
     }
 

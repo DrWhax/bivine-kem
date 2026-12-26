@@ -29,25 +29,26 @@ All production parameter sets satisfy:
 
 - $r = n / o = 3$ and $v = n - o = 2o$;
 - $K \le v$, with $K$ even (a multiple of 4 in practice, for 4-way SHAKE128);
-- $t = 3 \le o - r_E$, where $t$ is the number of kernel vectors used in decapsulation.
+- $t = 3 \le o - r_E$, where $t$ is the number of kernel vectors used in decapsulation;
+- $o - r_E = 24$, 32 and 40 at levels 1, 3 and 5, so that $4q\sqrt{\mathrm{DFR}} \le 2^{-\lambda}$ at $q = 2^{64}$ queries in the concrete QROM bound ([paper/proofs/qrom_fo_and_s2d.md](paper/proofs/qrom_fo_and_s2d.md)).
 
 **Table 1.** Parameters.
 
 | Parameter set | `id` | $o$ | $n$ | $v$ | $K$ | $r_E$ | NIST level |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | `BiVine-Toy` (testing only, insecure) | `0x00` | 10 | 30 | 20 | 20 | 6 | — |
-| `BiVine-KEM-128` | `0x01` | 46 | 138 | 92 | 88 | 38 | 1 |
-| `BiVine-KEM-192` | `0x03` | 68 | 204 | 136 | 132 | 59 | 3 |
-| `BiVine-KEM-256` | `0x05` | 90 | 270 | 180 | 180 | 79 | 5 |
+| `BiVine-KEM-128` | `0x01` | 61 | 183 | 122 | 120 | 37 | 1 |
+| `BiVine-KEM-192` | `0x03` | 90 | 270 | 180 | 180 | 58 | 3 |
+| `BiVine-KEM-256` | `0x05` | 119 | 357 | 238 | 236 | 79 | 5 |
 
 **Table 2.** Sizes in bytes.
 
 | Parameter set | `pk_bytes` | `sk_bytes` | `masked_sk_bytes` | `ct_bytes` |
 |---|---:|---:|---:|---:|
 | `BiVine-Toy` | 2,033 | 2,466 | 3,794 | 900 |
-| `BiVine-KEM-128` | 186,241 (181.9 KB) | 194,738 | 213,634 | 19,044 (18.6 KB) |
-| `BiVine-KEM-192` | 610,401 (596.1 KB) | 628,930 | 668,770 | 41,616 (40.6 KB) |
-| `BiVine-KEM-256` | 1,458,033 (1,423.9 KB) | 1,490,466 | 1,558,994 | 72,900 (71.2 KB) |
+| `BiVine-KEM-128` | 446,553 (436.1 KB) | 461,470 | 493,806 | 33,489 (32.7 KB) |
+| `BiVine-KEM-192` | 1,458,033 (1,423.9 KB) | 1,490,466 | 1,558,994 | 72,900 (71.2 KB) |
+| `BiVine-KEM-256` | 3,342,029 (3,263.7 KB) | 3,398,706 | 3,516,882 | 127,449 (124.5 KB) |
 
 The sizes follow these formulas:
 
@@ -63,16 +64,16 @@ ct_bytes        = n * n
 | Parameter set | DFR | Double-KKM (conservative) | Standard | Fast rectangular MM |
 |---|---:|---:|---:|---:|
 | `BiVine-Toy` | $< 2^{-79.7}$ | 30.7 | 35.1 | — |
-| `BiVine-KEM-128` | $< 2^{-143.5}$ | 132.5 | 139.0 | 132.1 |
-| `BiVine-KEM-192` | $< 2^{-159.4}$ | 196.2 | 203.3 | 195.9 |
-| `BiVine-KEM-256` | $< 2^{-191.3}$ | 259.7 | 267.2 | 259.4 |
+| `BiVine-KEM-128` | $< 2^{-398.6}$ | 132.8 | 139.7 | 132.6 |
+| `BiVine-KEM-192` | $< 2^{-526.1}$ | 198.3 | 205.8 | 198.1 |
+| `BiVine-KEM-256` | $< 2^{-653.7}$ | 260.1 | 268.0 | 260.0 |
 
 These estimates are the cost of the best Support Minors attack:
 
 - **Double-KKM:** Support Minors with the Double-KKM bound and Block-Lanczos ($2M$ sparse matrix-vector products).
 - **Fast rectangular MM:** stacked Support Minors with fast rectangular matrix multiplication (ADWXXZ, SODA 2025) and $1M$ block Wiedemann.
 
-Even at the limit $\alpha \ge 0.578$ of the dual exponent, the margin above the NIST targets is 3.2 to 3.5 bits. These are the project's own estimates; see section 4 of the paper.
+Even at the limit $\alpha \ge 0.578$ of the dual exponent, the margin above the NIST targets is 3.1 to 5.3 bits. These are the project's own estimates; see section 4 of the paper.
 
 ---
 
@@ -288,7 +289,7 @@ Decapsulation runs in constant time. It always runs both branches, and it uses i
    3. Return `ct_select(ss_ok, ss_rej, ok_1 | ok_2)`.
 
 > [!NOTE]
-> The unmasked decapsulation sets `has_b` when the nullity is at least 1. The masked decapsulation requires a nullity of at least $t = 3$. This closes a chosen-ciphertext oracle on the case nullity $= 1$. Both rules accept every valid ciphertext, because $o - r_E \ge 8 \ge 3$ for all production parameter sets.
+> The unmasked decapsulation sets `has_b` when the nullity is at least 1. The masked decapsulation requires a nullity of at least $t = 3$. This closes a chosen-ciphertext oracle on the case nullity $= 1$. Both rules accept every valid ciphertext, because $o - r_E \ge 24 \ge 3$ for all production parameter sets.
 
 **Masked decapsulation** (`decaps_masked_dfa`). The output is identical to `KEM.Decaps`. The following values stay in 3-share (second-order) masked form during the whole computation:
 

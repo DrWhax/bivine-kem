@@ -30,20 +30,22 @@ $$\gamma_{\text{inj}} = \Pr_{\mathsf{pk}}\left[\exists (r, E) \neq (r', E') : \s
 
 | Parameter set | $(n, K, r_E)$ | Exponent $K + 2r_E(2n - 2r_E) - n^2$ | $\gamma_{\text{inj}}$ |
 |---|---|---:|---:|
-| `BiVine-KEM-128` | $(138, 88, 38)$ | $-3{,}756$ | $< 2^{-29{,}940}$ |
-| `BiVine-KEM-192` | $(204, 132, 59)$ | $-7{,}264$ | $< 2^{-57{,}900}$ |
-| `BiVine-KEM-256` | $(270, 180, 79)$ | $-12{,}364$ | $< 2^{-98{,}550}$ |
+| `BiVine-KEM-128` | $(183, 120, 37)$ | $-11{,}761$ | $< 2^{-93{,}750}$ |
+| `BiVine-KEM-192` | $(270, 180, 58)$ | $-23{,}536$ | $< 2^{-187{,}600}$ |
+| `BiVine-KEM-256` | $(357, 236, 79)$ | $-39{,}365$ | $< 2^{-313{,}700}$ |
 
 ### 1.3 Decryption Failure Rate
 
 For an honestly generated $(r, U, V)$, decapsulation fails only if one of these events occurs:
 
-1. $U$ or $V$ does not have full column rank $r_E$. The probability is at most $2 \cdot \frac{q}{q-1} q^{-(n - r_E + 1)}$, which is below $2^{-800}$ at level 1.
+1. $U$ or $V$ does not have full column rank $r_E$. The probability is at most $2 \cdot \frac{q}{q-1} q^{-(n - r_E + 1)}$, which is below $2^{-1170}$ at level 1.
 2. Both $O_L^T U$ and $O_R^T V$ fail to have full column rank $r_E$. These events are independent (Lean: `BiVineProof.ProbDFR`), so the probability is at most $\left(\frac{q}{q-1}\right)^2 q^{-2(o - r_E + 1)}$.
-3. A $(3v \times K)$ linear system, with $3K$ equations in $K$ unknowns, does not have full rank. The probability is at most $q^{-(2K+1)}$, which is below $2^{-1400}$ at level 1.
+3. A $(3v \times K)$ linear system, with $3K$ equations in $K$ unknowns, does not have full rank. The probability is at most $q^{-(2K+1)}$, which is below $2^{-1900}$ at level 1.
 
 Event 2 dominates. Therefore
-$$\delta_{\text{DFR}} < 2^{-143.5} \ (\text{level 1, } o - r_E = 8), \qquad 2^{-159.4} \ (\text{level 3, } o - r_E = 9), \qquad 2^{-191.3} \ (\text{level 5, } o - r_E = 11).$$
+$$\delta_{\text{DFR}} < 2^{-398.6} \ (\text{level 1, } o - r_E = 24), \qquad 2^{-526.1} \ (\text{level 3, } o - r_E = 32), \qquad 2^{-653.7} \ (\text{level 5, } o - r_E = 40).$$
+
+The gaps are chosen for the theorem in Section 1.4: they make $4q\sqrt{\delta_{\text{DFR}}} \le 2^{-\lambda}$ at $q = 2^{64}$ queries, which needs $\delta_{\text{DFR}} \le 2^{-(2\lambda + 132)}$.
 
 ### 1.4 Concrete Theorem
 
@@ -59,12 +61,14 @@ $$\mathrm{Adv}_{\text{OW-CPA}}^{\text{BiVine}}(\mathcal{B}) \le \mathrm{Adv}_{\t
 
 | Parameter set | $\delta_{\text{DFR}}$ | $4 q \sqrt{\delta_{\text{DFR}}}$ | $\gamma_{\text{inj}}$ |
 |---|---:|---:|---:|
-| `BiVine-KEM-128` | $2^{-143.5}$ | $2^{-5.7}$ | $< 2^{-29{,}940}$ |
-| `BiVine-KEM-192` | $2^{-159.4}$ | $2^{-13.7}$ | $< 2^{-57{,}900}$ |
-| `BiVine-KEM-256` | $2^{-191.3}$ | $2^{-29.7}$ | $< 2^{-98{,}550}$ |
+| `BiVine-KEM-128` | $2^{-398.6}$ | $2^{-133.3}$ | $< 2^{-93{,}750}$ |
+| `BiVine-KEM-192` | $2^{-526.1}$ | $2^{-197.1}$ | $< 2^{-187{,}600}$ |
+| `BiVine-KEM-256` | $2^{-653.7}$ | $2^{-260.8}$ | $< 2^{-313{,}700}$ |
 
-> [!WARNING]
-> With $q = 2^{64}$, the decryption-failure term $4q\sqrt{\delta_{\text{DFR}}}$ is **not negligible** for these parameters. At level 1 it is about $2^{-5.7}$. The same generic bound gives about $2^{-3.5}$ for ML-KEM-512 ($\delta = 2^{-139}$), so this reflects the looseness of the generic $\sqrt{\delta}$ term and is not specific to this scheme. Still, the theorem above does not give a meaningful concrete IND-CCA2 bound at $2^{64}$ queries for levels 1 and 3. A tighter treatment of decryption failures for `BiVine-KEM` is an open problem.
+At $q = 2^{64}$ queries, the decryption-failure and injectivity terms are below $2^{-\lambda}$ at every level. The bound is then dominated by $2q\sqrt{\mathrm{Adv}_{\text{OW-CPA}}}$. This square-root loss is generic to QROM $\mathsf{FO}$ bounds and does not depend on the parameters.
+
+> [!NOTE]
+> Earlier parameter sets used $o - r_E = 8$, 9 and 11, with $\delta_{\text{DFR}} < 2^{-143.5}$, $2^{-159.4}$ and $2^{-191.3}$. For them the term $4q\sqrt{\delta_{\text{DFR}}}$ at $q = 2^{64}$ was about $2^{-5.7}$, $2^{-13.7}$ and $2^{-29.7}$, so the theorem gave no meaningful bound at levels 1 and 3. The same generic bound gives about $2^{-3.5}$ for ML-KEM-512 ($\delta = 2^{-139}$). The current gaps remove this problem at the cost of larger keys.
 
 ---
 

@@ -29,38 +29,39 @@ See [paper section 3](paper/main.md#3-construction-of-bivine-kem-and-bivine-pke)
 
 | Parameter set | NIST level | Public key | Ciphertext | Shared secret |
 |---|---:|---:|---:|---:|
-| `BiVine-KEM-128` | 1 | 181.9 KB | 18.6 KB | 32 B |
-| `BiVine-KEM-192` | 3 | 596.1 KB | 40.6 KB | 32 B |
-| `BiVine-KEM-256` | 5 | 1,423.9 KB | 71.2 KB | 32 B |
+| `BiVine-KEM-128` | 1 | 436.1 KB | 32.7 KB | 32 B |
+| `BiVine-KEM-192` | 3 | 1,423.9 KB | 71.2 KB | 32 B |
+| `BiVine-KEM-256` | 5 | 3,263.7 KB | 124.5 KB | 32 B |
 
 ### ARM64: Apple M5 Pro (NEON, hardware SHA3)
 
 | Parameter set | KeyGen | Encaps | Decaps | Decaps (masked) | Decaps (bare metal) |
 |---|---:|---:|---:|---:|---:|
-| `BiVine-KEM-128` | 2.04 ms | 1.06 ms | 2.86 ms | 83.9 ms | 7.55 ms |
-| `BiVine-KEM-192` | 5.50 ms | 2.85 ms | 7.37 ms | 202.5 ms | 23.1 ms |
-| `BiVine-KEM-256` | 10.58 ms | 5.29 ms | 14.05 ms | 392.4 ms | 53.3 ms |
+| `BiVine-KEM-128` | 4.48 ms | 2.11 ms | 5.71 ms | 138.2 ms | 17.0 ms |
+| `BiVine-KEM-192` | 10.72 ms | 5.18 ms | 13.61 ms | 347.4 ms | 52.1 ms |
+| `BiVine-KEM-256` | 23.67 ms | 10.67 ms | 26.45 ms | 688.7 ms | 118.5 ms |
 
 ### x86-64: Intel Core i5-12400T (AVX2)
 
 | Parameter set | KeyGen | Encaps | Decaps | Decaps (masked) | Decaps (bare metal) |
 |---|---:|---:|---:|---:|---:|
-| `BiVine-KEM-128` | 4.05 ms | 2.41 ms | 6.66 ms | 315.7 ms | 15.2 ms |
-| `BiVine-KEM-192` | 15.33 ms | 5.75 ms | 16.00 ms | 763.5 ms | 45.0 ms |
-| `BiVine-KEM-256` | 30.94 ms | 11.91 ms | 31.18 ms | 1,483.9 ms | 103.9 ms |
+| `BiVine-KEM-128` | 7.49 ms | 3.42 ms | 9.13 ms | 417.2 ms | 28.0 ms |
+| `BiVine-KEM-192` | 28.26 ms | 10.06 ms | 25.43 ms | 1,074.5 ms | 86.2 ms |
+| `BiVine-KEM-256` | 61.92 ms | 20.42 ms | 48.10 ms | 2,135.9 ms | 195.1 ms |
 
 How the numbers were measured:
 
 - **Setup:** Rust 1.101 with `--release` and the default features. The `parallel` feature spreads keygen, encaps and decaps work across threads (M5 Pro: 15 cores; i5-12400T: 6 cores, 12 threads). Bare-metal decaps uses one core.
 - **x86-64 runs:** the machine had some background load. Each figure is the better of two runs.
-- **Encaps and decaps:** these stream the public matrices from the seed. With a pre-expanded key they are faster. At level 1, encaps takes 0.31 ms on ARM64 and 0.77 ms on x86-64, and decaps takes 2.24 ms and 4.99 ms.
+- **Encaps and decaps:** these stream the public matrices from the seed. With a pre-expanded key they are faster. At level 1, encaps takes 0.59 ms on ARM64 and 1.08 ms on x86-64, and decaps takes 4.54 ms and 7.80 ms.
 - **Masked decaps:** 3-share masking with fault checks (`decaps_masked_dfa`).
 - **Bare-metal decaps:** the `no_std`, no-allocation API (`decaps_baremetal`) on one core. It runs in constant time but is not masked.
 - **Reproduce:** `cargo run --release` in `crates/bivine-kem` prints all columns except the bare-metal one.
 
 **Security and correctness:**
 
-- **Estimated security:** about 132, 196 and 259 bits for the three sets, from [analysis/security_estimator.py](analysis/security_estimator.py). These are the project's own estimates.
+- **Estimated security:** about 132, 198 and 260 bits for the three sets, from [analysis/security_estimator.py](analysis/security_estimator.py). These are the project's own estimates.
+- **Decryption failures:** the gap $o - r_E$ is 24, 32 and 40, so the DFR is below $2^{-398}$, $2^{-526}$ and $2^{-653}$. This keeps the decryption-failure term of the concrete QROM bound below $2^{-\lambda}$ at $2^{64}$ queries ([proof notes](paper/proofs/qrom_fo_and_s2d.md)).
 - **Decryption failure rate:** below 2⁻¹⁴³ at level 1. See [paper section 3.2](paper/main.md#32-correctness-and-decryption-failure-rate).
 
 ## Quick start

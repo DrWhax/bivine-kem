@@ -117,43 +117,43 @@ status = OPEN (NIST Level-1 threshold)
 
 [BiVine-KEM-128]
 id = 1
-params = (q=251, o=46, n=138, K=88, rE=38)
-pq_security_bits = 133.1
-sm_bottleneck = Double-KKM b=3 (n'_eff=55.86)
-wedge_key_bits = 185.1
-dfr = 2^-143
-pk_bytes = 186241
-ct_bytes = 19044
-pk_shake256 = acb9d8ff4bc611c5bf7bd4c183d0fa57fddc6c2aac2044c578d69bb48c823695
-ct_shake256 = bfd65c8e14965e55288e74680f0d1fd31b939cc40ce651dbcd5d0d838343992d
-ss_commit = 7dbbf0a8154a9928e740fcb3ebc9e3d7426ec09f0d468d2d0dac878cacef713d
+params = (q=251, o=61, n=183, K=120, rE=37)
+pq_security_bits = 133.4
+sm_bottleneck = Double-KKM b=2 (n'_eff=57.68)
+wedge_key_bits = 222.1
+dfr = 2^-398
+pk_bytes = 446553
+ct_bytes = 33489
+pk_shake256 = d451ec27fcdece4bba1d924b35ace2307a2f2692046fa7e7e64971fbe8fca462
+ct_shake256 = 80faf1bbabeff32215171a757e760b24896bbf3eb2fe8c323013f23777c1a8a8
+ss_commit = 1d90d213b5d99185490dd67190bd7c92fb93d65e5603d506a9274c04bbf80f47
 status = OPEN (Production v2 NIST Level 1)
 
 [BiVine-KEM-192]
 id = 3
-params = (q=251, o=68, n=204, K=132, rE=59)
-pq_security_bits = 196.2
-sm_bottleneck = Double-KKM b=5 (n'_eff=83.00)
-wedge_key_bits = 236.6
-dfr = 2^-159
-pk_bytes = 610401
-ct_bytes = 41616
-pk_shake256 = e0aac5a6d34c6f8a6b04961a2a750bf008bc9aea72b708a93555a5bf429c1c78
-ct_shake256 = 98381835d50168c4e23394345505ecb8f9a290e116d65979580be5aba63f6b9c
-ss_commit = 74b66c0dcefcf93c40e39c627a71c7595f94118d98c5640757248e23f0040e09
-status = OPEN (Production v2 NIST Level 3, rE=59)
+params = (q=251, o=90, n=270, K=180, rE=58)
+pq_security_bits = 198.9
+sm_bottleneck = Double-KKM b=3 (n'_eff=87.55)
+wedge_key_bits = 284.9
+dfr = 2^-526
+pk_bytes = 1458033
+ct_bytes = 72900
+pk_shake256 = 67585dc9e1e11578dc92bb30b32472473e9db09b3a146c3c9d7b19887466c4e6
+ct_shake256 = 951bd2bf8e5b315c59073f206582844c3c9c788660ed959019f086d9adcb36d6
+ss_commit = c3070d0d79b92287d94823ce2c1b07197ce8271096eba58ad4cee3b56269392f
+status = OPEN (Production v2 NIST Level 3)
 
 [BiVine-KEM-256]
 id = 5
-params = (q=251, o=90, n=270, K=180, rE=79)
-pq_security_bits = 260.3
-sm_bottleneck = Double-KKM b=5 (n'_eff=114.44)
-wedge_key_bits = 284.9
-dfr = 2^-191
-pk_bytes = 1458033
-ct_bytes = 72900
-pk_shake256 = 0f23ad9cca0deaffb16a8478c958ab2f111335a6f533c9643cdd85c5bee3c46b
-ct_shake256 = a69c3eb56afc0b66714d495064a68ef654c501a9f835dcf8d7490eee605d7438
-ss_commit = 2f7c82a16c9f166fde22e1ca4d1faa0075e6fa7beaa24f30528fbc2cccb6fc2b
-status = OPEN (Production v2 NIST Level 5, rE=79)
+params = (q=251, o=119, n=357, K=236, rE=79)
+pq_security_bits = 260.7
+sm_bottleneck = Double-KKM b=4 (n'_eff=116.41)
+wedge_key_bits = 339.5
+dfr = 2^-653
+pk_bytes = 3342029
+ct_bytes = 127449
+pk_shake256 = 56fb5e3b64c1bdfaa6850ea8ea76092040161e87d58a5231650a1c4ea4b63eed
+ct_shake256 = e44bc5c0478f8aa14274b7ba73b3cf9cef4488ba69b056476b3f91b9ca5de204
+ss_commit = ac7fac7c867505d5a54f50b8aae4ce7ec4b77afcd62795c668e69dc1bab2d38e
+status = OPEN (Production v2 NIST Level 5)
 

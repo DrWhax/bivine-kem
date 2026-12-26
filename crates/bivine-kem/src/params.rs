@@ -4,9 +4,11 @@
 //!   - Ratio r = n / o = 3 (completely eliminates Beullens' Intersection Attack),
 //!   - K <= v = n - o = 2o (keeps rectangular MinRank L(x) 100% trivial; even K for 2-way SHAKE128),
 //!   - Pure single-matrix ciphertext `ct = C ∈ F_251^{n x n}` (`ct_bytes = n * n`, zero `d` overhead),
-//!   - Dual-branch DFR <= 2^-143.5 (L1), 2^-159.4 (L3), 2^-191.3 (L5),
-//!   - Double-KKM PQ security >= 132.5 / 196.2 / 259.7 bits cons (139.0 / 203.3 / 267.2 bits std);
-//!     ADWXXZ-25 Stacked-W_{Sbar} 1M BW >= 132.1 / 195.9 / 259.4 bits.
+//!   - Gap o - r_E = 24 / 32 / 40, so the dual-branch DFR is below 2^-398.6 / 2^-526.1 / 2^-653.7
+//!     and the QROM decryption-failure term 4q*sqrt(DFR) at q = 2^64 queries is below
+//!     2^-128 / 2^-192 / 2^-256 (see `paper/proofs/qrom_fo_and_s2d.md`),
+//!   - Double-KKM PQ security >= 132.8 / 198.3 / 260.1 bits (139.7 / 205.8 / 268.0 bits std);
+//!     ADWXXZ-25 Stacked-W_{Sbar} 1M BW >= 132.6 / 198.1 / 260.0 bits.
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Params {
@@ -31,36 +33,36 @@ impl Params {
         r_e: 6,
     };
 
-    /// NIST Security Level 1 (Compact v2: 181.9 KB PK, 18.6 KB CT, 133.1b Double-KKM cons /
-    /// 139.5b std PQ, DFR < 2^-143, Annih = 180.1b, KernQ = 169.7b, KS-Q = 203.2b, WedgeBip = 185.1b).
+    /// NIST Security Level 1 (436.1 KB PK, 32.7 KB CT, 132.8b Double-KKM / 139.7b std PQ,
+    /// DFR < 2^-398, KernQ = 167b, KS-Q = 264b, WedgeBip = 222.1b).
     pub const BIVINE_128: Self = Self {
         name: "BiVine-KEM-128",
         id: 1,
-        o: 46,
-        n: 138,
-        k: 88,
-        r_e: 38,
+        o: 61,
+        n: 183,
+        k: 120,
+        r_e: 37,
     };
 
-    /// NIST Security Level 3 (Compact v2 hardened r_E=59: 596.1 KB PK, 40.6 KB CT, 196.2b Double-KKM
-    /// cons / 203.3b std PQ, 195.9b ADWXXZ-25 1M BW, DFR < 2^-159, Annih = 355.7b, KernQ = 251.0b).
+    /// NIST Security Level 3 (1423.9 KB PK, 71.2 KB CT, 198.3b Double-KKM / 205.8b std PQ,
+    /// 198.1b ADWXXZ-25 1M BW, DFR < 2^-526, KernQ = 252b, KS-Q = 381b, WedgeBip = 284.9b).
     pub const BIVINE_192: Self = Self {
         name: "BiVine-KEM-192",
         id: 3,
-        o: 68,
-        n: 204,
-        k: 132,
-        r_e: 59,
-    };
-
-    /// NIST Security Level 5 (Compact v2 hardened r_E=79: 1423.9 KB PK, 71.2 KB CT, 260.3b Double-KKM
-    /// cons / 267.8b std PQ, DFR < 2^-191, KernQ = 335.9b, KS-Q = 381.3b, WedgeBip = 284.9b).
-    pub const BIVINE_256: Self = Self {
-        name: "BiVine-KEM-256",
-        id: 5,
         o: 90,
         n: 270,
         k: 180,
+        r_e: 58,
+    };
+
+    /// NIST Security Level 5 (3263.7 KB PK, 124.5 KB CT, 260.1b Double-KKM / 268.0b std PQ,
+    /// DFR < 2^-653, KernQ = 337b, KS-Q = 498b, WedgeBip = 339.5b).
+    pub const BIVINE_256: Self = Self {
+        name: "BiVine-KEM-256",
+        id: 5,
+        o: 119,
+        n: 357,
+        k: 236,
         r_e: 79,
     };
 

@@ -107,18 +107,19 @@ def optimize_f16(label: str, target_pq: float, target_dfr: float, o_range):
 
 
 def main():
-    f251_l1 = evaluate("F_251 (v2 L1)", 251, 46, 88, 38)
-    f251_l3 = evaluate("F_251 (v2 L3)", 251, 68, 132, 58)
-    f251_l5 = evaluate("F_251 (v2 L5)", 251, 90, 180, 77)
+    f251_l1 = evaluate("F_251 (v2 L1)", 251, 61, 120, 37)
+    f251_l3 = evaluate("F_251 (v2 L3)", 251, 90, 180, 58)
+    f251_l5 = evaluate("F_251 (v2 L5)", 251, 119, 236, 79)
 
-    f16_l1 = optimize_f16("F_16  (opt L1)", 135.0, 143.0, range(70, 110, 2))
-    f16_l3 = optimize_f16("F_16  (opt L3)", 197.0, 175.0, range(106, 156, 2))
-    f16_l5 = optimize_f16("F_16  (opt L5)", 260.0, 223.0, range(140, 200, 2))
+    # DFR targets make the QROM term 4q*sqrt(DFR) at q = 2^64 at most 2^-lambda.
+    f16_l1 = optimize_f16("F_16  (opt L1)", 134.5, 388.0, range(90, 200, 2))
+    f16_l3 = optimize_f16("F_16  (opt L3)", 201.0, 516.0, range(130, 260, 2))
+    f16_l5 = optimize_f16("F_16  (opt L5)", 264.5, 644.0, range(170, 320, 2))
 
     pairs = [
-        ("NIST L1 (target >= 135 bits PQ, DFR <= 2^-143)", f251_l1, f16_l1),
-        ("NIST L3 (target >= 197 bits PQ, DFR <= 2^-175)", f251_l3, f16_l3),
-        ("NIST L5 (target >= 260 bits PQ, DFR <= 2^-223)", f251_l5, f16_l5),
+        ("NIST L1 (target >= 134.5 bits PQ, DFR <= 2^-388)", f251_l1, f16_l1),
+        ("NIST L3 (target >= 201 bits PQ, DFR <= 2^-516)", f251_l3, f16_l3),
+        ("NIST L5 (target >= 264.5 bits PQ, DFR <= 2^-644)", f251_l5, f16_l5),
     ]
 
     print("=" * 120)
