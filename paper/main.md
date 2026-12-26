@@ -445,7 +445,7 @@ Are oil-and-vinegar schemes less safe than lattice-based or code-based schemes? 
 3. **Phase transitions and key size.** Secret subspace problems become polynomial at $r \le 2$ (non-commutative rank) and at $K = \Omega(v^2)$ (linearization). Public keys need $\Omega(n^3)$ field elements uncompressed, or $\Omega(K o^2)$ compressed. At level 1 this is about 182 KB, compared with about 1 KB for ML-KEM-768.
 4. **Two assumptions.** Practical sizes need two assumptions: decisional secret subspace and decisional MinRank. Encryption from search secret subspace alone (Note 000067) still needs $\lambda > 2^{2.6 \times 10^{13}}$, even after our improvements.
 
-**Recommendation.** For deployment today, use ML-KEM, ideally in a hybrid with X25519 or Classic McEliece. It is smaller and much better studied than any oil-and-vinegar PKE.
+**Recommendation.** For deployment today, use ML-KEM, alone or in a hybrid with ECDH over P-384 or P-521, or use Classic McEliece. Both are much better studied than any oil-and-vinegar PKE.
 
 **Value of this work.**
 
