@@ -79,7 +79,7 @@ def run_grover_bihomogeneous_xl():
     # until equations >= monomials gives M = C(y_rem + d_y, d_y) * (K + 1)):
     q = 251
     bl_shift = math.log2(3.0 / 2.0)
-    for name, n, K, r in [("BiVine-KEM-128", 138, 88, 38), ("BiVine-KEM-192", 204, 132, 58), ("BiVine-KEM-256", 270, 180, 79)]:
+    for name, n, K, r in [("BiVine-KEM-128", 186, 124, 38), ("BiVine-KEM-192", 273, 180, 59), ("BiVine-KEM-256", 360, 240, 80)]:
         base_cons = double_kkm_support_minors_cost(n, n, K, r, q, max_b=8)[0] - bl_shift
         best_cost = float("inf")
         best_cfg = None
@@ -111,7 +111,7 @@ def run_multi_target_convexity_proof():
     print("\n=== PART 3: Multi-Target Grover Convexity Barrier (d/dK log2(BL) vs (1/2) log2(251)) ===")
     bl_shift = math.log2(3.0 / 2.0)
     grover_per_var = 0.5 * math.log2(251)  # 3.986 bits per guessed r-variable
-    for name, n, K, r in [("BiVine-KEM-128", 138, 88, 38), ("BiVine-KEM-192", 204, 132, 58), ("BiVine-KEM-256", 270, 180, 79)]:
+    for name, n, K, r in [("BiVine-KEM-128", 186, 124, 38), ("BiVine-KEM-192", 273, 180, 59), ("BiVine-KEM-256", 360, 240, 80)]:
         c0 = double_kkm_support_minors_cost(n, n, K, r, 251, max_b=8)[0] - bl_shift
         c4 = double_kkm_support_minors_cost(n, n, K - 4, r, 251, max_b=8)[0] - bl_shift
         slope = (c0 - c4) / 4.0
@@ -129,9 +129,9 @@ def run_10bit_final_verdict():
     bw1_shift = math.log2(3.0 / 1.0)
     from goal_shave_7bits_audit import omega_rect_wxxz2024
     for name, n, K, r, nist in [
-        ("BiVine-KEM-128", 138, 88, 38, 128),
-        ("BiVine-KEM-192", 204, 132, 58, 192),
-        ("BiVine-KEM-256", 270, 180, 79, 256),
+        ("BiVine-KEM-128", 186, 124, 38, 128),
+        ("BiVine-KEM-192", 273, 180, 59, 192),
+        ("BiVine-KEM-256", 360, 240, 80, 256),
     ]:
         kp = K + 1
         _, bardet_std, _ = support_minors_cost(n, n, K, r, 251, quantum=True, max_b=8)

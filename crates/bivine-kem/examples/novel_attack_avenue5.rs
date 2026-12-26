@@ -336,9 +336,9 @@ fn main() {
     println!("\n[5B] Asymptotic Analysis of Plucker Bi-Degree (1,2) & Bilateral Cauchy-Binet det(E[I,J]) = d_I * c_J on BiVine-128/192/256:");
     println!("------------------------------------------------------------------------------------------------------------------------");
     for &(name, k, r_e, np_b2) in &[
-        ("BiVine-KEM-128", 112usize, 44usize, 69usize),
-        ("BiVine-KEM-192", 144,      60,      91),
-        ("BiVine-KEM-256", 192,      80,     127),
+        ("BiVine-KEM-128", 124usize, 38usize,  59usize),
+        ("BiVine-KEM-192", 180,      59,       92),
+        ("BiVine-KEM-256", 240,      80,      126),
     ] {
         // Compute log2 of C(np, rE)
         let mut log_c = 0.0f64;
@@ -369,13 +369,15 @@ fn main() {
     // u^T M_i y = 0 in n = 3o unknowns -> right nullspace IS THE ENTIRE o-DIMENSIONAL SUBSPACE O_R!!
     // And once O_R is known, O_L = ker([M_i O_R]^T) recovers ALL of O_L instantaneously!
     for &(name, o, n, k) in &[
-        ("BiVine-Toy",     10usize,  30usize,  20usize),
-        ("BiVine-KEM-128", 56,      168,      112),
-        ("BiVine-KEM-192", 72,      216,      144),
-        ("BiVine-KEM-256", 96,      288,      192),
+        ("BiVine-Toy",      10usize,  30usize,  20usize),
+        ("BiVine-KEM-128",  62,      186,      124),
+        ("BiVine-KEM-192",  91,      273,      180),
+        ("BiVine-KEM-256", 120,      360,      240),
     ] {
+        let ker_dim = n - k;
         println!(
-            "  {name:<14} | o={o:2} n={n:3} K={k:3} | 1 leaked vector in O_L -> {k} linear eqs in {n} vars -> exact {o}-dim kernel = FULL O_R & O_L!"
+            "  {name:<14} | o={o:3} n={n:3} K={k:3} | 1 leaked vector in O_L -> {k} linear eqs in {n} vars -> {ker_dim}-dim kernel (excess {}) containing full O_R!",
+            ker_dim - o
         );
     }
     println!("  CRITICAL ENGINEERING INSIGHT: Zero tolerance for partial O_L/O_R leakage (1 single leaked vector breaks the full key)!");

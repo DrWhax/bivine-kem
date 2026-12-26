@@ -204,9 +204,9 @@ def run_attack_42():
     # 42B: Hardened BiVine-KEM-128 / 192 / 256 bounds under O(M)-mem (2*M) vs unbounded-RAM (1*M)!
     print("  [42B Hardened L1/L3/L5 Bounds] (Double-KKM + Asymmetric Block-Wiedemann):")
     for name, o, n, K, rE in [
-        ("BiVine-KEM-128", 46, 138, 88, 38),
-        ("BiVine-KEM-192", 68, 204, 132, 58),
-        ("BiVine-KEM-256 (rE=79)", 90, 270, 180, 79),
+        ("BiVine-KEM-128", 62, 186, 124, 38),
+        ("BiVine-KEM-192", 91, 273, 180, 59),
+        ("BiVine-KEM-256", 120, 360, 240, 80),
     ]:
         c_wied, c_gemm, c_std, _ = double_kkm_support_minors_cost(n, n, K, rE, 251, max_b=8)
         c_2m = c_wied - math.log2(3.0 / 2.0)  # O(M) memory: 2*M SpMVs
@@ -393,7 +393,7 @@ def run_attack_44():
     print(f"  [44A Live F_3 Break] o={o}, n={n}, K={K} (|P^5(F_3)|=364):")
     print(f"       BipSS exact (o,o)-bicliques = {len(found_bicliques)} (twin bucket size={twin_sz}) vs Uniform = {uni_bicliques} -> RECOVERED 100% EXACT (O_L, O_R)!!")
     print("  [44B Asymptotic Cost] Finding a twin pair in P^{3o-1}(F_251) requires hitting P(O_R) (density q^{-2o}):")
-    for name, o_p in [("BiVine-KEM-128", 46), ("BiVine-KEM-192", 68), ("BiVine-KEM-256", 90)]:
+    for name, o_p in [("BiVine-KEM-128", 62), ("BiVine-KEM-192", 91), ("BiVine-KEM-256", 120)]:
         cl_bits = 2 * o_p * math.log2(251)
         pq_bits = o_p * math.log2(251)
         print(f"    {name}: classical = {cl_bits:.1f} bits | Grover = {pq_bits:.1f} bits (2x harder than Kipnis-Shamir!)")

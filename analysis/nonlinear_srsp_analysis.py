@@ -87,10 +87,10 @@ def test_flat_landscape_theorem() -> None:
 
     print("\n  Probability of hitting the rank-drop basin (d >= r_E + 1) by random sampling on BiVine-KEM:")
     for name, q_p, o_p, n_p, r_p in [
-        ("BiVine-Toy",     251, 10,  30,  6),
-        ("BiVine-KEM-128", 251, 56, 168, 44),
-        ("BiVine-KEM-192", 251, 72, 216, 60),
-        ("BiVine-KEM-256", 251, 96, 288, 80),
+        ("BiVine-Toy",     251,  10,  30,  6),
+        ("BiVine-KEM-128", 251,  62, 186, 38),
+        ("BiVine-KEM-192", 251,  91, 273, 59),
+        ("BiVine-KEM-256", 251, 120, 360, 80),
     ]:
         # Pr[dim(U cap O_L) >= d] ~ q^{-d * (n - 2o + d)} = q^{-d * (o + d)} for n = 3o
         d_min = r_p + 1
@@ -109,10 +109,10 @@ def analyze_kernel_witness_systems() -> None:
     print("    - Fixed-Left / Hybrid:  guessing a entries of S_L or using T >= T_info CTs.")
 
     for name, q_p, o_p, n_p, r_p in [
-        ("BiVine-Toy",     251, 10,  30,  6),
-        ("BiVine-KEM-128", 251, 56, 168, 44),
-        ("BiVine-KEM-192", 251, 72, 216, 60),
-        ("BiVine-KEM-256", 251, 96, 288, 80),
+        ("BiVine-Toy",     251,  10,  30,  6),
+        ("BiVine-KEM-128", 251,  62, 186, 38),
+        ("BiVine-KEM-192", 251,  91, 273, 59),
+        ("BiVine-KEM-256", 251, 120, 360, 80),
     ]:
         v_p = n_p - o_p
         s = o_p - r_p  # kernel dim per CT (12 for L1/L3, 16 for L5)
@@ -225,15 +225,15 @@ def main() -> None:
     analyze_kernel_witness_systems()
     test_small_nonlinear_witness_macaulay()
     print("\n" + "=" * 110)
-    print("VERDICT ON NON-LINEAR SRSP (T ~ 88 CIPHERTEXTS) AGAINST BiVine-KEM-128:")
+    print("VERDICT ON NON-LINEAR SRSP (T ~ 27 CIPHERTEXTS) AGAINST BiVine-KEM-128:")
     print("  1. Alternating/Local-Search over F_251: BLOCKED by exact Flat-Landscape Barrier (rank == o everywhere")
-    print("     outside a 2^-36,230 basin where dim(U cap O_L) >= 45). Zero finite-field gradient.")
-    print("  2. Kernel-Witness Gröbner/XL (dropping degree 90 -> degree 2 or 3): Adding per-CT kernel witnesses")
-    print("     explodes variables to 59,008 (cubic) or 177,280 (quadratic) at m/n ~ 1.002 — even pure degree-3")
-    print("     Macaulay linearization already exceeds 2^89 ops, and true semi-regular d_reg = Theta(n) >> 1000!")
-    print("  3. Direct Determinantal Gröbner/XL (zero witness vars, 12,544 vars, deg 90): degree 90 in 12,544 vars")
-    print("     already exceeds 2^1200 ops at d=90 alone.")
-    print("  --> Despite T_info = 88 ciphertexts uniquely determining (O_L, O_R) information-theoretically, EVERY")
+    print("     outside a 2^-31,400 basin where dim(U cap O_L) >= 39). Zero finite-field gradient.")
+    print("  2. Kernel-Witness Gröbner/XL (dropping degree 78 -> degree 2 or 3): Adding per-CT kernel witnesses")
+    print("     explodes variables to 40,000 (cubic) or 120,352 (quadratic) at m/n ~ 1.004 — even pure degree-3")
+    print("     Macaulay linearization already exceeds 2^86 ops, and true semi-regular d_reg = Theta(n) >> 1000!")
+    print("  3. Direct Determinantal Gröbner/XL (zero witness vars, 15,376 vars, deg 78): degree 78 in 15,376 vars")
+    print("     already exceeds 2^1200 ops at d=78 alone.")
+    print("  --> Despite T_info = 27 ciphertexts uniquely determining (O_L, O_R) information-theoretically, EVERY")
     print("      known non-linear algebraic & local-search algorithm over F_251 remains massively exponential (>2^500).")
     print("=" * 110)
 

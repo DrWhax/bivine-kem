@@ -172,9 +172,9 @@ def run_7bit_ledger():
     bl_shift = math.log2(3.0 / 2.0)
     bw1_shift = math.log2(3.0 / 1.0)
     tiers = [
-        ("BiVine-KEM-128", 138, 88, 38),
-        ("BiVine-KEM-192", 204, 132, 58),
-        ("BiVine-KEM-256 (rE=79)", 270, 180, 79),
+        ("BiVine-KEM-128", 186, 124, 38),
+        ("BiVine-KEM-192", 273, 180, 59),
+        ("BiVine-KEM-256", 360, 240, 80),
     ]
     for name, n, K, r in tiers:
         kp = K + 1

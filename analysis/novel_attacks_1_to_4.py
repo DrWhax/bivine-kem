@@ -364,9 +364,9 @@ def run_avenue_2() -> None:
     cand_parts = sorted(cand_parts_set, key=lambda p: (sum(p), len(p), p))
 
     for name, q, o, n, K in [
-        ("BiVine-KEM-128", 251, 56, 168, 112),
-        ("BiVine-KEM-192", 251, 72, 216, 144),
-        ("BiVine-KEM-256", 251, 96, 288, 192),
+        ("BiVine-KEM-128", 251,  62, 186, 124),
+        ("BiVine-KEM-192", 251,  91, 273, 180),
+        ("BiVine-KEM-256", 251, 120, 360, 240),
     ]:
         v = n - o
         log2q = math.log2(q)
@@ -566,9 +566,9 @@ def run_avenue_3() -> None:
 
     print("\n[3B] Exact Scaling of Multi-Ciphertext Compound-Matrix Attack on Production BiVine-KEM:")
     for name, o_p, n_p, r_p in [
-        ("BiVine-KEM-128", 56, 168, 44),
-        ("BiVine-KEM-192", 72, 216, 60),
-        ("BiVine-KEM-256", 96, 288, 80),
+        ("BiVine-KEM-128",  62, 186, 38),
+        ("BiVine-KEM-192",  91, 273, 59),
+        ("BiVine-KEM-256", 120, 360, 80),
     ]:
         v_p = n_p - o_p
         # Unknowns = C(v + rE + 1, rE + 1)^2; data needed T >= unknowns; solve cost ~ unknowns^2!
@@ -633,9 +633,9 @@ def run_avenue_4() -> None:
     #   nc-rank(A^T M B) <= 2m - (d1 + d2) <= m - 1 < m!).
     # Note: we ALSO check the Kipnis-Shamir boundary d1 + d2 == m (when m >= 2)!
     for name, q_p, o_p, n_p in [
-        ("BiVine-KEM-128", 251, 56, 168),
-        ("BiVine-KEM-192", 251, 72, 216),
-        ("BiVine-KEM-256", 251, 96, 288),
+        ("BiVine-KEM-128", 251,  62, 186),
+        ("BiVine-KEM-192", 251,  91, 273),
+        ("BiVine-KEM-256", 251, 120, 360),
     ]:
         v_p = n_p - o_p
         log2q = math.log2(q_p)

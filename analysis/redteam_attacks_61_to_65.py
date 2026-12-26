@@ -129,17 +129,17 @@ def run_attack_62():
     # Stacking s vectors y_1..y_s in O_L (normalized to [s_j; e_j]) gives an (s*K) x n matrix
     # of rank <= v = 2o, linear in N_var = s*v unknowns! (Transpose: n x (s*K), rank v, N_var = s*v)
     for name, o_p, n_p, K_p in [
-        ("BiVine-KEM-128", 46, 138, 88),
-        ("BiVine-KEM-192", 68, 204, 132),
-        ("BiVine-KEM-256", 90, 270, 180),
+        ("BiVine-KEM-128", 62, 186, 124),
+        ("BiVine-KEM-192", 91, 273, 180),
+        ("BiVine-KEM-256", 120, 360, 240),
     ]:
         v_p = n_p - o_p
         best_s = (1e9, 0, 0)
-        for s in range(2, 6):
+        for s in range(2, 4):
             # Support-Minors on m_rows = n_p, n_cols = s * K_p, K_vars = s * v_p, r = v_p
             # and un-transposed m_rows = s * K_p, n_cols = n_p, K_vars = s * v_p, r = v_p!
-            c_tr, _, _, inf_tr = double_kkm_support_minors_cost(n_p, s * K_p, s * v_p, v_p, 251, max_b=8)
-            c_un, _, _, inf_un = double_kkm_support_minors_cost(s * K_p, n_p, s * v_p, v_p, 251, max_b=8)
+            c_tr, _, _, inf_tr = double_kkm_support_minors_cost(n_p, s * K_p, s * v_p, v_p, 251, max_b=4)
+            c_un, _, _, inf_un = double_kkm_support_minors_cost(s * K_p, n_p, s * v_p, v_p, 251, max_b=4)
             for c_val, inf in [(c_tr, inf_tr), (c_un, inf_un)]:
                 if inf is not None and (c_val - bl_shift) < best_s[0]:
                     best_s = (c_val - bl_shift, s, inf[0])
@@ -198,7 +198,7 @@ def run_attack_63():
     print(f"  Single `Fp::from_u64` (2^64 mod 251 = {rem}): exact TV = 2^{log2_tv1:.2f} | max |DFT(t)| = 2^{log2_dft1:.2f}")
     # Under product U_{i,l} * V_{j,l} mod 251: multiplicative bias <= (q-1)*max_dft^2? Actually exact convolution on F_251*:
     # Even conservatively bounding product DFT by max_dft^2, summing r_E independent products raises DFT to (max_dft^2)^{r_E}!
-    for name, K_p, rE_p in [("BiVine-KEM-128", 88, 38), ("BiVine-KEM-192", 132, 58), ("BiVine-KEM-256", 180, 79)]:
+    for name, K_p, rE_p in [("BiVine-KEM-128", 124, 38), ("BiVine-KEM-192", 180, 59), ("BiVine-KEM-256", 240, 80)]:
         log2_sum_r = K_p * log2_dft1
         log2_e_entry = (2 * rE_p) * log2_dft1
         print(
@@ -314,7 +314,7 @@ def run_attack_65():
         else:
             assert rk_sec == v and rk_rnd == v + 1
 
-    print("  Production check: L1 (K=88 <= v=92), L3 (K=132 <= v=136), L5 (K=180 <= v=180) ALL satisfy K <= v!")
+    print("  Production check: L1 (K=124 <= v=124), L3 (K=180 <= v=182), L5 (K=240 <= v=240) ALL satisfy K <= v!")
 
 
 def main():

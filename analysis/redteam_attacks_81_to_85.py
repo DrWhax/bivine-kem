@@ -106,9 +106,9 @@ def run_attack_81():
 def run_attack_82():
     print("\n=== ATTACK 82 (Quantum FO): Offline Quantum Failure Boosting vs QROM q_H = 2^64 Cap ===")
     for name, o_p, rE_p, dfr_log2 in [
-        ("BiVine-KEM-128", 46, 38, -143.5),
-        ("BiVine-KEM-192", 68, 58, -175.4),
-        ("BiVine-KEM-256 (rE=79)", 90, 79, -191.3),
+        ("BiVine-KEM-128", 62, 38, -398.6),
+        ("BiVine-KEM-192", 91, 59, -526.1),
+        ("BiVine-KEM-256", 120, 80, -653.7),
     ]:
         # Even WITH an oracle telling you whether a ciphertext fails (impossible offline without SK!),
         # Grover search for a failing ciphertext takes 1 / sqrt(DFR) = 2^{-dfr_log2 / 2} queries!
@@ -129,9 +129,9 @@ def run_attack_83():
     print("\n=== ATTACK 83 (Sensitivity): (K ± 4, r_E) Double-KKM + Block-Lanczos Tradeoff Surface ===")
     bl_shift = math.log2(3.0 / 2.0)
     for name, n_p, K_p, rE_p in [
-        ("BiVine-KEM-128", 138, 88, 38),
-        ("BiVine-KEM-192", 204, 132, 58),
-        ("BiVine-KEM-256", 270, 180, 79),
+        ("BiVine-KEM-128", 186, 124, 38),
+        ("BiVine-KEM-192", 273, 180, 59),
+        ("BiVine-KEM-256", 360, 240, 80),
     ]:
         entries = []
         for dk in [-4, 0, +4]:
@@ -223,7 +223,7 @@ def run_attack_84():
 def run_attack_85():
     print("\n=== ATTACK 85 (PK MITM): Meet-in-the-Middle on R_k = -((S_L^T L_k + Q_k) S_R + S_L^T P_k) ===")
     log2_q = math.log2(251)
-    for name, o_p, v_p in [("BiVine-KEM-128", 46, 92), ("BiVine-KEM-192", 68, 136), ("BiVine-KEM-256", 90, 180)]:
+    for name, o_p, v_p in [("BiVine-KEM-128", 62, 124), ("BiVine-KEM-192", 91, 182), ("BiVine-KEM-256", 120, 240)]:
         # Brute-force (S_L, S_R) = q^{2*v*o}; MITM guessing ONLY S_L (then solving linear eqs for S_R) = q^{v*o}!
         # Even guessing 1 single column of S_L (v elements) and checking if rank([S_L0^T L_k + Q_k | S_L0^T P_k + R_k]) drops
         # fails because K <= v (Attack 65!), so minimum guess is 2 columns of S_L = q^{2*v}!
