@@ -309,6 +309,30 @@ def double_kkm_support_minors_cost(m_rows: int, n_cols: int, K: int, r: int, q: 
     return best
 
 
+def row_annihilator_cost(n: int, K: int, r: int, q: int, max_s: int = 10):
+    """
+    Multi-row annihilator rank drop (Section 4.4, item 6; s2d_and_compression.py).
+    For s public probe vectors a_1..a_s, the common right annihilator
+      B_s = { b : a_j^T M_i b = 0 for all i, j }
+    has dimension n_B = n - s*K. Projecting C onto B_s gives s rows of E*B_s with no
+    unknowns, so the MinRank instance drops to rank r - s on n_B - s columns and n - s rows.
+    Returns (kkm_cons, kkm_std, sm_quantum_cons, info) of the cheapest s, costed with both
+    Double-KKM Support Minors and hybrid Support Minors (quantum). Returns 1e9 values if
+    no s applies.
+    """
+    best = (1e9, 1e9, 1e9, None)
+    for s in range(1, min(r, max_s)):
+        n_b = n - s * K
+        if n_b <= r - s + 2:
+            break
+        rows, cols, rr = n - s, n_b - s, r - s
+        kc, _, ks, kinfo = double_kkm_support_minors_cost(rows, cols, K, rr, q, max_b=8)
+        sq, _, _ = support_minors_cost(rows, cols, K, rr, q, quantum=True, max_b=4)
+        if min(kc, sq) < min(best[0], best[2]):
+            best = (kc, ks, sq, (s, n_b, rr, kinfo))
+    return best
+
+
 def analyze_param_set(ps: ParamSet):
     sm_c_cons, sm_c_std, sm_c_info = support_minors_cost(ps.n, ps.n, ps.K, ps.r_E, ps.q, quantum=False, max_delta=8)
     sm_q_cons, sm_q_std, sm_q_info = support_minors_cost(ps.n, ps.n, ps.K, ps.r_E, ps.q, quantum=True, max_delta=8)
@@ -320,12 +344,13 @@ def analyze_param_set(ps: ParamSet):
     ks_c = kipnis_shamir_cost(ps.n, ps.o, ps.q, quantum=False)
     ks_q = kipnis_shamir_cost(ps.n, ps.o, ps.q, quantum=True)
     ws_cost, ws_d = wedge_schur_cost(ps.n, ps.o, ps.K, ps.mode)
+    ann_kkm, ann_std, ann_sq, ann_info = row_annihilator_cost(ps.n, ps.K, ps.r_E, ps.q)
     inter_active = ps.n < 3 * ps.o
     rect_mr_trivial = ps.K <= ps.v
     dual_safe = (ps.r_E + 1) * ps.K >= ps.n
 
-    min_c = min(sm_c_cons, kkm_cons, ker_c, ks_c, ws_cost, rect2_q)
-    min_q = min(sm_q_cons, kkm_cons, ker_q, ks_q, ws_cost, rect2_q)
+    min_c = min(sm_c_cons, kkm_cons, ker_c, ks_c, ws_cost, rect2_q, ann_kkm)
+    min_q = min(sm_q_cons, kkm_cons, ker_q, ks_q, ws_cost, rect2_q, ann_kkm, ann_sq)
 
     print(f"=== {ps.name} (NIST L{ps.nist_level}, mode={ps.mode}) ===")
     print(f"  Params: q={ps.q}, o={ps.o}, n={ps.n} (r={ps.n/ps.o:.2f}), v={ps.v}, K={ps.K}, r_E={ps.r_E}")
@@ -345,6 +370,11 @@ def analyze_param_set(ps: ParamSet):
           f"(b={sm_q_info[0]}, a={sm_q_info[1]}, n'={sm_q_info[2]}, delta={sm_q_info[4]}, logM={sm_q_info[3]:.1f})")
     print(f"    Double-KKM SM (tightest):{kkm_cons:6.1f}b cons | {kkm_gemm:6.1f}b GEMM | {kkm_std:6.1f}b std "
           f"(b={kkm_info[0]}, n'_eff={kkm_info[1]}, t={kkm_info[2]}/{kkm_info[3]}, logM={kkm_info[4]})")
+    if ann_info is None:
+        print("    Row-Annihilator Drop:    INAPPLICABLE")
+    else:
+        print(f"    Row-Annihilator Drop:    {ann_kkm:6.1f}b KKM cons | {ann_std:6.1f}b KKM std | {ann_sq:6.1f}b SM quantum "
+              f"(s={ann_info[0]}, n_B={ann_info[1]}, r={ann_info[2]}, b={ann_info[3][0]}, n'_eff={ann_info[3][1]})")
     print(f"    Bilinear Dual Attack:    {'BLOCKED ((r_E+1)K >= n)' if dual_safe else 'VULNERABLE!'}")
     print(f"  --> OVERALL CONSERVATIVE SECURITY: {min_c:.1f}b classical | {min_q:.1f}b post-quantum")
     print()
@@ -353,9 +383,9 @@ def analyze_param_set(ps: ParamSet):
 def main():
     params = [
         ParamSet("BiVine-Toy (TEST ONLY)", 0, 251, 10, 30, 20, 6, "bipartite"),
-        ParamSet("BiVine-KEM-128", 1, 251, 61, 183, 120, 37, "bipartite"),
-        ParamSet("BiVine-KEM-192", 3, 251, 90, 270, 180, 58, "bipartite"),
-        ParamSet("BiVine-KEM-256", 5, 251, 119, 357, 236, 79, "bipartite"),
+        ParamSet("BiVine-KEM-128", 1, 251, 62, 186, 124, 38, "bipartite"),
+        ParamSet("BiVine-KEM-192", 3, 251, 91, 273, 180, 59, "bipartite"),
+        ParamSet("BiVine-KEM-256", 5, 251, 120, 360, 240, 80, "bipartite"),
         # Comparison against textbook alternating UOV with K=o
         ParamSet("AltOV-KEM-128 (comparison)", 1, 256, 96, 288, 96, 76, "alternating"),
     ]

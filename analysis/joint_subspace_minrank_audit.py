@@ -2,7 +2,7 @@
 """
 Joint Subspace + MinRank Cryptanalysis & Full-Rank Dec-BipSS Invariant Audit.
 
-Investigates the two highest-priority open cryptanalytic questions for BiVine-KEM v2:
+Investigates the two highest-priority open cryptanalytic questions for BiVine-KEM:
   1. JOINT MULTI-CIPHERTEXT + PLANTED-SUBSPACE SUPPORT-MINORS AUDIT:
      Given T ciphertexts C_1, ..., C_T under the SAME BiVine public key (M_0, ..., M_{K-1}
      with O_L^T M_i O_R = 0), does combining equations across multiple ciphertexts OR
@@ -310,19 +310,20 @@ def test_2_dec_bipss_invariants_r2_vs_r3():
             assert max_ba == n * n and min_ua == n * n, "r=3 MUST generate full matrix algebra M_n!"
 
     print()
-    # (3) Summarize Subspace-Hybrid Chain excess degrees of freedom on v2 BiVine-KEM-128 (o=46, n=138, K=88)
-    print("[3] SUBSPACE-HYBRID CHAIN EXCESS CONSTRAINTS ON v2 BiVine-KEM-128 (o=46, n=138, K=88)")
+    # (3) Summarize Subspace-Hybrid Chain excess degrees of freedom on the current BiVine-KEM-128
+    #     (o=62, n=186, K=124, r_E=38)
+    print("[3] SUBSPACE-HYBRID CHAIN EXCESS CONSTRAINTS ON BiVine-KEM-128 (o=62, n=186, K=124)")
     print("-" * 104)
-    o, n, K = 46, 138, 88
+    o, n, K = 62, 186, 124
     v = n - o
-    for d in (1, 2, 3, 10, 46):
+    for d in (1, 2, 3, 10, o):
         # Constraints imposed by O_L^T M_i O_R = 0 with dim(O_L) = o, dim(O_R) = d:
         #   K * o * d linear constraints vs Grassmannian entropy o*(n-o) + d*(n-d)
         # Note: for H_{o, d}, O_L has dim o and O_R has dim d; excess = K*o*d - (o*v + d*(n-d))
         excess = K * o * d - (o * v + d * (n - d))
         status = "STATISTICALLY UNIFORM (excess <= 0)" if excess <= 0 else f"DISTINGUISHABLE (TV > 1 - 2^-{excess * math.log2(Q):.0f})"
         s2d = "Poly-time S2D (O(n*q^d))" if d <= 3 else "Exponential rank-1 barrier (q^d)"
-        print(f"  H_{{46, {d:2d}}}: constraints={K*o*d:6d} vs Grassmannian={o*v + d*(n-d):5d} | excess={excess:+7d} | {status} | {s2d}")
+        print(f"  H_{{{o}, {d:2d}}}: constraints={K*o*d:6d} vs Grassmannian={o*v + d*(n-d):5d} | excess={excess:+7d} | {status} | {s2d}")
     print("\nALL JOINT SUBSPACE+MINRANK & Dec-BipSS INVARIANT AUDITS PASSED!")
 
 

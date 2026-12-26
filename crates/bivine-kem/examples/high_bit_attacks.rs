@@ -4,13 +4,14 @@
 //!   1. Support-Minors (b=1) up to 31 bits: ACTUALLY BREAKS `Params::TOY` (o=10, n=30, K=20,
 //!      rE=6, 9900 x 9702 matrix) from (pk, ct) alone, recovering the exact 256-bit shared
 //!      secret `ss`, and verifies exact rank parity against Uniform Random MinRank.
-//!   2. Support-Minors (b=2) at exact BiVine-128/256 aspect ratio (rE/o = 0.80..0.833, where
-//!      b=1 is strictly underdetermined) up to 8820 x 6720, recovering exact (r, E) and
+//!   2. Support-Minors (b=2) at the BiVine-KEM-128/192/256 aspect ratio (rE/o = 0.613..0.667;
+//!      instances at rE/o = 0.600, 0.625, 0.667, where b=1 is strictly underdetermined at the chosen
+//!      n') up to 11424 x 8568, recovering exact (r, E) and
 //!      verifying rank parity against Uniform Random MinRank (0 hidden subspace leakage).
 //!   3. Multi-threaded Combinatorial Kernel Attack up to 24 bits (q=251, rE=1, 2, 3 -> up to
 //!      ~15.8M trials), recovering exact (r, E) and checking the exact q^{r_E} scaling law.
 //!   4. Bipartite Kipnis-Shamir Key Recovery:
-//!      (a) r=2 (n=2o) all the way to FULL NIST Level-1 o=56, n=112!
+//!      (a) r=2 (n=2o) all the way to FULL NIST Level-1 o=62, n=124!
 //!      (b) Hybrid Eigenvector + Left-Nullspace Oracle at n=2o+1 (q^1) and n=2o+2 (q^2 = 63k),
 //!      empirically proving the exact q^{n-2o} exponential wall up to r=3 (n=3o).
 
@@ -402,7 +403,7 @@ fn solve_support_minors_b1(
 }
 
 // ============================================================================
-// ATTACK 2: High-Bit Support-Minors (b=2) Solver at Exact BiVine-128 Aspect Ratio
+// ATTACK 2: High-Bit Support-Minors (b=2) Solver at the BiVine-KEM Aspect Ratio
 // ============================================================================
 
 fn solve_support_minors_b2(
@@ -634,7 +635,7 @@ fn mt_combinatorial_kernel_break(
 }
 
 // ============================================================================
-// ATTACK 4: Bipartite Kipnis-Shamir (r=2 up to o=56, n=112 + Hybrid n=2o+1, 2o+2!)
+// ATTACK 4: Bipartite Kipnis-Shamir (r=2 up to o=62, n=124 + Hybrid n=2o+1, 2o+2!)
 // ============================================================================
 
 fn mat_inv_fp(a: &[Fp], n: usize) -> Option<Vec<Fp>> {
@@ -809,7 +810,7 @@ fn poly_powmod_u128(base: &[Fp], mut exp: u128, modp: &[Fp]) -> Vec<Fp> {
 }
 /// Compute `base^((251^d - 1)/2) mod modp` cleanly for arbitrary `d >= 1` via repeated `p`-th powers!
 /// Note: `(q^d - 1)/2 = ((q - 1)/2) * (1 + q + q^2 + ... + q^{d-1})`, so we just accumulate
-/// `prod_{j=0}^{d-1} (base^{(q-1)/2})^{(q^j)}`! Works for ANY `d` (even `d = 56`, zero overflow!).
+/// `prod_{j=0}^{d-1} (base^{(q-1)/2})^{(q^j)}`! Works for ANY `d` (even `d = 62`, zero overflow!).
 fn poly_pow_half_qd(base: &[Fp], d: usize, modp: &[Fp]) -> Vec<Fp> {
     let cur_half = poly_powmod_u128(base, 125, modp); // (251 - 1)/2 = 125
     let mut prod = cur_half.clone();
@@ -932,9 +933,28 @@ fn ks_r2_break(o: usize) -> (Vec<usize>, usize, bool, f64) {
     let t0 = Instant::now();
     let n = 2 * o;
     let inst = gen_bivine_custom(o, n, 4.max(o), 1, format!("ks-r2-{o}").as_bytes());
-    let m0_inv = mat_inv_fp(&inst.ms[0], n).expect("M0 invertible");
-    let w = mat_mul_sq(&m0_inv, &inst.ms[1], n);
-    let chi = charpoly_krylov(&w, n, o as u64);
+    // `factor_monic_sqfree` requires a squarefree characteristic polynomial (a repeated
+    // factor makes equal-degree splitting loop forever), so walk the public pencils
+    // W = M_a^{-1} M_b until chi_W is squarefree, i.e. gcd(chi, chi') = 1.
+    let mut picked = None;
+    'pencil: for a in 0..inst.k {
+        let Some(ma_inv) = mat_inv_fp(&inst.ms[a], n) else {
+            continue;
+        };
+        for b in 0..inst.k {
+            if b == a {
+                continue;
+            }
+            let w = mat_mul_sq(&ma_inv, &inst.ms[b], n);
+            let chi = charpoly_krylov(&w, n, o as u64);
+            let dchi: Vec<Fp> = (1..chi.len()).map(|i| chi[i] * Fp::from_u64(i as u64)).collect();
+            if poly_gcd(chi.clone(), dchi).len() == 1 {
+                picked = Some((w, chi));
+                break 'pencil;
+            }
+        }
+    }
+    let (w, chi) = picked.expect("some pencil M_a^{-1} M_b has a squarefree characteristic polynomial");
     let factors = factor_monic_sqfree(chi, o as u64);
     let mut degs: Vec<usize> = factors.iter().map(|f| f.len() - 1).collect();
     degs.sort();
@@ -1244,15 +1264,21 @@ fn main() {
     }
 
     // ------------------------------------------------------------------------
-    // ATTACK 2: Real Support-Minors (b=2) at EXACT BiVine-128/256 Aspect Ratio!
+    // ATTACK 2: Real Support-Minors (b=2) at the BiVine-KEM-128/192/256 Aspect Ratio!
+    // (production rE/o = 38/62 = 0.613, 59/91 = 0.648, 80/120 = 0.667; the instances
+    //  below sit at 0.600, 0.625 and 0.667)
     // ------------------------------------------------------------------------
-    println!("\n[2] HIGH-BIT SUPPORT-MINORS (b=2) AT EXACT BiVine-128/256 ASPECT RATIO (rE/o = 0.80..0.833, WHERE b=1 FAILS!)");
+    println!("\n[2] HIGH-BIT SUPPORT-MINORS (b=2) AT BiVine-KEM-128/192/256 ASPECT RATIO (rE/o = 0.61..0.67, WHERE b=1 FAILS!)");
     println!("------------------------------------------------------------------------------------------------------------------------");
     for &(label, o, n, k, r_e, np, pred_a2) in &[
-        ("SM-b2 (o=5, rE=4, 0.80o)", 5usize, 15usize, 10usize, 4usize, 7usize, 2625usize),
-        ("SM-b2 (o=6, rE=5, 0.83o)", 6,      18,      12,      5,      8,      5184),
-        ("SM-b2 (o=7, rE=5, 0.71o)", 7,      21,      14,      5,      8,      6972),
+        ("SM-b2 (o=5, rE=3, 0.60o)", 5usize, 15usize, 10usize, 3usize, 5usize, 705usize),
+        ("SM-b2 (o=6, rE=4, 0.67o)", 6,      18,      12,      4,      7,      3717),
+        ("SM-b2 (o=8, rE=5, 0.625o)", 8,     24,      16,      5,      8,      9024),
     ] {
+        // b=1 at the same n' must be underdetermined (eqs < cols - 1), otherwise b=2 is not needed.
+        let b1_rows = n * combinations(np, r_e + 1).len();
+        let b1_cols = (k + 1) * combinations(np, r_e).len();
+        assert!(b1_rows + 1 < b1_cols, "b=1 is not underdetermined on {label}!");
         let inst_b = gen_bivine_custom(o, n, k, r_e, label.as_bytes());
         let (nr, nc, rk_b, nl_b, r_rec, ms_b) = solve_support_minors_b2(&inst_b, np, nthreads);
         let ok = r_rec.as_deref() == Some(inst_b.r_secret.as_slice());
@@ -1262,7 +1288,7 @@ fn main() {
         let (_, _, rk_u, _nl_u, _, _) = solve_support_minors_b2(&inst_u, np, nthreads);
         assert_eq!(rk_b, rk_u, "BiVine vs Uniform b=2 rank mismatch on {label}!");
         println!(
-            "  {:<26} | {nr:4}x{nc:<4} (A2={pred_a2:4}) | rk_BiVine={rk_b:4} (null={nl_b}) == rk_Unif={rk_u:4} | {:7.1} ms | EXACT b=2 SECRET RECOVERED!",
+            "  {:<26} | b=1 {b1_rows:4}x{b1_cols:<4} | b=2 {nr:5}x{nc:<5} (A2={pred_a2:4}) | rk_BiVine={rk_b:4} (null={nl_b}) == rk_Unif={rk_u:4} | {:7.1} ms | EXACT b=2 SECRET RECOVERED!",
             label, ms_b
         );
     }
@@ -1289,11 +1315,11 @@ fn main() {
     }
 
     // ------------------------------------------------------------------------
-    // ATTACK 4: Bipartite Kipnis-Shamir (r=2 at Full L1 o=56 + Hybrid n=2o+1, 2o+2)
+    // ATTACK 4: Bipartite Kipnis-Shamir (r=2 at Full L1 o=62 + Hybrid n=2o+1, 2o+2)
     // ------------------------------------------------------------------------
-    println!("\n[4] BIPARTITE KIPNIS-SHAMIR KEY RECOVERY: r=2 UP TO FULL L1 (o=56, n=112) & HYBRID n=2o+1, 2o+2!");
+    println!("\n[4] BIPARTITE KIPNIS-SHAMIR KEY RECOVERY: r=2 UP TO FULL L1 (o=62, n=124) & HYBRID n=2o+1, 2o+2!");
     println!("------------------------------------------------------------------------------------------------------------------------");
-    for &o in &[24usize, 56usize] {
+    for &o in &[24usize, 62usize] {
         let (degs, checked, ok, ms) = ks_r2_break(o);
         assert!(ok, "KS r=2 must break o={o}!");
         println!(

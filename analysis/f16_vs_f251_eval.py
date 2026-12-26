@@ -21,6 +21,7 @@ from security_estimator import (
     ParamSet,
     kernel_attack_cost,
     kipnis_shamir_cost,
+    row_annihilator_cost,
     support_minors_cost,
     wedge_schur_cost,
 )
@@ -43,7 +44,8 @@ def evaluate(label: str, q: int, o: int, K: int, r_e: int):
     ker_q = kernel_attack_cost(n, K, r_e, q, quantum=True)
     ks_q = kipnis_shamir_cost(n, o, q, quantum=True)
     ws_q, _ = wedge_schur_cost(n, o, K, "bipartite")
-    min_q = min(sm_q, ker_q, ks_q, ws_q)
+    _, _, ann_q, _ = row_annihilator_cost(n, K, r_e, q)
+    min_q = min(sm_q, ker_q, ks_q, ws_q, ann_q)
     return {
         "label": label,
         "q": q,
@@ -61,6 +63,7 @@ def evaluate(label: str, q: int, o: int, K: int, r_e: int):
         "ker_q": ker_q,
         "ks_q": ks_q,
         "ws_q": ws_q,
+        "ann_q": ann_q,
     }
 
 
@@ -91,7 +94,8 @@ def optimize_f16(label: str, target_pq: float, target_dfr: float, o_range):
                 continue
             sm_q, _, _ = support_minors_cost(n, n, mid, r_e, q, quantum=True, max_b=4, max_delta=2)
             ker_q = kernel_attack_cost(n, mid, r_e, q, quantum=True)
-            if min(sm_q, ker_q) >= target_pq:
+            ann_q = row_annihilator_cost(n, mid, r_e, q)[2] if min(sm_q, ker_q) >= target_pq else 0.0
+            if min(sm_q, ker_q, ann_q) >= target_pq:
                 found_k = mid
                 hi = mid - 1
             else:
@@ -107,19 +111,21 @@ def optimize_f16(label: str, target_pq: float, target_dfr: float, o_range):
 
 
 def main():
-    f251_l1 = evaluate("F_251 (v2 L1)", 251, 61, 120, 37)
-    f251_l3 = evaluate("F_251 (v2 L3)", 251, 90, 180, 58)
-    f251_l5 = evaluate("F_251 (v2 L5)", 251, 119, 236, 79)
+    f251_l1 = evaluate("F_251 (v2 L1)", 251, 62, 124, 38)
+    f251_l3 = evaluate("F_251 (v2 L3)", 251, 91, 180, 59)
+    f251_l5 = evaluate("F_251 (v2 L5)", 251, 120, 240, 80)
 
     # DFR targets make the QROM term 4q*sqrt(DFR) at q = 2^64 at most 2^-lambda.
-    f16_l1 = optimize_f16("F_16  (opt L1)", 134.5, 388.0, range(90, 200, 2))
-    f16_l3 = optimize_f16("F_16  (opt L3)", 201.0, 516.0, range(130, 260, 2))
-    f16_l5 = optimize_f16("F_16  (opt L5)", 264.5, 644.0, range(170, 320, 2))
+    # Security targets: the F_251 set's own estimate under this script's cost model.
+    t1, t3, t5 = (math.floor(r["min_q"] * 10) / 10 for r in (f251_l1, f251_l3, f251_l5))
+    f16_l1 = optimize_f16("F_16  (opt L1)", t1, 388.0, range(90, 220, 2))
+    f16_l3 = optimize_f16("F_16  (opt L3)", t3, 516.0, range(130, 280, 2))
+    f16_l5 = optimize_f16("F_16  (opt L5)", t5, 644.0, range(170, 340, 2))
 
     pairs = [
-        ("NIST L1 (target >= 134.5 bits PQ, DFR <= 2^-388)", f251_l1, f16_l1),
-        ("NIST L3 (target >= 201 bits PQ, DFR <= 2^-516)", f251_l3, f16_l3),
-        ("NIST L5 (target >= 264.5 bits PQ, DFR <= 2^-644)", f251_l5, f16_l5),
+        (f"NIST L1 (target >= {t1} bits PQ, DFR <= 2^-388)", f251_l1, f16_l1),
+        (f"NIST L3 (target >= {t3} bits PQ, DFR <= 2^-516)", f251_l3, f16_l3),
+        (f"NIST L5 (target >= {t5} bits PQ, DFR <= 2^-644)", f251_l5, f16_l5),
     ]
 
     print("=" * 120)
@@ -132,7 +138,7 @@ def main():
             print(
                 f"  {r['label']:<15} | o={r['o']:3d} n={r['n']:3d} K={r['K']:3d} rE={r['r_e']:3d} | "
                 f"PK={r['pk_kb']:7.1f} KB CT={r['ct_kb']:5.1f} KB | "
-                f"MinPQ={r['min_q']:5.1f} bits (SM b={b} n'={np} {r['sm_q']:.1f}b, KernQ={r['ker_q']:.1f}b, KSQ={r['ks_q']:.1f}b, Wedge={r['ws_q']:.1f}b) | "
+                f"MinPQ={r['min_q']:5.1f} bits (SM b={b} n'={np} {r['sm_q']:.1f}b, Annih={r['ann_q']:.1f}b, KernQ={r['ker_q']:.1f}b, KSQ={r['ks_q']:.1f}b, Wedge={r['ws_q']:.1f}b) | "
                 f"DFR<=2^-{r['dfr']:.0f}"
             )
         pk_ratio = r16["pk_kb"] / r251["pk_kb"]

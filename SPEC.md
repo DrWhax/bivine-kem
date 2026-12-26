@@ -37,18 +37,18 @@ All production parameter sets satisfy:
 | Parameter set | `id` | $o$ | $n$ | $v$ | $K$ | $r_E$ | NIST level |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | `BiVine-Toy` (testing only, insecure) | `0x00` | 10 | 30 | 20 | 20 | 6 | — |
-| `BiVine-KEM-128` | `0x01` | 61 | 183 | 122 | 120 | 37 | 1 |
-| `BiVine-KEM-192` | `0x03` | 90 | 270 | 180 | 180 | 58 | 3 |
-| `BiVine-KEM-256` | `0x05` | 119 | 357 | 238 | 236 | 79 | 5 |
+| `BiVine-KEM-128` | `0x01` | 62 | 186 | 124 | 124 | 38 | 1 |
+| `BiVine-KEM-192` | `0x03` | 91 | 273 | 182 | 180 | 59 | 3 |
+| `BiVine-KEM-256` | `0x05` | 120 | 360 | 240 | 240 | 80 | 5 |
 
 **Table 2.** Sizes in bytes.
 
 | Parameter set | `pk_bytes` | `sk_bytes` | `masked_sk_bytes` | `ct_bytes` |
 |---|---:|---:|---:|---:|
 | `BiVine-Toy` | 2,033 | 2,466 | 3,794 | 900 |
-| `BiVine-KEM-128` | 446,553 (436.1 KB) | 461,470 | 493,806 | 33,489 (32.7 KB) |
-| `BiVine-KEM-192` | 1,458,033 (1,423.9 KB) | 1,490,466 | 1,558,994 | 72,900 (71.2 KB) |
-| `BiVine-KEM-256` | 3,342,029 (3,263.7 KB) | 3,398,706 | 3,516,882 | 127,449 (124.5 KB) |
+| `BiVine-KEM-128` | 476,689 (465.5 KB) | 492,098 | 525,458 | 34,596 (33.8 KB) |
+| `BiVine-KEM-192` | 1,490,613 (1,455.7 KB) | 1,523,770 | 1,593,786 | 74,529 (72.8 KB) |
+| `BiVine-KEM-256` | 3,456,033 (3,375.0 KB) | 3,513,666 | 3,633,794 | 129,600 (126.6 KB) |
 
 The sizes follow these formulas:
 
@@ -64,16 +64,16 @@ ct_bytes        = n * n
 | Parameter set | DFR | Double-KKM (conservative) | Standard | Fast rectangular MM |
 |---|---:|---:|---:|---:|
 | `BiVine-Toy` | $< 2^{-79.7}$ | 30.7 | 35.1 | — |
-| `BiVine-KEM-128` | $< 2^{-398.6}$ | 132.8 | 139.7 | 132.6 |
-| `BiVine-KEM-192` | $< 2^{-526.1}$ | 198.3 | 205.8 | 198.1 |
-| `BiVine-KEM-256` | $< 2^{-653.7}$ | 260.1 | 268.0 | 260.0 |
+| `BiVine-KEM-128` | $< 2^{-398.6}$ | 133.8 | 140.7 | 133.5 |
+| `BiVine-KEM-192` | $< 2^{-526.1}$ | 196.6 | 204.1 | 196.4 |
+| `BiVine-KEM-256` | $< 2^{-653.7}$ | 261.6 | 269.5 | 261.4 |
 
 These estimates are the cost of the best Support Minors attack:
 
 - **Double-KKM:** Support Minors with the Double-KKM bound and Block-Lanczos ($2M$ sparse matrix-vector products).
 - **Fast rectangular MM:** stacked Support Minors with fast rectangular matrix multiplication (ADWXXZ, SODA 2025) and $1M$ block Wiedemann.
 
-Even at the limit $\alpha \ge 0.578$ of the dual exponent, the margin above the NIST targets is 3.1 to 5.3 bits. These are the project's own estimates; see section 4 of the paper.
+Even at the limit $\alpha \ge 0.578$ of the dual exponent, the margin above the NIST targets is 3.6 to 4.8 bits. These are the project's own estimates; see section 4 of the paper.
 
 ---
 

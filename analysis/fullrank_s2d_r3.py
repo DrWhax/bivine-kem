@@ -248,16 +248,16 @@ def test_mechanism_c_and_d_sharp_threshold_barrier():
     )
     assert abs(emp_prob - theo_prob) < 3.0 * math.sqrt(theo_prob * (1 - theo_prob) / trials)
 
-    print("\n  Exact Sharp-Threshold Oracle Barrier on BiVine-KEM v2 Production Tiers:")
+    print("\n  Exact Sharp-Threshold Oracle Barrier on the Current BiVine-KEM Production Sets:")
     for name, o_p, n_p, K_p in [
-        ("BiVine-KEM-128", 46, 138, 88),
-        ("BiVine-KEM-192", 68, 204, 132),
-        ("BiVine-KEM-256", 90, 270, 180),
+        ("BiVine-KEM-128", 62, 186, 124),
+        ("BiVine-KEM-192", 91, 273, 180),
+        ("BiVine-KEM-256", 120, 360, 240),
     ]:
         bits_r1 = o_p * math.log2(251)
         bits_gen = (o_p * o_p) * math.log2(251)
         print(
-            f"    {name} (o={o_p:2d}, n={n_p:3d}, K={K_p:3d}): "
+            f"    {name} (o={o_p:3d}, n={n_p:3d}, K={K_p:3d}): "
             f"rank-1 O_sharp hit = 2^-{bits_r1:5.1f} | generic perturbation hit = 2^-{bits_gen:7.1f} | "
             f"poly-time S2D holds iff distinguisher tolerates d* = O(1) (e.g. H_{{o,2}})"
         )

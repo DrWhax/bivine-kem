@@ -22,9 +22,17 @@ from __future__ import annotations
 
 import itertools
 import math
+import os
 import random
+import sys
 import time
 from typing import List, Optional, Tuple
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from security_estimator import support_minors_cost  # noqa: E402
+
+# BiVine-KEM-128 (NIST L1) production parameters, used only for the extrapolation summary.
+L1_Q, L1_O, L1_N, L1_K, L1_RE = 251, 62, 186, 124, 38
 
 
 # =============================================================================
@@ -788,18 +796,24 @@ def main() -> None:
     # -------------------------------------------------------------------------
     print("\n[5] LOWER-BIT BREAK EXTRAPOLATION & FULL-PARAMETER IMPACT SUMMARY")
     print("-" * 108)
+    l1_v = L1_N - L1_O
+    l1_log2q = math.log2(L1_Q)
+    sm_c = support_minors_cost(L1_N, L1_N, L1_K, L1_RE, L1_Q, quantum=False, max_delta=8)[0]
+    sm_q = support_minors_cost(L1_N, L1_N, L1_K, L1_RE, L1_Q, quantum=True, max_delta=8)[0]
     print("  1. Support-Minors (b=1): Recovers exact (r, E, ss) in <30 ms at rE=1..2 when cols <= eqs.")
     print("     Zero unexpected syzygies observed: Macaulay matrix achieves full predicted rank (nullity=1).")
-    print("     Because cols = (K+1)*C(n', rE) grows exponentially in rE, scaling to BiVine-128 (rE=44)")
-    print("     pushes optimal b=1..3 Support-Minors to 156.0 bits PQ (310.0 bits classical).")
+    print(f"     Because cols = (K+1)*C(n', rE) grows exponentially in rE, scaling to BiVine-128 (rE={L1_RE})")
+    print(f"     pushes optimal Support-Minors to {sm_q:.1f} bits PQ ({sm_c:.1f} bits classical).")
     print("  2. Combinatorial Kernel: Recovers exact (r, E) in ~1.0x q^{rE} trials (tight match!).")
-    print("     At BiVine-128 (q=251, rE=44): classical 251^44 = 2^{350.8}, Grover = 2^{175.4}.")
+    print(f"     At BiVine-128 (q={L1_Q}, rE={L1_RE}): classical {L1_Q}^{L1_RE} = 2^{{{L1_RE * l1_log2q:.1f}}}, "
+          f"Grover = 2^{{{L1_RE * l1_log2q / 2:.1f}}}.")
     print("  3. Kipnis-Shamir (r=2): CATASTROPHIC polynomial-time break (<100 ms even at o=16, n=32)!")
     print("     If a designer ever shrinks n/o toward 2 to cut PK size, the entire secret key collapses")
     print("     instantly. At r=3 (n=3o), dim(O_L^perp)=2o > o destroys the invariant subspace completely.")
     print("  4. Bipartite Linearization (K vs (v+1)^2): CATASTROPHIC linear-algebra break when K >= (v+1)^2")
-    print("     (or with d_L*d_R guesses satisfying K*d_L*d_R >= (v+1)^2). At K = v = 2o, the bilinear system")
-    print("     has massive nullity (v^2+v+1 = 12,657 for L1), forcing ~q^{o} guesses -> >350 bits PQ.")
+    print("     (or with d_L*d_R guesses satisfying K*d_L*d_R >= (v+1)^2). At K <= v = 2o, the bilinear system")
+    print(f"     has massive nullity (v^2+v+1 = {l1_v * l1_v + l1_v + 1:,} for L1), forcing ~q^{{o}} guesses "
+          f"-> 2^{{{L1_O * l1_log2q:.1f}}} classical / 2^{{{L1_O * l1_log2q / 2:.1f}}} Grover.")
     print("\nALL 4 END-TO-END LOWER-BIT BREAKERS & SAFETY BOUNDARY ASSERTIONS PASSED!")
 
 

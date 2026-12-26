@@ -30,15 +30,15 @@ $$\gamma_{\text{inj}} = \Pr_{\mathsf{pk}}\left[\exists (r, E) \neq (r', E') : \s
 
 | Parameter set | $(n, K, r_E)$ | Exponent $K + 2r_E(2n - 2r_E) - n^2$ | $\gamma_{\text{inj}}$ |
 |---|---|---:|---:|
-| `BiVine-KEM-128` | $(183, 120, 37)$ | $-11{,}761$ | $< 2^{-93{,}750}$ |
-| `BiVine-KEM-192` | $(270, 180, 58)$ | $-23{,}536$ | $< 2^{-187{,}600}$ |
-| `BiVine-KEM-256` | $(357, 236, 79)$ | $-39{,}365$ | $< 2^{-313{,}700}$ |
+| `BiVine-KEM-128` | $(186, 124, 38)$ | $-11{,}976$ | $< 2^{-95{,}400}$ |
+| `BiVine-KEM-192` | $(273, 180, 59)$ | $-23{,}845$ | $< 2^{-190{,}000}$ |
+| `BiVine-KEM-256` | $(360, 240, 80)$ | $-39{,}760$ | $< 2^{-316{,}900}$ |
 
 ### 1.3 Decryption Failure Rate
 
 For an honestly generated $(r, U, V)$, decapsulation fails only if one of these events occurs:
 
-1. $U$ or $V$ does not have full column rank $r_E$. The probability is at most $2 \cdot \frac{q}{q-1} q^{-(n - r_E + 1)}$, which is below $2^{-1170}$ at level 1.
+1. $U$ or $V$ does not have full column rank $r_E$. The probability is at most $2 \cdot \frac{q}{q-1} q^{-(n - r_E + 1)}$, which is below $2^{-1180}$ at level 1.
 2. Both $O_L^T U$ and $O_R^T V$ fail to have full column rank $r_E$. These events are independent (Lean: `BiVineProof.ProbDFR`), so the probability is at most $\left(\frac{q}{q-1}\right)^2 q^{-2(o - r_E + 1)}$.
 3. A $(3v \times K)$ linear system, with $3K$ equations in $K$ unknowns, does not have full rank. The probability is at most $q^{-(2K+1)}$, which is below $2^{-1900}$ at level 1.
 
@@ -61,9 +61,9 @@ $$\mathrm{Adv}_{\text{OW-CPA}}^{\text{BiVine}}(\mathcal{B}) \le \mathrm{Adv}_{\t
 
 | Parameter set | $\delta_{\text{DFR}}$ | $4 q \sqrt{\delta_{\text{DFR}}}$ | $\gamma_{\text{inj}}$ |
 |---|---:|---:|---:|
-| `BiVine-KEM-128` | $2^{-398.6}$ | $2^{-133.3}$ | $< 2^{-93{,}750}$ |
-| `BiVine-KEM-192` | $2^{-526.1}$ | $2^{-197.1}$ | $< 2^{-187{,}600}$ |
-| `BiVine-KEM-256` | $2^{-653.7}$ | $2^{-260.8}$ | $< 2^{-313{,}700}$ |
+| `BiVine-KEM-128` | $2^{-398.6}$ | $2^{-133.3}$ | $< 2^{-95{,}400}$ |
+| `BiVine-KEM-192` | $2^{-526.1}$ | $2^{-197.1}$ | $< 2^{-190{,}000}$ |
+| `BiVine-KEM-256` | $2^{-653.7}$ | $2^{-260.8}$ | $< 2^{-316{,}900}$ |
 
 At $q = 2^{64}$ queries, the decryption-failure and injectivity terms are below $2^{-\lambda}$ at every level. The bound is then dominated by $2q\sqrt{\mathrm{Adv}_{\text{OW-CPA}}}$. This square-root loss is generic to QROM $\mathsf{FO}$ bounds and does not depend on the parameters.
 

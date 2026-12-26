@@ -15,7 +15,12 @@ Implements four deep empirical & analytical security tests:
 
 import itertools
 import math
+import os
 import random
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from security_estimator import support_minors_cost  # noqa: E402
 
 Q = 251
 
@@ -293,16 +298,18 @@ def nist_maxdepth_quantum_estimator():
     print("  Conservative oracle depth D_oracle: ~2^14 T-depth for F_251 linear solve (n x K).")
     print()
 
-    # Params: (name, NIST_L, q, o, n, K, r_E, sm_bits_cons)
+    # Params: (name, NIST_L, q, o, n, K, r_E); SM bits = conservative quantum Support Minors
+    # cost from security_estimator.support_minors_cost (max_delta=8), as in Table 4's SM row.
     sets = [
-        ("BiVine-KEM-128", 1, 251, 56, 168, 112, 44, 156.0),
-        ("BiVine-KEM-192", 3, 251, 72, 216, 144, 60, 206.8),
-        ("BiVine-KEM-256", 5, 251, 96, 288, 192, 80, 270.2),
+        ("BiVine-KEM-128", 1, 251, 62, 186, 124, 38),
+        ("BiVine-KEM-192", 3, 251, 91, 273, 180, 59),
+        ("BiVine-KEM-256", 5, 251, 120, 360, 240, 80),
     ]
     d_oracle_log2 = 14.0  # conservative depth of one F_251 Gaussian elimination check
     g_oracle_log2 = 22.0  # conservative gate count of one F_251 linear solve oracle
 
-    for name, lvl, q, o, n, K, r_E, sm_b in sets:
+    for name, lvl, q, o, n, K, r_E in sets:
+        sm_b = support_minors_cost(n, n, K, r_E, q, quantum=True, max_delta=8)[0]
         log2q = math.log2(q)
         # Search space exponents S = log2(N)
         s_ker = r_E * log2q            # Kernel attack search space

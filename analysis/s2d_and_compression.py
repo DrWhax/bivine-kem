@@ -5,7 +5,7 @@ Deep Research Analysis of the Two Open Theoretical Problems for BiVine-KEM:
   PART 1 — Search-to-Decision (S2D) at r = 3 (n = 3o, K = 2o):
     1A. Exact Subspace-Dimension Hybrid Chain H_{o,o} -> H_{o,o-1} -> ... -> H_{o,2} -> H_{o,1} ≈ U
         and exact statistical phase transition d_crit = 2 (H_{o,1} is statistically uniform;
-        H_{o,2} is already statistically far from uniform by > 2^{-47,344} on L1!).
+        H_{o,2} is already statistically far from uniform; exact TV bounds printed per level).
     1B. Live END-TO-END Polynomial-Time S2D Reduction at d* = 2 on a real r = 3 BiVine key:
         shrinks H_{o,o} -> H_{o,2} using (o - 2) known vectors W, probes T_v(M) = M_i + u_i v^T
         against a H_{o,2}-vs-H_{o,1} distinguisher oracle (O(n q^2) queries), recovers the 2-D
@@ -13,19 +13,27 @@ Deep Research Analysis of the Two Open Theoretical Problems for BiVine-KEM:
         EXACT ENTIRE SECRET KEY (O_L, O_R)!
     1C. Higher-Rank Perturbation Barrier (rank-s shared perturbation M_i + U_i V^T hits O_R^perp
         with probability q^{-s * d*}, strictly worse than s = 1!) and GL_n x GL_n x GL_K orbit
-        invariance audit.
+        invariance audit; production values q^{-s*o} (d* = o) for the current parameter sets.
 
   PART 2 — Unstructured Public-Key Size Lower Bound & Pareto Compression Frontier:
     2A. Exact Information-Theoretic (Shannon/Counting) Lower Bound:
           |aux| >= (K o^2 - 2 o v) * log2(q) bits (even for unbounded KeyGen!),
           and |aux| >= K o^2 * log2(q) bits for pk_seed-independent (O_L, O_R).
-        Proves Petzoldt compression (343.0 KB on L1) is within 3.6% of the absolute
-        information-theoretic floor (330.75 KB)!
+        Compares the floors with the actual Petzoldt-compressed public keys of the current
+        parameter sets (BiVine-KEM-128: 446,553 B = 436.1 KB).
     2B. Exact Pareto Frontier Search over ALL unstructured parameters (q, o, n >= 3o, K <= v, r_E)
         subject to ALL known attacks (Support-Minors b=1..5 + hybrid, Multi-Row Annihilator
         Rank-Drop for K < v, Combinatorial Kernel, Kipnis-Shamir, Bipartite Wedge/Schur,
-        2-Vec Rectangular MinRank) >= 128 bits PQ and dual-branch DFR <= 2^{-128}.
-        Answers decisively whether ANY unstructured parameter choice can beat 343 KB!
+        2-Vec Rectangular MinRank) >= 128 bits PQ, run twice:
+          (a) the original search: DFR <= 2^{-128}, gap o - r_E >= max(7, ceil(64/log2 q)),
+              o step 2, K step 4 (reproduces the earlier 155.5 KB / 169.5 KB result);
+          (b) the current design rule: QROM term 4 q_H sqrt(DFR) <= 2^{-128} at q_H = 2^64,
+              i.e. DFR <= 2^{-388}, on the original grid and on a fine grid (o, K step 1).
+
+Current parameter sets (q = 251, n = 3o, v = 2o):
+  BiVine-KEM-128: o=62,  n=186, K=124, r_E=38  (DFR < 2^-398.6)
+  BiVine-KEM-192: o=91,  n=273, K=180, r_E=59  (DFR < 2^-526.1)
+  BiVine-KEM-256: o=120, n=360, K=240, r_E=80  (DFR < 2^-653.7)
 """
 
 from __future__ import annotations
@@ -41,6 +49,14 @@ from security_estimator import (
     support_minors_cost,
     wedge_schur_cost,
 )
+
+
+# Current production parameter sets: (name, o, n, K, q, r_E)
+PRODUCTION_SETS = [
+    ("BiVine-KEM-128", 62, 186, 124, 251, 38),
+    ("BiVine-KEM-192", 91, 273, 180, 251, 59),
+    ("BiVine-KEM-256", 120, 360, 240, 251, 80),
+]
 
 
 # ============================================================================
@@ -155,17 +171,13 @@ def run_part1_s2d():
     print("\n[1A] Exact Statistical Phase Transition of Subspace-Dimension Hybrids H_{o, d}:")
     print("     H_{o,d}: K uniform n x n matrices vanishing on (o-dim O_L) x (d-dim O_R).")
     print("     Constraints = K*o*d  vs.  Grassmannian DOF = o*(n-o) + d*(n-d).")
-    for name, o, n, k, q in [
-        ("BiVine-KEM-128", 56, 168, 112, 251),
-        ("BiVine-KEM-192", 72, 216, 144, 251),
-        ("BiVine-KEM-256", 96, 288, 192, 251),
-    ]:
+    for name, o, n, k, q, _r_e in PRODUCTION_SETS:
         print(f"\n  {name} (o={o}, n={n}, K={k}, q={q}):")
         for d in [1, 2, 3, 4, o]:
             cons = k * o * d
             dof = o * (n - o) + d * (n - d)
             excess = cons - dof
-            status = "STAT. UNIFORM (excess <= 0)" if excess <= 0 else f"STAT. FAR (TV > 1 - 2^{-excess * math.log2(q):.0f})"
+            status = "STAT. UNIFORM (excess <= 0)" if excess <= 0 else f"STAT. FAR (TV > 1 - 2^-{excess * math.log2(q):.0f})"
             prob_hit_bits = d * math.log2(q)
             print(f"    d={d:2d}: constraints={cons:7d}, DOF={dof:6d}, excess={excess:+7d} | {status:34s} | Pr[v in O_R^perp]=q^-{d:<2d} (2^-{prob_hit_bits:5.1f})")
 
@@ -281,6 +293,10 @@ def run_part1_s2d():
         emp = hits / nt
         theo = q ** (-s * d_test)
         print(f"    s={s}, d*={d_test} (q={q}): empirical hit rate = {emp:.5f} ({hits}/{nt}) vs exact q^(-{s*d_test}) = {theo:.5f}")
+    print("    Production values at d* = o (full-rank distinguisher), Pr = q^{-s*o}:")
+    for name, o_p, _n_p, _k_p, q_p, _r_e in PRODUCTION_SETS:
+        vals = ", ".join(f"s={s}: 2^-{s * o_p * math.log2(q_p):.1f}" for s in (1, 2, 3))
+        print(f"      {name} (o={o_p}): {vals}")
 
 
 # ============================================================================
@@ -326,94 +342,156 @@ def run_part2_compression():
     print("              secret (O_L, O_R) in Gr(o,n) x Gr(o,n):")
     print("       (i)  pk_seed-independent (O_L, O_R):  |aux| >= K * o^2 * log2(q) bits  (Petzoldt is 100.0% optimal!)")
     print("       (ii) unbounded KeyGen (O_L,O_R may depend on pk_seed): |aux| >= (K*o^2 - 2*o*v) * log2(q) bits!")
-    for name, o, n, k, q in [
-        ("BiVine-KEM-128", 56, 168, 112, 251),
-        ("BiVine-KEM-192", 72, 216, 144, 251),
-        ("BiVine-KEM-256", 96, 288, 192, 251),
-    ]:
+    for name, o, n, k, q, _r_e in PRODUCTION_SETS:
         v = n - o
         petz_kb = (1 + 32 + k * o * o) / 1024.0
         exact_bits = k * o * o * math.log2(q)
         unbounded_bits = (k * o * o - 2 * o * v) * math.log2(q)
         pct = 100.0 * (unbounded_bits / 8.0) / (k * o * o)
         print(
-            f"  {name}: Petzoldt PK = {petz_kb:7.1f} KB | "
+            f"  {name}: Petzoldt PK = {petz_kb:7.1f} KB ({33 + k * o * o:,} B) | "
             f"Indep-Key Floor = {exact_bits/8192:7.1f} KB | "
             f"Unbounded-KeyGen Floor = {unbounded_bits/8192:7.1f} KB ({pct:.1f}% of Petzoldt!)"
         )
 
-    # 2B. Pareto Frontier Search: Can lowering K < v or changing q beat 343 KB for >= 128b PQ?
-    print("\n[2B] Exact Unstructured Parameter Pareto Search (Target: ALL attacks >= 128b PQ, DFR <= 2^-128, r = n/o = 3, K <= v):")
-    print("     Scanning q in {31, 61, 127, 251}, varying o, K <= 2o, r_E (including Multi-Row Annihilator Rank-Drop!):")
+    # 2B. Pareto Frontier Search: smallest unstructured public key at >= 128 bits PQ.
+    print("\n[2B] Exact Unstructured Parameter Pareto Search (Target: ALL attacks >= 128b PQ, r = n/o = 3, K <= v):")
+    print("     Varying q, o, K <= 2o, r_E = o - gap_min (including Multi-Row Annihilator Rank-Drop!)")
 
-    best_overall = []
-    for q in [31, 61, 127, 251]:
+    print("\n  (a) Original search: DFR <= 2^-128, gap o - r_E >= max(7, ceil(64/log2 q)), o step 2, K step 4:")
+    pareto_search(dfr_min=128.0, q_list=[31, 61, 127, 251], gap_rule="original",
+                  o_step=2, k_step=4, o_max=110)
+
+    print("\n  (b1) QROM design rule DFR <= 2^-388 (4 q_H sqrt(DFR) <= 2^-128 at q_H = 2^64), original grid (o step 2, K step 4):")
+    pareto_search(dfr_min=DFR_MIN_L1, q_list=[31, 61, 127, 251], gap_rule="dfr",
+                  o_step=2, k_step=4, o_max=200)
+
+    print("\n  (b2) QROM design rule DFR <= 2^-388, fine grid (o step 1, K step 1), incl. larger primes q:")
+    pareto_search(dfr_min=DFR_MIN_L1, q_list=[31, 61, 127, 251, 509, 1021, 2039, 4093], gap_rule="dfr",
+                  o_step=1, k_step=1, o_max=200)
+
+    # Reference: the current BiVine-KEM-128 set under the same cost functions.
+    name, o, n, k, q, r_e = PRODUCTION_SETS[0]
+    res = evaluate_candidate(q, o, k, r_e)
+    pk_kb = (33 + k * o * o * math.log2(q) / 8.0) / 1024.0
+    print(
+        f"\n  Reference {name} (q={q}, o={o}, K={k}, rE={r_e}): bit-packed PK={pk_kb:6.1f} KB "
+        f"(byte-packed {(33 + k * o * o) / 1024.0:.1f} KB) | minPQ={res[0]:5.1f}b "
+        f"(Kern={res[1]:.1f}b, SM={res[3]:.1f}b, Annih={res[4]:.1f}b, Wedge={res[2]:.1f}b, "
+        f"DFR=2^-{ParamSet('ref', 1, q, o, n, k, r_e).dfr_log2:.1f})"
+    )
+
+    # K-sweep at the current BiVine-KEM-128 core.
+    name, o, n, k0, q, r_e = PRODUCTION_SETS[0]
+    v = n - o
+    p0 = ParamSet("core", 1, q, o, n, k0, r_e)
+    print(f"\n[2C] K-Sweep at Fixed {name} Core (q={q}, o={o}, n={n}, rE={r_e}, DFR < 2^-{p0.dfr_log2:.1f}):")
+    print(f"     (Shows how much PK shrinks by reducing K < v={v} before Support-Minors / Annihilator hit!)")
+    for k in [122, 120, 112, 104, 96, 88, 80, 72, 64]:
+        p = ParamSet(f"K={k}", 1, q, o, n, k, r_e)
+        pk_kb = (33 + k * o * o) / 1024.0
+        sm_b, _, sm_info = support_minors_cost(n, n, k, r_e, q, quantum=True, max_b=4)
+        sm_d = f"b={sm_info[0]},a={sm_info[1]},n'={sm_info[2]}"
+        ann_b, ann_d = multi_row_annihilator_minrank_bits(p)
+        w_b, _ = wedge_schur_cost(n, o, k, "bipartite")
+        print(
+            f"  K={k:3d} (K/v={k/v:.2f}) | PK={pk_kb:6.1f} KB | "
+            f"SM={sm_b:5.1f}b ({sm_d:14s}) | Annih={ann_b:5.1f}b ({ann_d:34s}) | Wedge={w_b:5.1f}b"
+        )
+
+
+# QROM design rule at level 1: 4 * q_H * sqrt(DFR) <= 2^-128 with q_H = 2^64
+#   <=> DFR <= 2^-(2*128 + 2*(64 + 2)) = 2^-388.
+DFR_MIN_L1 = 2 * 128 + 2 * (64 + 2)
+
+
+def min_gap_for_dfr(q: int, dfr_min: float) -> int:
+    """Smallest o - r_E with dual-branch DFR (ParamSet.dfr_log2) >= dfr_min."""
+    g = 0
+    while ParamSet("g", 1, q, g + 1, 3 * (g + 1), 2 * (g + 1), 1).dfr_log2 < dfr_min:
+        g += 1
+    return g
+
+
+def evaluate_candidate(q: int, o: int, k: int, r_e: int):
+    n = 3 * o
+    v = 2 * o
+    p = ParamSet("cand", 1, q, o, n, k, r_e)
+    kern_q = kernel_attack_cost(n, v, r_e, q, quantum=True)
+    ks_q = kipnis_shamir_cost(n, o, q, quantum=True)
+    wedge_b, _ = wedge_schur_cost(n, o, k, "bipartite")
+    sm_b, _, sm_info = support_minors_cost(n, n, k, r_e, q, quantum=True, max_b=4)
+    ann_b, ann_desc = multi_row_annihilator_minrank_bits(p)
+    return min(kern_q, ks_q, wedge_b, sm_b, ann_b), kern_q, wedge_b, sm_b, ann_b, sm_info, ann_desc
+
+
+def pareto_search(dfr_min: float, q_list, gap_rule: str, o_step: int, k_step: int,
+                  o_max: int, target: float = 128.0):
+    best_overall = None
+    for q in q_list:
         bpe = math.log2(q) / 8.0  # optimal packed bytes per field element
         best_q = None
         # For r = 3, n = 3o, v = 2o:
         # KS quantum ~ (o/2)*log2(q) >= 128 -> o >= ceil(256 / log2(q))
         o_min = max(24, math.ceil(240.0 / math.log2(q)))
-        # DFR <= 2^-128 -> 2*(o - r_E + 1)*log2(q) >= 128 -> o - r_E >= ceil(64 / log2(q)) - 1
-        gap_min = max(7, math.ceil(64.0 / math.log2(q)))
-        for o in range(o_min, 110, 2):
+        if gap_rule == "original":
+            # DFR <= 2^-128 -> 2*(o - r_E + 1)*log2(q) >= 128 -> o - r_E >= ceil(64 / log2(q)) - 1
+            gap_min = max(7, math.ceil(64.0 / math.log2(q)))
+        else:
+            gap_min = min_gap_for_dfr(q, dfr_min)
+        for o in range(o_min, o_max, o_step):
             n = 3 * o
             v = 2 * o
             r_e = o - gap_min
             if r_e < 10:
                 continue
             p_probe = ParamSet("cand", 1, q, o, n, v, r_e)
-            if p_probe.dfr_log2 < 128.0:
+            if p_probe.dfr_log2 < dfr_min:
                 continue
             kern_q = kernel_attack_cost(n, v, r_e, q, quantum=True)
-            if kern_q < 128.0:
+            if kern_q < target:
                 continue
             ks_q = kipnis_shamir_cost(n, o, q, quantum=True)
-            if ks_q < 128.0:
+            if ks_q < target:
                 continue
             # Scan K from max(20, o//2) up to v = 2o
-            for k in range(max(20, o // 2), v + 1, 4):
+            for k in range(max(20, o // 2), v + 1, k_step):
                 p = ParamSet("cand", 1, q, o, n, k, r_e)
                 pk_packed_kb = (33 + k * o * o * bpe) / 1024.0
                 if best_q is not None and pk_packed_kb >= best_q[0]:
                     continue
                 wedge_b, _ = wedge_schur_cost(n, o, k, "bipartite")
-                if wedge_b < 128.0:
+                if wedge_b < target:
                     continue
                 sm_b, _, sm_info = support_minors_cost(n, n, k, r_e, q, quantum=True, max_b=4)
-                if sm_b < 128.0:
+                if sm_b < target:
                     continue
                 ann_b, ann_desc = multi_row_annihilator_minrank_bits(p)
-                if ann_b < 128.0:
+                if ann_b < target:
                     continue
                 min_pq = min(kern_q, ks_q, wedge_b, sm_b, ann_b)
-                if min_pq >= 128.0:
+                if min_pq >= target:
                     ct_kb = (32 + n * n * bpe) / 1024.0
                     sm_desc = f"b={sm_info[0]},a={sm_info[1]},n'={sm_info[2]}"
-                    best_q = (pk_packed_kb, ct_kb, p, min_pq, sm_b, ann_b, wedge_b, p.dfr_log2, sm_desc, ann_desc)
+                    best_q = (pk_packed_kb, ct_kb, p, min_pq, sm_b, ann_b, wedge_b, p.dfr_log2,
+                              sm_desc, ann_desc, kern_q)
         if best_q:
-            pk_kb, ct_kb, p, min_pq, sm_b, ann_b, w_b, dfr, sm_d, ann_d = best_q
-            best_overall.append(best_q)
+            pk_kb, ct_kb, p, min_pq, sm_b, ann_b, w_b, dfr, sm_d, ann_d, kern_q = best_q
+            if best_overall is None or pk_kb < best_overall[0]:
+                best_overall = best_q
             print(
-                f"  q={q:3d} (best): o={p.o:2d}, n={p.n:3d}, K={p.K:3d} (K/v={p.K/(2*p.o):.2f}), rE={p.r_E:2d} | "
-                f"PK={pk_kb:6.1f} KB, CT={ct_kb:5.1f} KB | minPQ={min_pq:5.1f}b "
-                f"(SM={sm_b:.1f}b, Annih={ann_b:.1f}b, Wedge={w_b:.1f}b, DFR=2^-{dfr:.0f})"
+                f"  q={q:4d} (gap>={gap_min:2d}, best): o={p.o:3d}, n={p.n:3d}, K={p.K:3d} (K/v={p.K/(2*p.o):.2f}), "
+                f"rE={p.r_E:3d} | PK={pk_kb:6.1f} KB, CT={ct_kb:5.1f} KB | minPQ={min_pq:5.1f}b "
+                f"(Kern={kern_q:.1f}b, SM={sm_b:.1f}b, Annih={ann_b:.1f}b, Wedge={w_b:.1f}b, DFR=2^-{dfr:.1f})"
             )
             print(f"           SM bottleneck: {sm_d} | Annih: {ann_d}")
-
-    # Also check: at fixed BiVine-KEM-128 (q=251, o=56, n=168, rE=44), how does K trade off PK vs security?
-    print("\n[2C] K-Sweep at Fixed BiVine-KEM-128 Core (q=251, o=56, n=168, rE=44, DFR < 2^-207):")
-    print("     (Shows EXACTLY how much PK shrinks by reducing K < v=112 before Support-Minors / Annihilator hit!)")
-    for k in [112, 96, 80, 72, 64, 56, 48, 40]:
-        p = ParamSet(f"K={k}", 1, 251, 56, 168, k, 44)
-        pk_kb = (33 + k * 56 * 56) / 1024.0
-        sm_b, _, sm_info = support_minors_cost(168, 168, k, 44, 251, quantum=True, max_b=4)
-        sm_d = f"b={sm_info[0]},a={sm_info[1]},n'={sm_info[2]}"
-        ann_b, ann_d = multi_row_annihilator_minrank_bits(p)
-        w_b, _ = wedge_schur_cost(168, 56, k, "bipartite")
-        print(
-            f"  K={k:3d} (K/v={k/112:.2f}) | PK={pk_kb:6.1f} KB | "
-            f"SM={sm_b:5.1f}b ({sm_d:14s}) | Annih={ann_b:5.1f}b ({ann_d:34s}) | Wedge={w_b:5.1f}b"
-        )
+        else:
+            print(f"  q={q:4d} (gap>={gap_min:2d}): no candidate with o < {o_max}")
+    if best_overall:
+        p = best_overall[2]
+        print(f"  => smallest overall: q={p.q}, o={p.o}, K={p.K}, rE={p.r_E}: PK={best_overall[0]:.1f} KB, "
+              f"minPQ={best_overall[3]:.1f}b")
+    return best_overall
 
 
 if __name__ == "__main__":
