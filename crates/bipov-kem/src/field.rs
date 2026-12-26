@@ -4,6 +4,7 @@
 //! Every arithmetic operation is constant-time (no secret-dependent branches or
 //! lookup tables) and overflow-free.
 
+#[cfg(feature = "alloc")]
 use alloc::vec::Vec;
 use core::ops::{Add, AddAssign, Mul, Neg, Sub, SubAssign};
 
@@ -298,9 +299,11 @@ pub fn zeroize_fp(buf: &mut [Fp]) {
 }
 
 /// Heap byte buffer that automatically zeroizes its contents on `Drop` and redacts `Debug`.
+#[cfg(feature = "alloc")]
 #[derive(Clone, PartialEq, Eq)]
 pub struct ZeroizingBytes(Vec<u8>);
 
+#[cfg(feature = "alloc")]
 impl ZeroizingBytes {
     pub fn new(bytes: Vec<u8>) -> Self {
         Self(bytes)
@@ -322,6 +325,7 @@ impl ZeroizingBytes {
     }
 }
 
+#[cfg(feature = "alloc")]
 impl core::ops::Deref for ZeroizingBytes {
     type Target = [u8];
     #[inline]
@@ -330,12 +334,14 @@ impl core::ops::Deref for ZeroizingBytes {
     }
 }
 
+#[cfg(feature = "alloc")]
 impl core::fmt::Debug for ZeroizingBytes {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "ZeroizingBytes([REDACTED; {} bytes])", self.0.len())
     }
 }
 
+#[cfg(feature = "alloc")]
 impl Drop for ZeroizingBytes {
     fn drop(&mut self) {
         zeroize_bytes(&mut self.0);

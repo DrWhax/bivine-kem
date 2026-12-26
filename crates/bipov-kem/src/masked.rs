@@ -71,19 +71,6 @@ pub const DFA_CHECK_ROUNDS: usize = 4;
 /// Probability of rank loss is `< 251^{-29} < 2^{-231}` (strictly smaller than KEM DFR).
 const PROJ_EXTRA_ROWS: usize = 28;
 
-/// Precomputed `2^b mod 251` for `b = 0..64` (used by 3-share $2$-SNI `b2a_u64_mod251_3share`).
-const POW2_MOD_251: [u32; 64] = {
-    let mut tbl = [0u32; 64];
-    let mut cur = 1u32;
-    let mut i = 0;
-    while i < 64 {
-        tbl[i] = cur;
-        cur = (cur * 2) % 251;
-        i += 1;
-    }
-    tbl
-};
-
 /// Control-Flow Integrity (CFI) stage domain tags absorbed in strict order into the 3-share CFI sponge.
 const CFI_S1_MAC: &[u8] = b"BipOV-CFI-S1-MAC";
 const CFI_S2_FREIV: &[u8] = b"BipOV-CFI-S2-FREIVALDS";
@@ -720,41 +707,104 @@ fn isw_dot3_ref(
     [c0, c1, c2]
 }
 
+/// 2nd-order ($2$-SNI) 3-share 1-bit B2A mod 251:
+/// given 3 Boolean shares `bit = [b0, b1, b2] ∈ {0, 1}^3`, returns 3 additive shares
+/// `a ∈ F_251^3` with `a[0] + a[1] + a[2] == (b0 ^ b1 ^ b2) mod 251` (`Lean Theorem 77`).
+#[inline]
+fn one_bit_b2a_3share_fp(bit: [u8; 3], rng: &mut MaskRng) -> [Fp; 3] {
+    const TWO: Fp = Fp::new_checked(2);
+    let a0 = isw_refresh3_fp([Fp::new_checked(bit[0] & 1), Fp::ZERO, Fp::ZERO], rng);
+    let a1 = isw_refresh3_fp([Fp::ZERO, Fp::new_checked(bit[1] & 1), Fp::ZERO], rng);
+    let a2 = isw_refresh3_fp([Fp::ZERO, Fp::ZERO, Fp::new_checked(bit[2] & 1)], rng);
+    let p01 = isw_mul3_ref(a0, a1, rng);
+    let x01 = [
+        share_barrier_fp(a0[0] + a1[0] - TWO * p01[0]),
+        share_barrier_fp(a0[1] + a1[1] - TWO * p01[1]),
+        share_barrier_fp(a0[2] + a1[2] - TWO * p01[2]),
+    ];
+    let p012 = isw_mul3_ref(x01, a2, rng);
+    [
+        share_barrier_fp(x01[0] + a2[0] - TWO * p012[0]),
+        share_barrier_fp(x01[1] + a2[1] - TWO * p012[1]),
+        share_barrier_fp(x01[2] + a2[2] - TWO * p012[2]),
+    ]
+}
+
+/// 2nd-order ($2$-SNI) 6-round Kogge-Stone 3-share 64-bit Boolean adder with exact carry-out:
+/// given 3-share Boolean `x, y` representing `X, Y ∈ [0, 2^64 - 1]`, returns `(sum_sh, carry_bit)`
+/// where `sum_sh` is 3-share Boolean `(X + Y) mod 2^64` and `carry_bit ∈ {0, 1}^3` is the
+/// 3-share Boolean carry `1[X + Y >= 2^64]`. Every gate is XOR or 3-share $2$-SNI `sec_and3_u64`.
+#[inline]
+fn sec_add3_u64_carry(x: [u64; 3], y: [u64; 3], rng: &mut MaskRng) -> ([u64; 3], [u8; 3]) {
+    let p_init = sec_xor3_u64(x, y);
+    let mut p = p_init;
+    let mut g = sec_and3_u64(x, y, rng);
+    for &d in &[1u32, 2, 4, 8, 16, 32] {
+        let g_sh = [
+            share_barrier_u64(g[0] << d),
+            share_barrier_u64(g[1] << d),
+            share_barrier_u64(g[2] << d),
+        ];
+        let pg = sec_and3_u64(p, g_sh, rng);
+        g = sec_xor3_u64(g, pg);
+        if d < 32 {
+            let p_sh = sec_refresh3_u64(
+                [
+                    share_barrier_u64(p[0] << d),
+                    share_barrier_u64(p[1] << d),
+                    share_barrier_u64(p[2] << d),
+                ],
+                rng,
+            );
+            p = sec_and3_u64(p, p_sh, rng);
+        }
+    }
+    let carry_in = [
+        share_barrier_u64(g[0] << 1),
+        share_barrier_u64(g[1] << 1),
+        share_barrier_u64(g[2] << 1),
+    ];
+    let sum = sec_xor3_u64(p_init, carry_in);
+    let carry_out = [
+        share_barrier_u8(((g[0] >> 63) & 1) as u8),
+        share_barrier_u8(((g[1] >> 63) & 1) as u8),
+        share_barrier_u8(((g[2] >> 63) & 1) as u8),
+    ];
+    (sum, carry_out)
+}
+
 /// 2nd-order ($2$-SNI) exact 3-share Boolean-to-Arithmetic mod-251 conversion (`b2a_u64_mod251_3share`):
 /// given 3 Boolean shares `w = [w0, w1, w2]`, returns 3 additive shares `a = [a0, a1, a2] ∈ F_251^3`
 /// with `a0 + a1 + a2 == Fp::from_u64(w0 ^ w1 ^ w2)` — 100% bit-exact for all `2^64` inputs!
 ///
-/// Uses bit-level exact algebraic XOR `x ⊕ y = x + y - 2xy (mod 251)` via 3-share $2$-SNI
-/// `isw_mul3_ref` (`Lean Theorem 77`), weighted by `POW2_MOD_251[b]` into `u32` accumulators
-/// (zero intermediate Barrett reductions, max sum `<= 4,000,000 << u32::MAX`).
+/// Coron-Großschädl-Vadnala / Bettale-Coron-Zeitoun 2nd-order B2A mod `2^64` + exact wrap carries:
+///   1. Sample 2 fresh uniform masks `r1, r2 ∈ [0, 2^64)` and compute
+///      `(sum1, c1) = SecAdd3(w, r1)` and `(sum2, c2) = SecAdd3(sum1, r2)` in 3-share Boolean form.
+///   2. Unmask `a0 = sum2[0] ^ sum2[1] ^ sum2[2] = (X + r1 + r2) mod 2^64` (2-probe uniform since
+///      `r1, r2` are independent!). Exact integer identity: `X = a0 - r1 - r2 + (c1 + c2) * 2^64`.
+///   3. Convert ONLY the 2 carry bits `c1, c2` via 3-share `one_bit_b2a_3share_fp` and reduce
+///      mod 251 using `2^64 mod 251 = 69`, followed by 3-mask `isw_refresh3_fp`!
 #[inline]
 fn b2a_u64_mod251_3share(w: [u64; 3], rng: &mut MaskRng) -> [Fp; 3] {
-    const TWO: Fp = Fp::new_checked(2);
-    let mut acc = [0u32; 3];
-    for b in 0..64 {
-        let b0 = ((w[0] >> b) & 1) as u8;
-        let b1 = ((w[1] >> b) & 1) as u8;
-        let b2 = ((w[2] >> b) & 1) as u8;
+    const C64_MOD_251: Fp = Fp::new_checked(69);
+    let r1 = rng.next_u64();
+    let r2 = rng.next_u64();
+    let r1_sh = sec_refresh3_u64([r1, 0, 0], rng);
+    let r2_sh = sec_refresh3_u64([r2, 0, 0], rng);
 
-        let a0 = isw_refresh3_fp([Fp::new_checked(b0), Fp::ZERO, Fp::ZERO], rng);
-        let a1 = isw_refresh3_fp([Fp::ZERO, Fp::new_checked(b1), Fp::ZERO], rng);
-        let a2 = isw_refresh3_fp([Fp::ZERO, Fp::ZERO, Fp::new_checked(b2)], rng);
+    let (sum1, c1) = sec_add3_u64_carry(w, r1_sh, rng);
+    let (sum2_raw, c2) = sec_add3_u64_carry(sum1, r2_sh, rng);
+    let sum2 = sec_refresh3_u64(sum2_raw, rng);
+    let a0 = share_barrier_u64(share_barrier_u64(sum2[0] ^ sum2[1]) ^ sum2[2]);
 
-        let p01 = isw_mul3_ref(a0, a1, rng);
-        let x01 = [
-            share_barrier_fp(a0[0] + a1[0] - TWO * p01[0]),
-            share_barrier_fp(a0[1] + a1[1] - TWO * p01[1]),
-            share_barrier_fp(a0[2] + a1[2] - TWO * p01[2]),
-        ];
-        let p012 = isw_mul3_ref(x01, a2, rng);
-        let wt = POW2_MOD_251[b];
-        for s in 0..3 {
-            let bit_s = share_barrier_fp(x01[s] + a2[s] - TWO * p012[s]);
-            acc[s] += wt * (bit_s.value() as u32);
-        }
-    }
-    let out = [Fp::from_u32(acc[0]), Fp::from_u32(acc[1]), Fp::from_u32(acc[2])];
-    zeroize_u32(&mut acc);
+    let c1_fp = one_bit_b2a_3share_fp(c1, rng);
+    let c2_fp = one_bit_b2a_3share_fp(c2, rng);
+
+    let out = [
+        share_barrier_fp(Fp::from_u64(a0) + C64_MOD_251 * (c1_fp[0] + c2_fp[0])),
+        share_barrier_fp(-Fp::from_u64(r1) + C64_MOD_251 * (c1_fp[1] + c2_fp[1])),
+        share_barrier_fp(-Fp::from_u64(r2) + C64_MOD_251 * (c1_fp[2] + c2_fp[2])),
+    ];
     isw_refresh3_fp(out, rng)
 }
 
@@ -1056,6 +1106,63 @@ fn ct_masked_right_nullspace_fixed3(
     let mut r01_vec = vec![Fp::ZERO; n];
     let mut r02_vec = vec![Fp::ZERO; n];
     let mut r12_vec = vec![Fp::ZERO; n];
+    let mut z01_vec = vec![Fp::ZERO; n];
+    let mut z02_vec = vec![Fp::ZERO; n];
+    let mut z12_vec = vec![Fp::ZERO; n];
+
+    // True 2nd-order ($2$-SNI) ISW SIMD scalar-by-vector multiply-accumulate:
+    //   dst[0..3] += sc[0..3] * vec[0..3]
+    // Each cross-term z_{ij} touches ONLY shares i and j (NEVER combining all 3 shares of `vec`
+    // into one accumulator — closing the 2-probe difference leak `w1 - w0 = sc[0] * vec_plain`!).
+    let isw_simd_mac3 = |dst: &mut [Vec<Fp>; 3],
+                         sc: [Fp; 3],
+                         v0: &[Fp],
+                         v1: &[Fp],
+                         v2: &[Fp],
+                         r01: &mut [Fp],
+                         r02: &mut [Fp],
+                         r12: &mut [Fp],
+                         z01: &mut [Fp],
+                         z02: &mut [Fp],
+                         z12: &mut [Fp],
+                         mrng: &mut MaskRng| {
+        mrng.fill_fp(r01);
+        mrng.fill_fp(r02);
+        mrng.fill_fp(r12);
+        z01.copy_from_slice(r01);
+        z02.copy_from_slice(r02);
+        z12.copy_from_slice(r12);
+        // z01 = r01 + sc[0]*v1 + sc[1]*v0 (shares 0,1 only)
+        ct_row_elim(z01, -sc[0], v1);
+        share_barrier_slice(z01);
+        ct_row_elim(z01, -sc[1], v0);
+        share_barrier_slice(z01);
+        // z02 = r02 + sc[0]*v2 + sc[2]*v0 (shares 0,2 only)
+        ct_row_elim(z02, -sc[0], v2);
+        share_barrier_slice(z02);
+        ct_row_elim(z02, -sc[2], v0);
+        share_barrier_slice(z02);
+        // z12 = r12 + sc[1]*v2 + sc[2]*v1 (shares 1,2 only)
+        ct_row_elim(z12, -sc[1], v2);
+        share_barrier_slice(z12);
+        ct_row_elim(z12, -sc[2], v1);
+        share_barrier_slice(z12);
+        // dst[0] += sc[0]*v0 - r01 - r02
+        ct_row_elim(&mut dst[0], -sc[0], v0);
+        ct_row_elim(&mut dst[0], Fp::ONE, r01);
+        ct_row_elim(&mut dst[0], Fp::ONE, r02);
+        share_barrier_slice(&dst[0]);
+        // dst[1] += sc[1]*v1 + z01 - r12
+        ct_row_elim(&mut dst[1], -sc[1], v1);
+        ct_row_elim(&mut dst[1], -Fp::ONE, z01);
+        ct_row_elim(&mut dst[1], Fp::ONE, r12);
+        share_barrier_slice(&dst[1]);
+        // dst[2] += sc[2]*v2 + z02 + z12
+        ct_row_elim(&mut dst[2], -sc[2], v2);
+        ct_row_elim(&mut dst[2], -Fp::ONE, z02);
+        ct_row_elim(&mut dst[2], -Fp::ONE, z12);
+        share_barrier_slice(&dst[2]);
+    };
 
     for c in 0..n {
         // 1. Find first unused row i with A[i, c] != 0 in 3-share arithmetic
@@ -1119,25 +1226,37 @@ fn ct_masked_right_nullspace_fixed3(
             let alpha = isw_refresh3_fp(not_pm, rng);
             let beta = isw_refresh3_fp([pm[0] - eff_f[0], pm[1] - eff_f[1], pm[2] - eff_f[2]], rng);
 
-            // Seed 3-mask zero-sharing across vector BEFORE any cross-share accumulation
-            rng.fill_fp(&mut r01_vec);
-            rng.fill_fp(&mut r02_vec);
-            rng.fill_fp(&mut r12_vec);
-            for j in 0..n {
-                new_row[0][j] = share_barrier_fp(r01_vec[j] + r02_vec[j]);
-                new_row[1][j] = share_barrier_fp(-r01_vec[j] + r12_vec[j]);
-                new_row[2][j] = share_barrier_fp(-r02_vec[j] - r12_vec[j]);
-            }
-
             for s in 0..3 {
-                for src in 0..3 {
-                    ct_row_elim(&mut new_row[s], -alpha[s], a[src].row(i));
-                }
-                for src in 0..3 {
-                    ct_row_elim(&mut new_row[s], -beta[s], &piv_row[src]);
-                }
-                share_barrier_slice(&new_row[s]);
+                new_row[s].fill(Fp::ZERO);
             }
+            isw_simd_mac3(
+                &mut new_row,
+                alpha,
+                a[0].row(i),
+                a[1].row(i),
+                a[2].row(i),
+                &mut r01_vec,
+                &mut r02_vec,
+                &mut r12_vec,
+                &mut z01_vec,
+                &mut z02_vec,
+                &mut z12_vec,
+                rng,
+            );
+            isw_simd_mac3(
+                &mut new_row,
+                beta,
+                &piv_row[0],
+                &piv_row[1],
+                &piv_row[2],
+                &mut r01_vec,
+                &mut r02_vec,
+                &mut r12_vec,
+                &mut z01_vec,
+                &mut z02_vec,
+                &mut z12_vec,
+                rng,
+            );
 
             for s in 0..3 {
                 a[s].row_mut(i).copy_from_slice(&new_row[s]);
@@ -1195,21 +1314,29 @@ fn ct_masked_right_nullspace_fixed3(
             let t1 = isw_mul3_ref(is_free, not_placed, rng);
             let take = isw_mul3_ref(t1, not_filled, rng);
             let tk = isw_refresh3_fp(take, rng);
-
-            rng.fill_fp(&mut r01_vec);
-            rng.fill_fp(&mut r02_vec);
-            rng.fill_fp(&mut r12_vec);
-            for j in 0..n {
-                out[0][slot][j] += share_barrier_fp(r01_vec[j] + r02_vec[j]);
-                out[1][slot][j] += share_barrier_fp(-r01_vec[j] + r12_vec[j]);
-                out[2][slot][j] += share_barrier_fp(-r02_vec[j] - r12_vec[j]);
-            }
-            for s in 0..3 {
-                for src in 0..3 {
-                    ct_row_elim(&mut out[s][slot], -tk[s], &cur[src]);
-                }
-                share_barrier_slice(&out[s][slot]);
-            }
+            let mut slot_dst = [
+                core::mem::take(&mut out[0][slot]),
+                core::mem::take(&mut out[1][slot]),
+                core::mem::take(&mut out[2][slot]),
+            ];
+            isw_simd_mac3(
+                &mut slot_dst,
+                tk,
+                &cur[0],
+                &cur[1],
+                &cur[2],
+                &mut r01_vec,
+                &mut r02_vec,
+                &mut r12_vec,
+                &mut z01_vec,
+                &mut z02_vec,
+                &mut z12_vec,
+                rng,
+            );
+            let [d0, d1, d2] = slot_dst;
+            out[0][slot] = d0;
+            out[1][slot] = d1;
+            out[2][slot] = d2;
             for s in 0..3 {
                 slot_filled[s][slot] += take[s];
                 placed[s] += take[s];
@@ -1239,6 +1366,9 @@ fn ct_masked_right_nullspace_fixed3(
     zeroize_fp(&mut r01_vec);
     zeroize_fp(&mut r02_vec);
     zeroize_fp(&mut r12_vec);
+    zeroize_fp(&mut z01_vec);
+    zeroize_fp(&mut z02_vec);
+    zeroize_fp(&mut z12_vec);
 
     (out, has_t)
 }
@@ -3558,11 +3688,13 @@ mod tests {
             if se == 0.0 { 0.0 } else { (mx - my).abs() / se }
         };
 
-        // Collect 3-share HW traces for fixed (a=0x5A, b=0xA5) vs random across ISW mul + sec_and3
+        // Collect 3-share HW traces for fixed vs random across ISW mul, sec_and3, AND Kogge-Stone b2a_3share
         let mut mul_fix = [[0.0f64; 4000]; 3];
         let mut mul_rnd = [[0.0f64; 4000]; 3];
         let mut and_fix = [[0.0f64; 4000]; 3];
         let mut and_rnd = [[0.0f64; 4000]; 3];
+        let mut b2a_fix = [[0.0f64; 4000]; 3];
+        let mut b2a_rnd = [[0.0f64; 4000]; 3];
 
         for t in 0..n_traces {
             // Fixed class
@@ -3578,6 +3710,10 @@ mod tests {
             for s in 0..3 {
                 and_fix[s][t] = wf[s].count_ones() as f64;
             }
+            let bf_out = b2a_u64_mod251_3share(uf, &mut rng);
+            for s in 0..3 {
+                b2a_fix[s][t] = bf_out[s].value().count_ones() as f64;
+            }
 
             // Random class
             let ar = isw_refresh3_fp([rng.next_fp(), Fp::ZERO, Fp::ZERO], &mut rng);
@@ -3592,12 +3728,16 @@ mod tests {
             for s in 0..3 {
                 and_rnd[s][t] = wr[s].count_ones() as f64;
             }
+            let br_out = b2a_u64_mod251_3share(ur, &mut rng);
+            for s in 0..3 {
+                b2a_rnd[s][t] = br_out[s].value().count_ones() as f64;
+            }
         }
 
         // Check ALL 1st-order univariate t-stats AND ALL 2nd-order bivariate pairs (0,1), (0,2), (1,2)!
         let mut max_t1 = 0.0f64;
         let mut max_t2 = 0.0f64;
-        for (fix, rnd) in [(&mul_fix, &mul_rnd), (&and_fix, &and_rnd)] {
+        for (fix, rnd) in [(&mul_fix, &mul_rnd), (&and_fix, &and_rnd), (&b2a_fix, &b2a_rnd)] {
             for s in 0..3 {
                 let t1 = welch_t(&fix[s], &rnd[s]);
                 if t1 > max_t1 { max_t1 = t1; }

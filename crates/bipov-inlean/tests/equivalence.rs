@@ -5,11 +5,12 @@
 //! These tests exhaustively confirm bit-exact identity against the production `bipov-kem` crate.
 
 use bipov_inlean::{
-    barrett_u16_verified, barrett_u32_verified, barrett_u64_fold_verified,
-    ct_nonzero_mask_verified, ct_row_elim_step_verified, ct_select_verified,
-    fo_ct_select_byte_verified, fp_add_verified, fp_inv_verified, fp_mul_verified,
-    fp_sub_verified, isw_dummy_blend_verified, isw_mul_verified, isw_refresh_verified,
-    isw_rref_row_update_verified, onehot_pivot_update_verified, params_validate_verified,
+    a2b_3share_add5_verified, barrett_u16_verified, barrett_u32_verified,
+    barrett_u64_fold_verified, ct_nonzero_mask_verified, ct_row_elim_step_verified,
+    ct_select_verified, fo_ct_select_byte_verified, fp_add_verified, fp_inv_verified,
+    fp_mul_verified, fp_sub_verified, isw_dummy_blend_verified, isw_mul3_verified,
+    isw_mul_verified, isw_refresh3_verified, isw_refresh_verified, isw_rref_row_update_verified,
+    onehot_pivot_update_verified, params_validate_verified, sec_and3_u64_verified,
 };
 use bipov_kem::field::Fp;
 use bipov_kem::params::Params;
@@ -212,5 +213,53 @@ fn test_extended_inlean_primitives_equivalence() {
         let ap = Fp::new_checked(ap0) + Fp::new_checked(ap1);
         let rhs = hk * ap + (Fp::ONE - hk) * Fp::new_checked(d);
         assert_eq!(lhs, rhs);
+    }
+}
+
+#[test]
+fn test_eal6_3share_inlean_primitives_equivalence() {
+    let mut rng = 0xA5A5_5A5A_CAFE_BABEu64;
+    let mut next_u64 = || -> u64 {
+        rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        rng
+    };
+    let mut next_fp = || -> u8 { ((next_u64() >> 32) % 251) as u8 };
+
+    // 1. 50,000 random tests of 3-share Barthe refresh, 3-share ISW mul, and 2-step +5 A2B
+    for _ in 0..50_000 {
+        let a0 = next_fp();
+        let a1 = next_fp();
+        let a2 = next_fp();
+        let b0 = next_fp();
+        let b1 = next_fp();
+        let b2 = next_fp();
+        let r01 = next_fp();
+        let r02 = next_fp();
+        let r12 = next_fp();
+
+        let (y0, (y1, y2)) = isw_refresh3_verified(a0, a1, a2, r01, r02, r12);
+        let sum_a = Fp::new_checked(a0) + Fp::new_checked(a1) + Fp::new_checked(a2);
+        let sum_b = Fp::new_checked(b0) + Fp::new_checked(b1) + Fp::new_checked(b2);
+        assert_eq!(Fp::new_checked(y0) + Fp::new_checked(y1) + Fp::new_checked(y2), sum_a);
+
+        let (c0, (c1, c2)) = isw_mul3_verified(a0, a1, a2, b0, b1, b2, r01, r02, r12);
+        assert_eq!(Fp::new_checked(c0) + Fp::new_checked(c1) + Fp::new_checked(c2), sum_a * sum_b);
+
+        assert_eq!(a2b_3share_add5_verified(a0, a1, a2), sum_a.value());
+    }
+
+    // 2. 50,000 random tests of 3-share ISW Boolean AND on u64
+    for _ in 0..50_000 {
+        let a0 = next_u64();
+        let a1 = next_u64();
+        let a2 = next_u64();
+        let b0 = next_u64();
+        let b1 = next_u64();
+        let b2 = next_u64();
+        let r01 = next_u64();
+        let r02 = next_u64();
+        let r12 = next_u64();
+        let (c0, (c1, c2)) = sec_and3_u64_verified(a0, a1, a2, b0, b1, b2, r01, r02, r12);
+        assert_eq!(c0 ^ c1 ^ c2, (a0 ^ a1 ^ a2) & (b0 ^ b1 ^ b2));
     }
 }

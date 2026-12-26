@@ -149,6 +149,47 @@ def iswDummyBlend (hk0 hk1 ap0 ap1 d m : UInt8) : UInt8 × UInt8 :=
   let s1 := fpAdd (fpAdd (fpSub (fpMul hk1 ap1) m) (fpMul hk1 ap0)) (fpMul nhk1 d)
   (s0, s1)
 
+/-- EAL5/6 Barthe-et-al. 2nd-order (3-share, 2-SNI) additive refresh over F_251
+    matching `crates/bipov-kem/src/masked.rs::isw_refresh3_fp`. -/
+@[export isw_refresh3_verified]
+def iswRefresh3 (a0 a1 a2 r01 r02 r12 : UInt8) : UInt8 × UInt8 × UInt8 :=
+  let y0 := fpAdd (fpAdd a0 r01) r02
+  let y1 := fpAdd (fpSub a1 r01) r12
+  let y2 := fpSub (fpSub a2 r02) r12
+  (y0, y1, y2)
+
+/-- EAL5/6 2nd-order (3-share, 2-SNI) ISW multiplication over F_251
+    matching `crates/bipov-kem/src/masked.rs::isw_mul3_ref`. -/
+@[export isw_mul3_verified]
+def iswMul3 (a0 a1 a2 b0 b1 b2 r01 r02 r12 : UInt8) : UInt8 × UInt8 × UInt8 :=
+  let z01 := fpAdd (fpAdd r01 (fpMul a0 b1)) (fpMul a1 b0)
+  let z02 := fpAdd (fpAdd r02 (fpMul a0 b2)) (fpMul a2 b0)
+  let z12 := fpAdd (fpAdd r12 (fpMul a1 b2)) (fpMul a2 b1)
+  let c0 := fpSub (fpSub (fpMul a0 b0) r01) r02
+  let c1 := fpSub (fpAdd (fpMul a1 b1) z01) r12
+  let c2 := fpAdd (fpAdd (fpMul a2 b2) z02) z12
+  (c0, c1, c2)
+
+/-- EAL5/6 2nd-order (3-share, 2-SNI) ISW Boolean AND on `UInt64`
+    matching `crates/bipov-kem/src/masked.rs::sec_and3_u64` & `Lean Theorem 76`. -/
+@[export sec_and3_u64_verified]
+def secAnd3U64 (a0 a1 a2 b0 b1 b2 r01 r02 r12 : UInt64) : UInt64 × UInt64 × UInt64 :=
+  let z01 := (r01 ^^^ (a0 &&& b1)) ^^^ (a1 &&& b0)
+  let z02 := (r02 ^^^ (a0 &&& b2)) ^^^ (a2 &&& b0)
+  let z12 := (r12 ^^^ (a1 &&& b2)) ^^^ (a2 &&& b1)
+  let c0 := ((a0 &&& b0) ^^^ r01) ^^^ r02
+  let c1 := ((a1 &&& b1) ^^^ z01) ^^^ r12
+  let c2 := ((a2 &&& b2) ^^^ z02) ^^^ z12
+  (c0, c1, c2)
+
+/-- EAL5/6 2-step branchless `+5` MUX mod-251 3-share A2B arithmetic step
+    matching `crates/bipov-kem/src/masked.rs::a2b_fp251_x64_planes3` & `Lean Theorem 78`. -/
+@[export a2b_3share_add5_verified]
+def a2b3ShareAdd5 (a0 a1 a2 : UInt8) : UInt8 :=
+  let step (s : UInt16) : UInt16 := if s + 5 >= 256 then (s + 5) &&& 255 else s
+  let y01 := step (a0.toUInt16 + a1.toUInt16)
+  (step (y01 + a2.toUInt16)).toUInt8
+
 -- ============================================================================
 -- Machine-Checked Compile-Time Proofs (Checked by Lean 4.36.0 Kernel!)
 -- ============================================================================
@@ -710,4 +751,220 @@ theorem iswDummyBlend_exact (hk0 hk1 ap0 ap1 d m : UInt8)
       rw [hrew, Nat.mul_add_mod]
     rw [hsum_nhk, ← Nat.mul_mod]
   rw [hpart1, hpart2]
+
+theorem iswRefresh3_exact (a0 a1 a2 r01 r02 r12 : UInt8)
+    (ha0 : a0.toNat < 251) (ha1 : a1.toNat < 251) (ha2 : a2.toNat < 251)
+    (hr01 : r01.toNat < 251) (hr02 : r02.toNat < 251) (hr12 : r12.toNat < 251) :
+    let out := iswRefresh3 a0 a1 a2 r01 r02 r12
+    (out.1.toNat + out.2.1.toNat + out.2.2.toNat) % 251 =
+    (a0.toNat + a1.toNat + a2.toNat) % 251 := by
+  unfold iswRefresh3
+  dsimp only
+  have l0 : (fpAdd a0 r01).toNat < 251 := by rw [fpAdd_exact _ _ ha0 hr01]; exact Nat.mod_lt _ (by omega)
+  have l1 : (fpSub a1 r01).toNat < 251 := by rw [fpSub_exact _ _ ha1 hr01]; exact Nat.mod_lt _ (by omega)
+  have l2 : (fpSub a2 r02).toNat < 251 := by rw [fpSub_exact _ _ ha2 hr02]; exact Nat.mod_lt _ (by omega)
+  rw [fpAdd_exact _ _ l0 hr02, fpAdd_exact _ _ ha0 hr01,
+      fpAdd_exact _ _ l1 hr12, fpSub_exact _ _ ha1 hr01,
+      fpSub_exact _ _ l2 hr12, fpSub_exact _ _ ha2 hr02]
+  have hsub_eq : ∀ x r : Nat, r < 251 → x + 251 - r = x + (251 - r) := fun x r hr => by omega
+  rw [hsub_eq a1.toNat r01.toNat hr01, hsub_eq a2.toNat r02.toNat hr02,
+      hsub_eq ((a2.toNat + (251 - r02.toNat)) % 251) r12.toNat hr12]
+  generalize hnr01 : 251 - r01.toNat = nr01
+  generalize hnr02 : 251 - r02.toNat = nr02
+  generalize hnr12 : 251 - r12.toNat = nr12
+  have hs01 : r01.toNat + nr01 = 251 := by omega
+  have hs02 : r02.toNat + nr02 = 251 := by omega
+  have hs12 : r12.toNat + nr12 = 251 := by omega
+  clear hnr01 hnr02 hnr12 l0 l1 l2
+  rw [Nat.mod_add_mod, Nat.mod_add_mod, Nat.mod_add_mod]
+  have hstrip3 : ∀ x y z : Nat, (x % 251 + y % 251 + z % 251) % 251 = (x + y + z) % 251 := by
+    intro x y z; simp only [Nat.add_mod, Nat.mod_mod]
+  rw [hstrip3]
+  have hsum :
+      (a0.toNat + r01.toNat + r02.toNat) + (a1.toNat + nr01 + r12.toNat) + (a2.toNat + nr02 + nr12) =
+      (a0.toNat + a1.toNat + a2.toNat) + 3 * 251 := by omega
+  rw [hsum, Nat.add_mul_mod_self_right]
+
+private theorem isw3_mod251_alg (a0 a1 a2 b0 b1 b2 r01 r02 r12 : Nat)
+    (hr01 : r01 < 251) (hr02 : r02 < 251) (hr12 : r12 < 251) :
+    let m00 := (a0 * b0) % 251
+    let m11 := (a1 * b1) % 251
+    let m22 := (a2 * b2) % 251
+    let z01 := (r01 + a0 * b1 + a1 * b0) % 251
+    let z02 := (r02 + a0 * b2 + a2 * b0) % 251
+    let z12 := (r12 + a1 * b2 + a2 * b1) % 251
+    let c0 := ((m00 + 251 - r01) % 251 + 251 - r02) % 251
+    let c1 := ((m11 + z01) % 251 + 251 - r12) % 251
+    let c2 := ((m22 + z02) % 251 + z12) % 251
+    (c0 + c1 + c2) % 251 = ((a0 + a1 + a2) * (b0 + b1 + b2)) % 251 := by
+  dsimp only
+  have hsub_eq : ∀ x r : Nat, r < 251 → x + 251 - r = x + (251 - r) := fun x r hr => by omega
+  rw [hsub_eq ((a0 * b0) % 251) r01 hr01,
+      hsub_eq (((a0 * b0) % 251 + (251 - r01)) % 251) r02 hr02,
+      hsub_eq (((a1 * b1) % 251 + (r01 + a0 * b1 + a1 * b0) % 251) % 251) r12 hr12]
+  generalize hnr01 : 251 - r01 = nr01
+  generalize hnr02 : 251 - r02 = nr02
+  generalize hnr12 : 251 - r12 = nr12
+  have hs01 : r01 + nr01 = 251 := by omega
+  have hs02 : r02 + nr02 = 251 := by omega
+  have hs12 : r12 + nr12 = 251 := by omega
+  clear hnr01 hnr02 hnr12 hr01 hr02 hr12
+  rw [Nat.mod_add_mod, Nat.mod_add_mod, Nat.mod_add_mod]
+  have h0 : ((a0 * b0) % 251 + nr01 + nr02) % 251 = (a0 * b0 + nr01 + nr02) % 251 := by
+    simp only [Nat.add_mod, Nat.mod_mod]
+  have h1 : ((a1 * b1) % 251 + (r01 + a0 * b1 + a1 * b0) % 251 + nr12) % 251 =
+            (a1 * b1 + (r01 + a0 * b1 + a1 * b0) + nr12) % 251 := by
+    simp only [Nat.add_mod, Nat.mod_mod]
+  have h2 : ((a2 * b2) % 251 + (r02 + a0 * b2 + a2 * b0) % 251 + (r12 + a1 * b2 + a2 * b1) % 251) % 251 =
+            (a2 * b2 + (r02 + a0 * b2 + a2 * b0) + (r12 + a1 * b2 + a2 * b1)) % 251 := by
+    simp only [Nat.add_mod, Nat.mod_mod]
+  have hstrip3 : ∀ x y z : Nat, (x % 251 + y % 251 + z % 251) % 251 = (x + y + z) % 251 := by
+    intro x y z; simp only [Nat.add_mod, Nat.mod_mod]
+  rw [h0, h1, h2, hstrip3]
+  have hexpand :
+      (a0 * b0 + nr01 + nr02) +
+      (a1 * b1 + (r01 + a0 * b1 + a1 * b0) + nr12) +
+      (a2 * b2 + (r02 + a0 * b2 + a2 * b0) + (r12 + a1 * b2 + a2 * b1)) =
+      (a0 + a1 + a2) * (b0 + b1 + b2) + 3 * 251 := by
+    have hmul : (a0 + a1 + a2) * (b0 + b1 + b2) =
+        a0 * b0 + a0 * b1 + a0 * b2 + a1 * b0 + a1 * b1 + a1 * b2 + a2 * b0 + a2 * b1 + a2 * b2 := by
+      simp only [Nat.add_mul, Nat.mul_add]; omega
+    omega
+  rw [hexpand, Nat.add_mul_mod_self_right]
+
+theorem iswMul3_exact (a0 a1 a2 b0 b1 b2 r01 r02 r12 : UInt8)
+    (ha0 : a0.toNat < 251) (ha1 : a1.toNat < 251) (ha2 : a2.toNat < 251)
+    (hb0 : b0.toNat < 251) (hb1 : b1.toNat < 251) (hb2 : b2.toNat < 251)
+    (hr01 : r01.toNat < 251) (hr02 : r02.toNat < 251) (hr12 : r12.toNat < 251) :
+    let out := iswMul3 a0 a1 a2 b0 b1 b2 r01 r02 r12
+    (out.1.toNat + out.2.1.toNat + out.2.2.toNat) % 251 =
+    ((a0.toNat + a1.toNat + a2.toNat) * (b0.toNat + b1.toNat + b2.toNat)) % 251 := by
+  unfold iswMul3
+  dsimp only
+  have hm := fun x y hx hy => fpMul_exact x y hx hy
+  have hlt := fun x y hx hy => (by rw [hm x y hx hy]; exact Nat.mod_lt _ (by omega) : (fpMul x y).toNat < 251)
+  have hlt_add := fun x y hx hy => (by rw [fpAdd_exact x y hx hy]; exact Nat.mod_lt _ (by omega) : (fpAdd x y).toNat < 251)
+  have hlt_sub := fun x y hx hy => (by rw [fpSub_exact x y hx hy]; exact Nat.mod_lt _ (by omega) : (fpSub x y).toNat < 251)
+  have h00 := hm a0 b0 ha0 hb0; have h01 := hm a0 b1 ha0 hb1; have h02 := hm a0 b2 ha0 hb2
+  have h10 := hm a1 b0 ha1 hb0; have h11 := hm a1 b1 ha1 hb1; have h12 := hm a1 b2 ha1 hb2
+  have h20 := hm a2 b0 ha2 hb0; have h21 := hm a2 b1 ha2 hb1; have h22 := hm a2 b2 ha2 hb2
+  have l00 := hlt a0 b0 ha0 hb0; have l01 := hlt a0 b1 ha0 hb1; have l02 := hlt a0 b2 ha0 hb2
+  have l10 := hlt a1 b0 ha1 hb0; have l11 := hlt a1 b1 ha1 hb1; have l12 := hlt a1 b2 ha1 hb2
+  have l20 := hlt a2 b0 ha2 hb0; have l21 := hlt a2 b1 ha2 hb1; have l22 := hlt a2 b2 ha2 hb2
+  have hz01 : (fpAdd (fpAdd r01 (fpMul a0 b1)) (fpMul a1 b0)).toNat =
+      (r01.toNat + a0.toNat * b1.toNat + a1.toNat * b0.toNat) % 251 := by
+    rw [fpAdd_exact _ _ (hlt_add _ _ hr01 l01) l10, fpAdd_exact _ _ hr01 l01, h01, h10]
+    simp only [Nat.add_mod, Nat.mod_mod]
+  have hz02 : (fpAdd (fpAdd r02 (fpMul a0 b2)) (fpMul a2 b0)).toNat =
+      (r02.toNat + a0.toNat * b2.toNat + a2.toNat * b0.toNat) % 251 := by
+    rw [fpAdd_exact _ _ (hlt_add _ _ hr02 l02) l20, fpAdd_exact _ _ hr02 l02, h02, h20]
+    simp only [Nat.add_mod, Nat.mod_mod]
+  have hz12 : (fpAdd (fpAdd r12 (fpMul a1 b2)) (fpMul a2 b1)).toNat =
+      (r12.toNat + a1.toNat * b2.toNat + a2.toNat * b1.toNat) % 251 := by
+    rw [fpAdd_exact _ _ (hlt_add _ _ hr12 l12) l21, fpAdd_exact _ _ hr12 l12, h12, h21]
+    simp only [Nat.add_mod, Nat.mod_mod]
+  have lz01 : (fpAdd (fpAdd r01 (fpMul a0 b1)) (fpMul a1 b0)).toNat < 251 := by rw [hz01]; exact Nat.mod_lt _ (by omega)
+  have lz02 : (fpAdd (fpAdd r02 (fpMul a0 b2)) (fpMul a2 b0)).toNat < 251 := by rw [hz02]; exact Nat.mod_lt _ (by omega)
+  have lz12 : (fpAdd (fpAdd r12 (fpMul a1 b2)) (fpMul a2 b1)).toNat < 251 := by rw [hz12]; exact Nat.mod_lt _ (by omega)
+  rw [fpSub_exact _ _ (hlt_sub _ _ l00 hr01) hr02, fpSub_exact _ _ l00 hr01,
+      fpSub_exact _ _ (hlt_add _ _ l11 lz01) hr12, fpAdd_exact _ _ l11 lz01,
+      fpAdd_exact _ _ (hlt_add _ _ l22 lz02) lz12, fpAdd_exact _ _ l22 lz02,
+      h00, h11, h22, hz01, hz02, hz12]
+  exact isw3_mod251_alg a0.toNat a1.toNat a2.toNat b0.toNat b1.toNat b2.toNat r01.toNat r02.toNat r12.toNat hr01 hr02 hr12
+
+private theorem bool_xor_cancel_3 (p0 p1 p2 d01 d02 d12 r01 r02 r12 : Bool) :
+    xor (xor (xor (xor p0 r01) r02) (xor (xor p1 (xor r01 d01)) r12))
+        (xor (xor p2 (xor r02 d02)) (xor r12 d12)) =
+    xor (xor (xor p0 p1) p2) (xor (xor d01 d02) d12) := by
+  have hswap4 : ∀ a b c d : Bool, xor (xor a b) (xor c d) = xor (xor a c) (xor b d) := by
+    intro a b c d; cases a <;> cases b <;> cases c <;> cases d <;> rfl
+  have hcancel4 : ∀ a b c r : Bool, xor (xor a r) (xor b (xor r c)) = xor (xor a b) c := by
+    intro a b c r; cases a <;> cases b <;> cases c <;> cases r <;> rfl
+  have hcancel3 : ∀ a b r : Bool, xor (xor a r) (xor r b) = xor a b := by
+    intro a b r; cases a <;> cases b <;> cases r <;> rfl
+  have hfinish : ∀ x y z w u r : Bool,
+      xor (xor (xor x y) (xor z (xor r w))) (xor r u) = xor (xor x z) (xor (xor y w) u) := by
+    intro x y z w u r
+    cases x <;> cases y <;> cases z <;> cases w <;> cases u <;> cases r <;> rfl
+  rw [hswap4 (xor p0 r01) r02 (xor p1 (xor r01 d01)) r12,
+      hcancel4 p0 p1 d01 r01,
+      hswap4 (xor (xor p0 p1) d01) (xor r02 r12) (xor p2 (xor r02 d02)) (xor r12 d12),
+      hcancel3 r02 d12 r12,
+      hfinish (xor p0 p1) d01 p2 d02 d12 r02]
+
+private theorem bool_secAnd3_exact
+    (a0 a1 a2 b0 b1 b2 r01 r02 r12 : Bool) :
+    let z01 := xor (xor r01 (a0 && b1)) (a1 && b0)
+    let z02 := xor (xor r02 (a0 && b2)) (a2 && b0)
+    let z12 := xor (xor r12 (a1 && b2)) (a2 && b1)
+    let c0 := xor (xor (a0 && b0) r01) r02
+    let c1 := xor (xor (a1 && b1) z01) r12
+    let c2 := xor (xor (a2 && b2) z02) z12
+    xor (xor c0 c1) c2 = ((xor (xor a0 a1) a2) && (xor (xor b0 b1) b2)) := by
+  dsimp only
+  have ha : ∀ x y z : Bool, xor (xor x y) z = xor x (xor y z) := Bool.xor_assoc
+  rw [ha r01 (a0 && b1) (a1 && b0), ha r02 (a0 && b2) (a2 && b0), ha r12 (a1 && b2) (a2 && b1)]
+  rw [bool_xor_cancel_3]
+  cases a0 <;> cases a1 <;> cases a2 <;> cases b0 <;> cases b1 <;> cases b2 <;> rfl
+
+theorem secAnd3U64_exact (a0 a1 a2 b0 b1 b2 r01 r02 r12 : UInt64) :
+    let out := secAnd3U64 a0 a1 a2 b0 b1 b2 r01 r02 r12
+    (out.1 ^^^ out.2.1 ^^^ out.2.2) = ((a0 ^^^ a1 ^^^ a2) &&& (b0 ^^^ b1 ^^^ b2)) := by
+  unfold secAnd3U64
+  dsimp only
+  apply UInt64.eq_of_toBitVec_eq
+  apply BitVec.eq_of_getElem_eq
+  intro i hi
+  simp only [UInt64.toBitVec_xor, UInt64.toBitVec_and, BitVec.getElem_xor, BitVec.getElem_and]
+  exact bool_secAnd3_exact
+    a0.toBitVec[i] a1.toBitVec[i] a2.toBitVec[i]
+    b0.toBitVec[i] b1.toBitVec[i] b2.toBitVec[i]
+    r01.toBitVec[i] r02.toBitVec[i] r12.toBitVec[i]
+
+theorem a2b3ShareAdd5_exact (a0 a1 a2 : UInt8)
+    (h0 : a0.toNat < 251) (h1 : a1.toNat < 251) (h2 : a2.toNat < 251) :
+    (a2b3ShareAdd5 a0 a1 a2).toNat = (a0.toNat + a1.toNat + a2.toNat) % 251 := by
+  have hstep : ∀ s : UInt16, s.toNat < 501 →
+      (if s + 5 >= 256 then (s + 5) &&& 255 else s).toNat = s.toNat % 251 := by
+    intro s hs
+    have hs5 : (s + 5).toNat = s.toNat + 5 := by
+      rw [UInt16.toNat_add]; change (s.toNat + 5) % 65536 = s.toNat + 5; omega
+    have h256 : (256 : UInt16).toNat = 256 := rfl
+    split
+    · rename_i hge
+      have hge_nat : 256 ≤ s.toNat + 5 := by
+        have := UInt16.le_iff_toNat_le.mp hge; rw [h256, hs5] at this; exact this
+      have hand : ((s + 5) &&& (255 : UInt16)).toNat = (s + 5).toNat % 256 := by
+        have hmod : ((s + 5) &&& (255 : UInt16)).toNat = (s + 5).toNat &&& 255 := by
+          simp [UInt16.toNat_and]
+        rw [hmod]
+        have : (255 : Nat) = 2 ^ 8 - 1 := rfl
+        rw [this, Nat.and_two_pow_sub_one_eq_mod]
+      rw [hand, hs5]; omega
+    · rename_i hlt
+      have hlt_nat : s.toNat + 5 < 256 := by
+        have hnot : ¬ ((256 : UInt16) ≤ s + 5) := hlt
+        rw [UInt16.le_iff_toNat_le, h256, hs5] at hnot; omega
+      omega
+  unfold a2b3ShareAdd5
+  dsimp only
+  have h01_val : (a0.toUInt16 + a1.toUInt16).toNat = a0.toNat + a1.toNat := by
+    rw [UInt16.toNat_add, UInt8.toNat_toUInt16, UInt8.toNat_toUInt16]
+    exact Nat.mod_eq_of_lt (by omega)
+  have hy01 : (if a0.toUInt16 + a1.toUInt16 + 5 >= 256
+      then a0.toUInt16 + a1.toUInt16 + 5 &&& 255
+      else a0.toUInt16 + a1.toUInt16).toNat = (a0.toNat + a1.toNat) % 251 := by
+    rw [hstep (a0.toUInt16 + a1.toUInt16) (by omega), h01_val]
+  let y01 : UInt16 := if a0.toUInt16 + a1.toUInt16 + 5 >= 256
+      then a0.toUInt16 + a1.toUInt16 + 5 &&& 255
+      else a0.toUInt16 + a1.toUInt16
+  have hy01_lt : y01.toNat < 251 := by rw [hy01]; exact Nat.mod_lt _ (by omega)
+  have h012_val : (y01 + a2.toUInt16).toNat = (a0.toNat + a1.toNat) % 251 + a2.toNat := by
+    rw [UInt16.toNat_add, UInt8.toNat_toUInt16, hy01]
+    exact Nat.mod_eq_of_lt (by omega)
+  change (if y01 + a2.toUInt16 + 5 >= 256
+      then y01 + a2.toUInt16 + 5 &&& 255
+      else y01 + a2.toUInt16).toUInt8.toNat = (a0.toNat + a1.toNat + a2.toNat) % 251
+  rw [UInt16.toNat_toUInt8, hstep (y01 + a2.toUInt16) (by omega), h012_val, Nat.mod_add_mod]
+  exact Nat.mod_eq_of_lt (by have := Nat.mod_lt (a0.toNat + a1.toNat + a2.toNat) (by omega : 0 < 251); omega)
 "#);

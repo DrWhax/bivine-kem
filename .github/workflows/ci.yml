@@ -18,11 +18,12 @@ jobs:
         with:
           components: clippy
           targets: wasm32-unknown-unknown
-      - name: Clippy (-D warnings, parallel + std-only + no_std + wasm32)
+      - name: Clippy (-D warnings, parallel + std + alloc + pure no_std zero-alloc + wasm32)
         working-directory: crates/bipov-kem
         run: |
           cargo clippy --all-targets -- -D warnings
           cargo clippy --lib --no-default-features -- -D warnings
+          cargo clippy --lib --no-default-features --features alloc -- -D warnings
           cargo clippy --lib --no-default-features --features std -- -D warnings
           cargo check --lib --no-default-features --target wasm32-unknown-unknown
       - name: Release unit & integration tests (parallel + std-only)
@@ -46,7 +47,7 @@ jobs:
       - name: Run Avenue 5 Plucker/Bilateral audit
         working-directory: crates/bipov-kem
         run: cargo run --release --example novel_attack_avenue5
-      - name: Verify offline inlean Rust-Lean equivalence crate (17 primitives)
+      - name: Verify offline inlean Rust-Lean equivalence crate (21 primitives)
         working-directory: crates/bipov-inlean
         env:
           INLEAN_OFFLINE: "1"
@@ -55,7 +56,7 @@ jobs:
           cargo test --release
 
   lean:
-    name: Lean 4 Proof (72 Theorems, Zero Sorry)
+    name: Lean 4 Proof (79 Theorems, Zero Sorry)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -63,7 +64,7 @@ jobs:
         run: |
           curl https://elan.lean-lang.org/elan-init.sh -sSf | sh -s -- -y --default-toolchain none
           echo "$HOME/.elan/bin" >> $GITHUB_PATH
-      - name: Build & axiom-audit all 72 theorems
+      - name: Build & axiom-audit all 79 theorems
         working-directory: lean
         run: lake build
 
