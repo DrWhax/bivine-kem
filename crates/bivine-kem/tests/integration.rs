@@ -5,16 +5,16 @@ use bivine_kem::kem::{
     Ciphertext, PublicKey, decaps, encaps_deterministic, expand_public_blocks, keygen_deterministic,
 };
 use bivine_kem::linalg::Matrix;
-use bivine_kem::params::Params;
+use bivine_kem::params::{ENCAPS_SEED_BYTES, KEYGEN_SEED_BYTES, Params};
 use bivine_kem::pke::{decrypt, encrypt_deterministic};
-use bivine_kem::xof::shake256_32;
+use bivine_kem::xof::{shake256_32, shake256_96};
 
 /// Semantic non-degeneracy invariant: verify O_L^T * M_i * O_R == 0 for ALL i = 0..K,
 /// AND verify each M_i has high rank (non-degenerate, unstructured).
 #[test]
 fn test_secret_subspace_orthogonality_invariant() {
     let params = Params::TOY;
-    let seed = [0x42u8; 32];
+    let seed = [0x42u8; KEYGEN_SEED_BYTES];
     let (pk, sk) = keygen_deterministic(params, &seed);
 
     let v = params.v();
@@ -76,7 +76,7 @@ fn test_secret_subspace_orthogonality_invariant() {
 #[test]
 fn test_kem_roundtrip_and_serialization() {
     for params in [Params::TOY, Params::BIVINE_128] {
-        let seed = shake256_32(b"test-kg", &[&[params.id]]);
+        let seed = shake256_96(b"test-kg", &[&[params.id]]);
         let (pk, sk) = keygen_deterministic(params, &seed);
 
         // Serialization roundtrip of PK
@@ -86,7 +86,7 @@ fn test_kem_roundtrip_and_serialization() {
         assert_eq!(pk, pk2);
 
         for trial in 0..3u32 {
-            let m = shake256_32(b"test-m", &[&trial.to_le_bytes()]);
+            let m = shake256_96(b"test-m", &[&trial.to_le_bytes()]);
             let (ct, ss_enc) = encaps_deterministic(&pk2, &m);
             let ct_bytes = ct.to_bytes();
             assert_eq!(ct_bytes.len(), params.ct_bytes());
@@ -104,9 +104,9 @@ fn test_kem_roundtrip_and_serialization() {
 #[test]
 fn test_cca_implicit_rejection_on_tampering() {
     let params = Params::TOY;
-    let seed = [0x11u8; 32];
+    let seed = [0x11u8; KEYGEN_SEED_BYTES];
     let (pk, sk) = keygen_deterministic(params, &seed);
-    let m = [0x22u8; 32];
+    let m = [0x22u8; ENCAPS_SEED_BYTES];
     let (ct, ss_valid) = encaps_deterministic(&pk, &m);
     assert_eq!(decaps(&sk, &ct), ss_valid);
 
@@ -136,9 +136,9 @@ fn test_cca_implicit_rejection_on_tampering() {
 #[test]
 fn test_pke_aead_properties() {
     let params = Params::TOY;
-    let seed = [0x77u8; 32];
+    let seed = [0x77u8; KEYGEN_SEED_BYTES];
     let (pk, sk) = keygen_deterministic(params, &seed);
-    let m = [0x88u8; 32];
+    let m = [0x88u8; ENCAPS_SEED_BYTES];
     let plaintext = b"The quick brown fox jumps over the lazy post-quantum dog. 0123456789!";
     let aad = b"header-v1";
 
@@ -177,16 +177,16 @@ fn hex_to_32(hex: &str) -> [u8; 32] {
 #[test]
 fn test_bit_exact_python_differential_kat() {
     let params = Params::TOY;
-    let seed = [0xA5u8; 32];
-    let m = [0x5Au8; 32];
+    let seed = [0xA5u8; KEYGEN_SEED_BYTES];
+    let m = [0x5Au8; ENCAPS_SEED_BYTES];
 
     let (pk, sk) = keygen_deterministic(params, &seed);
     let (ct, ss_enc) = encaps_deterministic(&pk, &m);
     let ss_dec = decaps(&sk, &ct);
 
-    let expected_pk_hash = hex_to_32("54287e88f96670e02163414ccb36b1f8e766563aec2f4e4302027050d580ffff");
-    let expected_ct_hash = hex_to_32("dd0a05b9c75707dc67d49173c27353550428452a5ad5d051b564a1e6ae7e2bdd");
-    let expected_ss = hex_to_32("e358b3037927241c3a2824dff80698b634d938dc5c2c02c8a776a9dd12b0a37e");
+    let expected_pk_hash = hex_to_32("4ef47de0d12a322f0e7680f12b83839306394fbcb7b068c80f8f61a0f3fd4d58");
+    let expected_ct_hash = hex_to_32("e19f8e6303553e206bdd2f3529c9a247c2a0319ba62d03a68c0233798599afd3");
+    let expected_ss = hex_to_32("da8ee663c671fe0734c34b9334ed342fb27795d908528c8a556fd4e580f15d07");
 
     assert_eq!(pk.hash(), expected_pk_hash, "pk_hash diverged from Python reference!");
     let ct_bytes = ct.to_bytes();
@@ -264,9 +264,9 @@ fn test_decaps_timing_parity_no_early_return_oracle() {
     use bivine_kem::xof::Shake256;
 
     let params = Params::BIVINE_128;
-    let seed = [0x33u8; 32];
+    let seed = [0x33u8; KEYGEN_SEED_BYTES];
     let (pk, sk) = keygen_deterministic(params, &seed);
-    let m = [0x44u8; 32];
+    let m = [0x44u8; ENCAPS_SEED_BYTES];
     let (ct_valid, ss_valid) = encaps_deterministic(&pk, &m);
 
     // Malformed random CT (rank(Y) == o w.p. > 99.6%)
@@ -322,9 +322,9 @@ fn test_dudect_welch_t_test_decaps() {
     use bivine_kem::xof::Shake256;
 
     let params = Params::TOY;
-    let seed = [0x55u8; 32];
+    let seed = [0x55u8; KEYGEN_SEED_BYTES];
     let (pk, sk) = keygen_deterministic(params, &seed);
-    let m = [0x66u8; 32];
+    let m = [0x66u8; ENCAPS_SEED_BYTES];
     let (ct_valid, ss_valid) = encaps_deterministic(&pk, &m);
 
     let mut xof = Shake256::new();
@@ -501,14 +501,35 @@ fn test_adversarial_hardening_regressions() {
         k: 10,
         r_e: 1,
     };
+    let bad_params_5 = Params {
+        name: "bad5",
+        id: 95,
+        o: 10,
+        n: 30,
+        k: 20,
+        r_e: 8, // o - r_e = 2 < 3 (insufficient for 3-slot masked decaps!)
+    };
+    let bad_params_6 = Params {
+        name: "bad6",
+        id: 94,
+        o: 10,
+        n: 30,
+        k: 20,
+        r_e: 9, // o - r_e = 1 < 3
+    };
     assert!(!bad_params_1.validate());
     assert!(!bad_params_2.validate());
     assert!(!bad_params_3.validate());
     assert!(!bad_params_4.validate());
+    assert!(!bad_params_5.validate());
+    assert!(!bad_params_6.validate());
     assert!(PublicKey::from_bytes(bad_params_1, &[99; 64]).is_none());
     assert!(SecretKey::from_bytes(bad_params_1, &[99; 64]).is_none());
     assert!(MaskedSecretKey::from_bytes(bad_params_3, &[97; 64], &[0x4Cu8; 32]).is_none());
     assert!(PublicKey::from_bytes(bad_params_4, &[96; 64]).is_none());
+    assert!(PublicKey::from_bytes(bad_params_5, &[95; 64]).is_none());
+    assert!(SecretKey::from_bytes(bad_params_5, &[95; 64]).is_none());
+    assert!(MaskedSecretKey::from_bytes(bad_params_5, &[95; 64], &[0x4Cu8; 32]).is_none());
     assert!(Ciphertext::from_bytes(bad_params_2, &[0; 1000]).is_none());
     assert!(PkeCiphertext::from_bytes(bad_params_1, &[0; 200]).is_none());
 
@@ -538,7 +559,7 @@ fn test_expanded_keys_bit_exact_to_streaming() {
     };
 
     for params in [Params::TOY, Params::BIVINE_128] {
-        let seed = shake256_32(b"exp-key-test", &[&[params.id]]);
+        let seed = shake256_96(b"exp-key-test", &[&[params.id]]);
         let (pk, sk) = keygen_deterministic(params, &seed);
         let epk = ExpandedPublicKey::from_pk(&pk);
         let esk = ExpandedSecretKey::from_secret_key(&sk);
@@ -548,7 +569,7 @@ fn test_expanded_keys_bit_exact_to_streaming() {
             MaskedSecretKey::from_secret_key(&sk, &mask_seed),
         );
 
-        let m = shake256_32(b"exp-msg-test", &[&[params.id]]);
+        let m = shake256_96(b"exp-msg-test", &[&[params.id]]);
         let ent = shake256_32(b"exp-ent-test", &[&[params.id]]);
         let (ct_stream, ss_stream) = encaps_deterministic(&pk, &m);
         let (ct_exp, ss_exp) = encaps_expanded_deterministic(&epk, &m);
@@ -578,8 +599,8 @@ fn test_expanded_keys_bit_exact_to_streaming() {
 fn test_shared_secret_hygiene_and_thread_cap() {
     use bivine_kem::kem::{max_threads, set_max_threads};
 
-    let seed = [0x9Au8; 32];
-    let m = [0xBCu8; 32];
+    let seed = [0x9Au8; KEYGEN_SEED_BYTES];
+    let m = [0xBCu8; ENCAPS_SEED_BYTES];
 
     // Single-threaded mode via runtime cap must match multi-threaded auto mode bit-for-bit!
     set_max_threads(1);

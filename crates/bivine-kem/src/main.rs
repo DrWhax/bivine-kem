@@ -16,10 +16,10 @@ use bivine_kem::masked::{
 };
 use bivine_kem::params::Params;
 use bivine_kem::pke::{decrypt, encrypt_deterministic};
-use bivine_kem::xof::shake256_32;
+use bivine_kem::xof::{shake256_32, shake256_96};
 
 fn bench_params(params: Params, iters: usize) {
-    let seed = shake256_32(b"bench-seed", &[&[params.id]]);
+    let seed = shake256_96(b"bench-seed", &[&[params.id]]);
 
     // Warmup
     let (pk, sk) = keygen_deterministic(params, &seed);
@@ -70,7 +70,7 @@ fn bench_params(params: Params, iters: usize) {
     let mut mdec_total = 0.0;
     let mut exp_mdec_total = 0.0;
     for i in 0..iters {
-        let m = shake256_32(b"bench-m", &[&(i as u32).to_le_bytes()]);
+        let m = shake256_96(b"bench-m", &[&(i as u32).to_le_bytes()]);
         let te = Instant::now();
         let (ct, ss_enc) = encaps_deterministic(&pk, &m);
         enc_total += te.elapsed().as_secs_f64() * 1000.0;
@@ -107,7 +107,7 @@ fn bench_params(params: Params, iters: usize) {
     // Verify PKE roundtrip & tamper rejection
     let msg = b"Post-quantum unstructured Oil-and-Vinegar PKE test message!";
     let aad = b"bivine-pke-aad";
-    let m_pke = shake256_32(b"pke-m", &[&[params.id]]);
+    let m_pke = shake256_96(b"pke-m", &[&[params.id]]);
     let mut pke_ct = encrypt_deterministic(&pk, msg, aad, &m_pke);
     let dec = decrypt(&sk, &pke_ct, aad).expect("PKE decryption must succeed");
     assert_eq!(dec.as_slice(), msg);
@@ -136,9 +136,9 @@ fn bench_params(params: Params, iters: usize) {
 }
 
 fn run_dudect(params: Params, samples: usize) {
-    let seed = shake256_32(b"dudect-cli-key", &[&[params.id]]);
+    let seed = shake256_96(b"dudect-cli-key", &[&[params.id]]);
     let (pk, sk) = keygen_deterministic(params, &seed);
-    let m = shake256_32(b"dudect-cli-m", &[&[params.id]]);
+    let m = shake256_96(b"dudect-cli-m", &[&[params.id]]);
     let (ct_valid, ss_valid) = encaps_deterministic(&pk, &m);
 
     let mut ct_invalid = Ciphertext {
@@ -206,11 +206,11 @@ fn run_dudect(params: Params, samples: usize) {
 }
 
 fn run_dudect_masked(params: Params, samples: usize) {
-    let seed = shake256_32(b"dudect-mask-key", &[&[params.id]]);
+    let seed = shake256_96(b"dudect-mask-key", &[&[params.id]]);
     let (pk, sk) = keygen_deterministic(params, &seed);
     let init_mask = shake256_32(b"dudect-mask-init", &[&[params.id]]);
     let mut msk = MaskedSecretKey::from_secret_key(&sk, &init_mask);
-    let m = shake256_32(b"dudect-mask-m", &[&[params.id]]);
+    let m = shake256_96(b"dudect-mask-m", &[&[params.id]]);
     let (ct_valid, ss_valid) = encaps_deterministic(&pk, &m);
 
     let mut ct_invalid = Ciphertext {
@@ -278,13 +278,13 @@ fn run_dudect_masked(params: Params, samples: usize) {
 }
 
 fn run_dudect_masked_expanded(params: Params, samples: usize) {
-    let seed = shake256_32(b"dudect-expmask-key", &[&[params.id]]);
+    let seed = shake256_96(b"dudect-expmask-key", &[&[params.id]]);
     let (pk, sk) = keygen_deterministic(params, &seed);
     let init_mask = shake256_32(b"dudect-expmask-init", &[&[params.id]]);
     let mut emsk = ExpandedMaskedSecretKey::from_masked_secret_key(
         MaskedSecretKey::from_secret_key(&sk, &init_mask),
     );
-    let m = shake256_32(b"dudect-expmask-m", &[&[params.id]]);
+    let m = shake256_96(b"dudect-expmask-m", &[&[params.id]]);
     let (ct_valid, ss_valid) = encaps_deterministic(&pk, &m);
 
     let mut ct_invalid = Ciphertext {

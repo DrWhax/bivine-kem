@@ -22,7 +22,7 @@
 //! timing is data-independent on Cortex-M3 (see `field::Fp::from_u32`).
 
 use crate::field::{Fp, SharedSecret, zeroize_bytes, zeroize_fp, zeroize_u32};
-use crate::params::Params;
+use crate::params::{ENCAPS_SEED_BYTES, KEYGEN_SEED_BYTES, Params, REJ_SEED_BYTES};
 use crate::simd::{
     axpy_u32, ct_cswap_slice, ct_elim_or_write, ct_row_elim, ct_select_into, dot_fp,
 };
@@ -352,7 +352,7 @@ fn ct_solve_unique_nostd(
 /// (`params.sk_bytes()`). 100% bit-exact to `kem::keygen_deterministic`.
 pub fn keygen_baremetal(
     params: Params,
-    seed: &[u8; 32],
+    seed: &[u8; KEYGEN_SEED_BYTES],
     pk_out: &mut [u8],
     sk_out: &mut [u8],
     scratch_fp: &mut [Fp],
@@ -389,12 +389,13 @@ pub fn keygen_baremetal(
     let (acc_v, rest_u) = scratch_u32.split_at_mut(v);
     let (acc_o, _) = rest_u.split_at_mut(o);
 
+    let pk_seed = shake256_32(b"BiVine-PKSEED", &[&[params.id], &seed[..32]]);
     let mut xof = Shake256::new();
     xof.update(b"BiVine-KEYGEN");
     xof.update(&[params.id]);
-    xof.update(seed);
-    let pk_seed = xof.squeeze_32();
-    let mut s_rej = xof.squeeze_32();
+    xof.update(&pk_seed);
+    xof.update(&seed[32..]);
+    let mut s_rej = xof.squeeze_96();
     xof.squeeze_fp_secret_ct(s_l);
     xof.squeeze_fp_secret_ct(s_r);
 
@@ -439,8 +440,8 @@ pub fn keygen_baremetal(
         sk_out[1 + i] = s_l[i].value();
         sk_out[1 + vo + i] = s_r[i].value();
     }
-    sk_out[1 + 2 * vo..1 + 2 * vo + 32].copy_from_slice(&s_rej);
-    sk_out[1 + 2 * vo + 32..].copy_from_slice(pk_out);
+    sk_out[1 + 2 * vo..1 + 2 * vo + REJ_SEED_BYTES].copy_from_slice(&s_rej);
+    sk_out[1 + 2 * vo + REJ_SEED_BYTES..].copy_from_slice(pk_out);
 
     zeroize_bytes(&mut s_rej);
     zeroize_fp(scratch_fp);
@@ -454,7 +455,7 @@ pub fn keygen_baremetal(
 pub fn encaps_baremetal(
     params: Params,
     pk_bytes: &[u8],
-    m: &[u8; 32],
+    m: &[u8; ENCAPS_SEED_BYTES],
     ct_out: &mut [u8],
     scratch_fp: &mut [Fp],
     scratch_u32: &mut [u32],
@@ -595,7 +596,7 @@ pub fn validate_sk_baremetal(
 
     let sl_raw = &sk_bytes[1..1 + vo];
     let sr_raw = &sk_bytes[1 + vo..1 + 2 * vo];
-    let pk_bytes = &sk_bytes[1 + 2 * vo + 32..];
+    let pk_bytes = &sk_bytes[1 + 2 * vo + REJ_SEED_BYTES..];
     if pk_bytes.len() != params.pk_bytes() || pk_bytes[0] != params.id {
         return Err(BareMetalError::InvalidSecretKey);
     }
@@ -665,7 +666,7 @@ pub fn validate_sk_baremetal(
     if diff_acc != 0 {
         return Err(BareMetalError::InvalidSecretKey);
     }
-    let s_rej = &sk_bytes[1 + 2 * vo..1 + 2 * vo + 32];
+    let s_rej = &sk_bytes[1 + 2 * vo..1 + 2 * vo + REJ_SEED_BYTES];
     let pk_hash = shake256_32(b"BiVine-PKHASH", &[pk_bytes]);
     Ok(ValidatedSecretKey {
         params_id: params.id,
@@ -736,8 +737,8 @@ fn decaps_baremetal_inner(
 
     let sl_raw = &sk_bytes[1..1 + vo];
     let sr_raw = &sk_bytes[1 + vo..1 + 2 * vo];
-    let s_rej = &sk_bytes[1 + 2 * vo..1 + 2 * vo + 32];
-    let pk_bytes = &sk_bytes[1 + 2 * vo + 32..];
+    let s_rej = &sk_bytes[1 + 2 * vo..1 + 2 * vo + REJ_SEED_BYTES];
+    let pk_bytes = &sk_bytes[1 + 2 * vo + REJ_SEED_BYTES..];
     if pk_bytes.len() != params.pk_bytes() || pk_bytes[0] != params.id {
         return Err(BareMetalError::InvalidSecretKey);
     }
@@ -1118,7 +1119,7 @@ pub fn isw_refresh3_fp_nostd(a: [Fp; 3], r01: Fp, r02: Fp, r12: Fp) -> [Fp; 3] {
     let bb = core::hint::black_box;
     [
         bb(bb(a[0] + r01) + r02),
-        bb(bb(a[1] - r01) + r12),
+        bb(bb(a[1] + r12) - r01),
         bb(bb(a[2] - r02) - r12),
     ]
 }
@@ -1139,8 +1140,8 @@ mod nostd_tests {
         const U32_LEN: usize = decaps_scratch_u32_len(P);
         const U8_LEN: usize = decaps_scratch_u8_len(P);
 
-        let seed = [0xA5u8; 32];
-        let msg = [0x5Au8; 32];
+        let seed = [0xA5u8; KEYGEN_SEED_BYTES];
+        let msg = [0x5Au8; ENCAPS_SEED_BYTES];
         let mut pk = [0u8; PK_LEN];
         let mut sk = [0u8; SK_LEN];
         let mut ct = [0u8; CT_LEN];
@@ -1154,7 +1155,7 @@ mod nostd_tests {
 
         // Corrupt a single entry of R_0 inside sk -> trapdoor validator MUST reject!
         let mut bad_sk = sk;
-        let r0_off = 1 + 2 * P.v() * P.o + 32 + 33;
+        let r0_off = 1 + 2 * P.v() * P.o + REJ_SEED_BYTES + 33;
         bad_sk[r0_off] = (Fp::new_checked(bad_sk[r0_off]) + Fp::ONE).value();
         assert_eq!(
             validate_sk_baremetal(P, &bad_sk, &mut fp, &mut u32s).err(),
@@ -1177,10 +1178,10 @@ mod nostd_tests {
 
         // Normative SPEC.md §7 BiVine-Toy KAT shared secret check with zero alloc!
         let expected_ss: [u8; 32] = [
-            0xe3, 0x58, 0xb3, 0x03, 0x79, 0x27, 0x24, 0x1c,
-            0x3a, 0x28, 0x24, 0xdf, 0xf8, 0x06, 0x98, 0xb6,
-            0x34, 0xd9, 0x38, 0xdc, 0x5c, 0x2c, 0x02, 0xc8,
-            0xa7, 0x76, 0xa9, 0xdd, 0x12, 0xb0, 0xa3, 0x7e,
+            0xda, 0x8e, 0xe6, 0x63, 0xc6, 0x71, 0xfe, 0x07,
+            0x34, 0xc3, 0x4b, 0x93, 0x34, 0xed, 0x34, 0x2f,
+            0xb2, 0x77, 0x95, 0xd9, 0x08, 0x52, 0x8c, 0x8a,
+            0x55, 0x6f, 0xd4, 0xe5, 0x80, 0xf1, 0x5d, 0x07,
         ];
         assert_eq!(ss_dec, expected_ss);
 
@@ -1224,8 +1225,8 @@ mod tests {
             Params::BIVINE_192,
             Params::BIVINE_256,
         ] {
-            let seed = shake256_32(b"baremetal-seed", &[&[params.id]]);
-            let m = shake256_32(b"baremetal-msg", &[&[params.id]]);
+            let seed = crate::xof::shake256_96(b"baremetal-seed", &[&[params.id]]);
+            let m = crate::xof::shake256_96(b"baremetal-msg", &[&[params.id]]);
 
             let (pk_ref, sk_ref) = keygen_deterministic(params, &seed);
             let (ct_ref, ss_ref) = encaps_deterministic(&pk_ref, &m);
@@ -1303,15 +1304,15 @@ mod tests {
         let mut fp = vec![Fp::ZERO; decaps_scratch_fp_len(p)];
         let mut u32s = vec![0u32; decaps_scratch_u32_len(p)];
         let mut u8s = vec![0u8; decaps_scratch_u8_len(p)];
-        keygen_baremetal(p, &[0x31u8; 32], &mut pk, &mut sk, &mut kg_fp, &mut kg_u32).unwrap();
+        keygen_baremetal(p, &[0x31u8; KEYGEN_SEED_BYTES], &mut pk, &mut sk, &mut kg_fp, &mut kg_u32).unwrap();
         let vsk = validate_sk_baremetal(p, &sk, &mut kg_fp, &mut kg_u32).unwrap();
         let mut enc_fp = vec![Fp::ZERO; encaps_scratch_fp_len(p)];
         let mut enc_u32 = vec![0u32; encaps_scratch_u32_len(p)];
-        let _ss = encaps_baremetal(p, &pk, &[0x32u8; 32], &mut ct, &mut enc_fp, &mut enc_u32).unwrap();
+        let _ss = encaps_baremetal(p, &pk, &[0x32u8; ENCAPS_SEED_BYTES], &mut ct, &mut enc_fp, &mut enc_u32).unwrap();
         assert!(decaps_baremetal(p, &sk, &vsk, &ct, &mut fp, &mut u32s, &mut u8s).is_ok());
 
         let vo = p.v() * p.o;
-        let r0_off = 1 + 2 * vo + 32 + 33;
+        let r0_off = 1 + 2 * vo + REJ_SEED_BYTES + 33;
         for off in [r0_off, 1 /* S_L[0] */, 1 + vo /* S_R[0] */, 1 + 2 * vo /* s_rej[0] */] {
             let mut bad = sk.clone();
             bad[off] = if off == 1 + 2 * vo { bad[off] ^ 1 } else { (Fp::new_checked(bad[off]) + Fp::ONE).value() };
@@ -1324,7 +1325,7 @@ mod tests {
 
         let mut sk2 = vec![0u8; p.sk_bytes()];
         let mut pk2 = vec![0u8; p.pk_bytes()];
-        keygen_baremetal(p, &[0x33u8; 32], &mut pk2, &mut sk2, &mut kg_fp, &mut kg_u32).unwrap();
+        keygen_baremetal(p, &[0x33u8; KEYGEN_SEED_BYTES], &mut pk2, &mut sk2, &mut kg_fp, &mut kg_u32).unwrap();
         let vsk2 = validate_sk_baremetal(p, &sk2, &mut kg_fp, &mut kg_u32).unwrap();
         assert_eq!(
             decaps_baremetal(p, &sk, &vsk2, &ct, &mut fp, &mut u32s, &mut u8s),
@@ -1347,11 +1348,11 @@ mod tests {
         let mut fp = vec![Fp::ZERO; decaps_scratch_fp_len(p)];
         let mut u32s = vec![0u32; decaps_scratch_u32_len(p)];
         let mut u8s = vec![0u8; decaps_scratch_u8_len(p)];
-        keygen_baremetal(p, &[0x41u8; 32], &mut pk, &mut sk, &mut kg_fp, &mut kg_u32).unwrap();
+        keygen_baremetal(p, &[0x41u8; KEYGEN_SEED_BYTES], &mut pk, &mut sk, &mut kg_fp, &mut kg_u32).unwrap();
         let vsk = validate_sk_baremetal(p, &sk, &mut kg_fp, &mut kg_u32).unwrap();
         let mut enc_fp = vec![Fp::ZERO; encaps_scratch_fp_len(p)];
         let mut enc_u32 = vec![0u32; encaps_scratch_u32_len(p)];
-        let ss_enc = encaps_baremetal(p, &pk, &[0x42u8; 32], &mut ct, &mut enc_fp, &mut enc_u32).unwrap();
+        let ss_enc = encaps_baremetal(p, &pk, &[0x42u8; ENCAPS_SEED_BYTES], &mut ct, &mut enc_fp, &mut enc_u32).unwrap();
 
         let mut tampered = ct.clone();
         tampered[0] = (Fp::new_checked(tampered[0]) + Fp::ONE).value();
@@ -1391,8 +1392,8 @@ mod tests {
     fn test_baremetal_error_paths_and_3share_nostd_gadgets() {
         let p = Params::TOY;
         let bad_p = Params { name: "bad", id: 9, o: 0, n: 0, k: 0, r_e: 0 };
-        let seed = [0x11u8; 32];
-        let m = [0x22u8; 32];
+        let seed = [0x11u8; KEYGEN_SEED_BYTES];
+        let m = [0x22u8; ENCAPS_SEED_BYTES];
 
         let mut pk = vec![0u8; p.pk_bytes()];
         let mut sk = vec![0u8; p.sk_bytes()];

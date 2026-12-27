@@ -27,7 +27,7 @@ use bivine_kem::kem::{
 use bivine_kem::linalg::Matrix;
 use bivine_kem::params::Params;
 use bivine_kem::simd::{axpy_u32, dot_fp};
-use bivine_kem::xof::shake256_32;
+use bivine_kem::xof::{shake256_32, shake256_96};
 
 #[derive(Copy, Clone)]
 struct ChallengeTier {
@@ -151,8 +151,8 @@ fn from_hex_32(hex: &str) -> Option<[u8; 32]> {
 
 fn derive_challenge(tier: &ChallengeTier) -> (PublicKey, Vec<u8>, [u8; 32], [u8; 32]) {
     let p = tier.params;
-    let seed = shake256_32(b"BiVine-CHALLENGE-v1-KEY", &[p.name.as_bytes(), &[p.id]]);
-    let m = shake256_32(b"BiVine-CHALLENGE-v1-MSG", &[p.name.as_bytes(), &[p.id]]);
+    let seed = shake256_96(b"BiVine-CHALLENGE-v1-KEY", &[p.name.as_bytes(), &[p.id]]);
+    let m = shake256_96(b"BiVine-CHALLENGE-v1-MSG", &[p.name.as_bytes(), &[p.id]]);
     let (pk, sk) = keygen_deterministic(p, &seed);
     let (ct, ss_enc) = encaps_deterministic(&pk, &m);
     assert_eq!(decaps(&sk, &ct), ss_enc, "challenge self-check failed");
@@ -264,7 +264,7 @@ fn main() {
         assert_eq!(existing, generated, "Challenge manifest mismatch!");
         // Also self-verify the BipSS public subspace verifier on BiVine-Chal-31
         let t0 = &LADDER[0];
-        let seed = shake256_32(b"BiVine-CHALLENGE-v1-KEY", &[t0.params.name.as_bytes(), &[t0.params.id]]);
+        let seed = shake256_96(b"BiVine-CHALLENGE-v1-KEY", &[t0.params.name.as_bytes(), &[t0.params.id]]);
         let (pk, sk) = keygen_deterministic(t0.params, &seed);
         let v = t0.params.v();
         let o = t0.params.o;

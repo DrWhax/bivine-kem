@@ -219,6 +219,12 @@ impl Shake256 {
         out
     }
 
+    pub fn squeeze_96(&mut self) -> [u8; 96] {
+        let mut out = [0u8; 96];
+        self.squeeze(&mut out);
+        out
+    }
+
     /// Sample `count` uniformly random elements of F_251 via rejection sampling
     /// on bytes `< 251` (exact uniform distribution; acceptance probability 251/256 = 98.05%).
     /// Used for PUBLIC matrix expansion (`L_i, P_i, Q_i`).
@@ -776,6 +782,16 @@ pub fn shake256_32(domain: &[u8], parts: &[&[u8]]) -> [u8; 32] {
         xof.update(p);
     }
     xof.squeeze_32()
+}
+
+/// Convenience one-shot SHAKE256 producing 96 bytes (768 bits) from domain tag + slices.
+pub fn shake256_96(domain: &[u8], parts: &[&[u8]]) -> [u8; 96] {
+    let mut xof = Shake256::new();
+    xof.update(domain);
+    for p in parts {
+        xof.update(p);
+    }
+    xof.squeeze_96()
 }
 
 /// Streaming FIPS-202 SHAKE128 sponge (rate = 168 bytes = 21 lanes; +23.5% throughput

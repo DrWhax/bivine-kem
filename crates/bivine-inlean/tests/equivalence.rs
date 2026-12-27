@@ -18,7 +18,7 @@ use bivine_inlean::{
 };
 use bivine_kem::field::{Fp, ct_eq_bytes, ct_select_32_mask};
 use bivine_kem::kem::{decaps, encaps_deterministic, keygen_deterministic};
-use bivine_kem::params::Params;
+use bivine_kem::params::{ENCAPS_SEED_BYTES, KEYGEN_SEED_BYTES, Params};
 use bivine_kem::simd::{ct_row_elim, dot_fp};
 
 #[test]
@@ -100,6 +100,17 @@ fn test_isw_mul_verified_and_params_validate_equivalence() {
             p.validate()
         );
     }
+    // Verify boundary o - r_e in {1, 2, 3} matches Params::validate() exactly
+    for r_e in [7usize, 8, 9] {
+        let p = Params { name: "edge", id: 99, o: 10, n: 30, k: 20, r_e };
+        assert_eq!(
+            params_validate_verified(p.o as u64, p.n as u64, p.k as u64, p.r_e as u64),
+            p.validate()
+        );
+    }
+    assert!(!params_validate_verified(10, 30, 20, 8));
+    assert!(!params_validate_verified(10, 30, 20, 9));
+    assert!(params_validate_verified(10, 30, 20, 7));
 }
 
 #[test]
@@ -349,8 +360,8 @@ fn test_whole_function_decaps_refinement_equivalence() {
 
     // 5. Whole-function Step 2 of KEM.Decaps (`Y = O_L^T C O_R`) on REAL `BiVine-Toy` & `BiVine-KEM-128`!
     for params in [Params::TOY, Params::BIVINE_128] {
-        let seed = [0xA5u8; 32];
-        let m = [0x5Au8; 32];
+        let seed = [0xA5u8; KEYGEN_SEED_BYTES];
+        let m = [0x5Au8; ENCAPS_SEED_BYTES];
         let (pk, sk) = keygen_deterministic(params, &seed);
         let (ct, ss_enc) = encaps_deterministic(&pk, &m);
         let ss_dec = decaps(&sk, &ct);

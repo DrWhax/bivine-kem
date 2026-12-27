@@ -12,17 +12,17 @@ use bivine_kem::field::Fp;
 use bivine_kem::kem::{encaps_deterministic, keygen_deterministic};
 use bivine_kem::masked::{MaskedSecretKey, decaps_masked_dfa};
 use bivine_kem::params::Params;
-use bivine_kem::xof::shake256_32;
+use bivine_kem::xof::{shake256_32, shake256_96};
 
 #[inline(never)]
 fn probe_decaps_bad_ct() -> i32 {
     let params = Params::TOY;
-    let seed = shake256_32(b"binary-fi-target-key", &[b"v1"]);
+    let seed = shake256_96(b"binary-fi-target-key", &[b"v1"]);
     let (pk, sk) = keygen_deterministic(params, &seed);
     let init_mask = shake256_32(b"binary-fi-target-mask", &[b"v1"]);
     let mut msk = MaskedSecretKey::from_secret_key(&sk, &init_mask);
 
-    let msg = shake256_32(b"binary-fi-target-msg", &[b"v1"]);
+    let msg = shake256_96(b"binary-fi-target-msg", &[b"v1"]);
     let (ct, ss_enc) = encaps_deterministic(&pk, &msg);
     let mut bad_ct = ct.clone();
     bad_ct.c.data_mut()[0] += Fp::ONE;
@@ -48,14 +48,14 @@ fn probe_decaps_bad_ct() -> i32 {
 #[inline(never)]
 fn probe_decaps_corrupt_share() -> i32 {
     let params = Params::TOY;
-    let seed = shake256_32(b"binary-fi-target-key", &[b"v1"]);
+    let seed = shake256_96(b"binary-fi-target-key", &[b"v1"]);
     let (pk, sk) = keygen_deterministic(params, &seed);
     let init_mask = shake256_32(b"binary-fi-target-mask", &[b"v1"]);
     let mut msk = MaskedSecretKey::from_secret_key(&sk, &init_mask);
     // Inject a persistent 1-field-element fault into share 0 of S_L
     msk.fi_corrupt_share_for_testing();
 
-    let msg = shake256_32(b"binary-fi-target-msg", &[b"v1"]);
+    let msg = shake256_96(b"binary-fi-target-msg", &[b"v1"]);
     let (ct, ss_enc) = encaps_deterministic(&pk, &msg);
     let ent = shake256_32(b"binary-fi-target-ent", &[b"v1"]);
 
@@ -80,11 +80,11 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--valid") {
         let params = Params::TOY;
-        let seed = shake256_32(b"binary-fi-target-key", &[b"v1"]);
+        let seed = shake256_96(b"binary-fi-target-key", &[b"v1"]);
         let (pk, sk) = keygen_deterministic(params, &seed);
         let init_mask = shake256_32(b"binary-fi-target-mask", &[b"v1"]);
         let mut msk = MaskedSecretKey::from_secret_key(&sk, &init_mask);
-        let msg = shake256_32(b"binary-fi-target-msg", &[b"v1"]);
+        let msg = shake256_96(b"binary-fi-target-msg", &[b"v1"]);
         let (ct, ss_enc) = encaps_deterministic(&pk, &msg);
         let ent = shake256_32(b"binary-fi-target-ent", &[b"v1"]);
         match decaps_masked_dfa(&mut msk, &ct, &ent) {

@@ -45,17 +45,17 @@ All production parameter sets satisfy:
 
 | Parameter set | `pk_bytes` | `sk_bytes` | `masked_sk_bytes` | `ct_bytes` |
 |---|---:|---:|---:|---:|
-| `BiVine-Toy` | 2,033 | 2,466 | 3,794 | 900 |
-| `BiVine-KEM-128` | 476,689 (465.5 KB) | 492,098 | 525,458 | 34,596 (33.8 KB) |
-| `BiVine-KEM-192` | 1,490,613 (1,455.7 KB) | 1,523,770 | 1,593,786 | 74,529 (72.8 KB) |
-| `BiVine-KEM-256` | 3,456,033 (3,375.0 KB) | 3,513,666 | 3,633,794 | 129,600 (126.6 KB) |
+| `BiVine-Toy` | 2,033 | 2,530 | 3,986 | 900 |
+| `BiVine-KEM-128` | 476,689 (465.5 KB) | 492,162 | 525,650 | 34,596 (33.8 KB) |
+| `BiVine-KEM-192` | 1,490,613 (1,455.7 KB) | 1,523,834 | 1,593,978 | 74,529 (72.8 KB) |
+| `BiVine-KEM-256` | 3,456,033 (3,375.0 KB) | 3,513,730 | 3,633,986 | 129,600 (126.6 KB) |
 
 The sizes follow these formulas:
 
 ```text
 pk_bytes        = 1 + 32 + K * o * o
-sk_bytes        = 1 + 2 * v * o + 32 + pk_bytes
-masked_sk_bytes = 1 + 6 * v * o + 96 + 8 * v + 24 * o + 64 + pk_bytes
+sk_bytes        = 1 + 2 * v * o + 96 + pk_bytes
+masked_sk_bytes = 1 + 6 * v * o + 288 + 8 * v + 24 * o + 64 + pk_bytes
 ct_bytes        = n * n
 ```
 
@@ -87,13 +87,14 @@ Every XOF call absorbs its ASCII domain tag as is, with no length prefix and no 
 
 | Tag | XOF | Input | Output |
 |---|---|---|---|
-| `"BiVine-KEYGEN"` | SHAKE256 | `tag \|\| id(1B) \|\| seed(32B)` | `pk_seed(32B)`, `s_rej(32B)`, `S_L`, `S_R` |
+| `"BiVine-PKSEED"` | SHAKE256 | `tag \|\| id(1B) \|\| pk_seed_in(32B)` | 32-byte public seed `pk_seed` |
+| `"BiVine-KEYGEN"` | SHAKE256 | `tag \|\| id(1B) \|\| pk_seed(32B) \|\| sk_seed(64B)` | `s_rej(96B)`, `S_L`, `S_R` |
 | `"BiVine2-PUB"` | SHAKE128 | `tag \|\| id(1B) \|\| pk_seed(32B) \|\| LE32(idx)` | Public blocks `L_idx`, `P_idx`, `Q_idx` |
 | `"BiVine-PKHASH"` | SHAKE256 | `tag \|\| pk_bytes` | 32-byte `pk_hash` |
-| `"BiVine2-R"` | SHAKE256 | `tag \|\| id(1B) \|\| pk_hash(32B) \|\| m(32B)` | Message vector `r` in $\mathbb{F}_{251}^K$ |
+| `"BiVine2-R"` | SHAKE256 | `tag \|\| id(1B) \|\| pk_hash(32B) \|\| m(96B)` | Message vector `r` in $\mathbb{F}_{251}^K$ |
 | `"BiVine2-E"` | SHAKE256 | `tag \|\| id(1B) \|\| pk_hash(32B) \|\| r_bytes(K B)` | Noise factors `U`, `V` in $\mathbb{F}_{251}^{n \times r_E}$ |
 | `"BiVine2-SS"` | SHAKE256 | `tag \|\| id(1B) \|\| pk_hash(32B) \|\| r_bytes(K B) \|\| C_bytes(n² B)` | 32-byte shared secret `ss` |
-| `"BiVine2-REJ"` | SHAKE256 | `tag \|\| id(1B) \|\| pk_hash(32B) \|\| s_rej(32B) \|\| C_bytes(n² B)` | 32-byte implicit rejection key `ss_rej` |
+| `"BiVine2-REJ"` | SHAKE256 | `tag \|\| id(1B) \|\| pk_hash(32B) \|\| s_rej(96B) \|\| C_bytes(n² B)` | 32-byte implicit rejection key `ss_rej` |
 | `"BiVine-DEM"` | SHAKE256 | `tag \|\| id(1B) \|\| pk_hash(32B) \|\| ss(32B) \|\| LE64(len(ct)) \|\| ct` | `k_enc(32B) \|\| k_mac(32B)` |
 | `"BiVine-STREAM"` | SHAKE256 | `tag \|\| k_enc(32B)` | XOR keystream, `len(plaintext)` bytes |
 | `"BiVine-MAC"` | SHAKE256 | `tag \|\| id(1B) \|\| pk_hash(32B) \|\| k_mac(32B) \|\| LE64(len(ct)) \|\| ct \|\| LE64(len(aad)) \|\| aad \|\| LE64(len(body)) \|\| body` | 32-byte PKE MAC tag |
@@ -108,9 +109,9 @@ These tags are used only by the side-channel-protected implementations. They do 
 |---|---|---|---|
 | `"BiVine2-MASK-CALL-SEED"` | SHAKE256 | `tag \|\| id(1B) \|\| LE64(call_counter) \|\| fresh_entropy(32B)` | Per-call seed `call_seed` for masked decapsulation (see note 1) |
 | `"BiVine2-FAULT-REJ"` | SHAKE256 | `tag \|\| id(1B) \|\| pk_hash(32B) \|\| call_seed(32B) \|\| C_bytes(n² B)` | Output on a detected fault: the scramble value inside `decaps_masked_dfa` and the fallback key of the infallible masked wrappers (same layout) |
-| `"BiVine2-BM-SK-DIGEST"` | SHAKE256 | `tag \|\| id(1B) \|\| S_L(v*o B) \|\| S_R(v*o B) \|\| s_rej(32B) \|\| pk_hash(32B)` | Digest in the bare-metal `ValidatedSecretKey` token; checked again by `decaps_baremetal` |
+| `"BiVine2-BM-SK-DIGEST"` | SHAKE256 | `tag \|\| id(1B) \|\| S_L(v*o B) \|\| S_R(v*o B) \|\| s_rej(96B) \|\| pk_hash(32B)` | Digest in the bare-metal `ValidatedSecretKey` token; checked again by `decaps_baremetal` |
 | `"BiVine-MACA-COMMIT"` | SHAKE256 | `tag \|\| pk_hash(32B) \|\| mac_a_l(4*v B) \|\| mac_a_r(4*v B)` | 32-byte `mac_a_commit` of the masked secret key |
-| `"BiVine-SREJ-MAC"` | SHAKE256 | `tag \|\| pk_hash(32B) \|\| s_rej(32B)` | 32-byte `s_rej_commit` of the masked secret key |
+| `"BiVine-SREJ-MAC"` | SHAKE256 | `tag \|\| pk_hash(32B) \|\| s_rej(96B)` | 32-byte `s_rej_commit` of the masked secret key |
 | `"BiVine-MASK3-INIT"` | SHAKE256 | `tag \|\| id(1B) \|\| mask_seed(32B)` | Initial 3-share additive and Boolean shares, and MAC matrices |
 | `"BiVine-MASK3-REFRESH"` | SHAKE256 | `tag \|\| id(1B) \|\| refresh_seed(32B)` | Per-call refresh of the shares and MAC tags |
 | `"BiVine-MASK3-DECAPS"` | SHAKE256 | `tag \|\| id(1B) \|\| call_seed(32B)` | Per-call $\mathrm{GL}_o \times \mathrm{GL}_o$ blinding and the refresh seed used after the call |
@@ -182,10 +183,10 @@ Each `R_idx` is stored in row-major order, as canonical bytes.
 
 ### 5.2 Secret Key
 
-Length: `sk_bytes = 1 + 2 * v * o + 32 + pk_bytes`.
+Length: `sk_bytes = 1 + 2 * v * o + 96 + pk_bytes`.
 
 ```text
-id (1B) || S_L (v*o B) || S_R (v*o B) || s_rej (32B) || pk_bytes
+id (1B) || S_L (v*o B) || S_R (v*o B) || s_rej (96B) || pk_bytes
 ```
 
 When decoding a secret key, implementations **MUST** check:
@@ -202,7 +203,7 @@ This is the 3-share (second-order) masked secret key with fault-detection MACs. 
 id (1B)
 || s_l0 (v*o B)  || s_l1 (v*o B)  || s_l2 (v*o B)
 || s_r0 (v*o B)  || s_r1 (v*o B)  || s_r2 (v*o B)
-|| s_rej0 (32B)  || s_rej1 (32B)  || s_rej2 (32B)
+|| s_rej0 (96B)  || s_rej1 (96B)  || s_rej2 (96B)
 || mac_a_l (4*v B) || mac_a_r (4*v B)
 || mac_t_l0..2 (3*4*o B) || mac_t_r0..2 (3*4*o B)
 || mac_a_commit (32B) || s_rej_commit (32B)
@@ -213,7 +214,8 @@ When decoding a masked secret key, implementations **MUST** check:
 
 - `rank(mac_a_l) == 4` and `rank(mac_a_r) == 4`;
 - the share-MAC: $\sum_{s=0}^{2} (A S^{(s)} - T^{(s)}) = 0$;
-- `mac_a_commit` and `s_rej_commit`.
+- `mac_a_commit` and `s_rej_commit`;
+- trapdoor consistency against `pk`: $O_L^T M_{\text{idx}} O_R = 0$ for all `idx` in `0 .. K-1` (checked in masked 3-share form via a 10-round Freivalds zero-syndrome check in `MaskedSecretKey::from_bytes`, with soundness error $\le (252/251^2)^{10} < 2^{-79.7}$, or exactly in `from_bytes_unmasked_check`).
 
 ### 5.4 KEM Ciphertext
 
@@ -245,16 +247,21 @@ kem_ct (n*n B) || tag (32B) || body (len(plaintext) B)
 
 ### 6.2 `KEM.KeyGen_Derand(params, seed)`
 
-1. `xof = SHAKE256("BiVine-KEYGEN" || id || seed)`.
-2. `pk_seed = xof.squeeze(32)`, then `s_rej = xof.squeeze(32)`.
-3. `S_L = SampleSecretFp(xof, v * o)`, then `S_R = SampleSecretFp(xof, v * o)`. Both are $v \times o$ matrices.
-4. For `idx = 0 .. K-1`:
+`seed` is 96 bytes: `pk_seed_in (32B) || sk_seed (64B)`.
+
+1. `pk_seed = SHAKE256("BiVine-PKSEED" || id || seed[0..32], 32)`.
+2. `xof = SHAKE256("BiVine-KEYGEN" || id || pk_seed || seed[32..96])`.
+3. `s_rej = xof.squeeze(96)`.
+4. `S_L = SampleSecretFp(xof, v * o)`, then `S_R = SampleSecretFp(xof, v * o)`. Both are $v \times o$ matrices.
+5. For `idx = 0 .. K-1`:
    - `(L_idx, P_idx, Q_idx) = ExpandPublicBlocks(params, pk_seed, idx)`;
    - `R_idx = -((S_L^T · L_idx + Q_idx) · S_R + S_L^T · P_idx)`, an $o \times o$ matrix.
-5. `pk = (id, pk_seed, R_0, ..., R_{K-1})` and `pk_hash = SHAKE256("BiVine-PKHASH" || pk_bytes, 32)`.
-6. Return `pk` and `sk = (S_L, S_R, s_rej, pk, pk_hash)`.
+6. `pk = (id, pk_seed, R_0, ..., R_{K-1})` and `pk_hash = SHAKE256("BiVine-PKHASH" || pk_bytes, 32)`.
+7. Return `pk` and `sk = (S_L, S_R, s_rej, pk, pk_hash)`.
 
 ### 6.3 `KEM.Encaps_Derand(pk, m)`
+
+`m` is a 96-byte (768-bit) encapsulation seed.
 
 1. `pk_hash = SHAKE256("BiVine-PKHASH" || pk_bytes, 32)`.
 2. `r = SampleSecretFp(SHAKE256("BiVine2-R" || id || pk_hash || m), K)`.
@@ -329,13 +336,13 @@ The main techniques are:
 
 ## 7. Reference Test Vector
 
-The inputs are `params = BiVine-Toy` (`id = 0x00`, `o = 10`, `n = 30`, `K = 20`, `r_E = 6`), `seed = [0xA5; 32]` and `m = [0x5A; 32]`.
+The inputs are `params = BiVine-Toy` (`id = 0x00`, `o = 10`, `n = 30`, `K = 20`, `r_E = 6`), `seed = [0xA5; 96]` and `m = [0x5A; 96]`.
 
 | Value | Definition | SHAKE256 output (32 bytes, hex) |
 |---|---|---|
-| `pk_hash` | `SHAKE256("BiVine-PKHASH" \|\| pk_bytes, 32)` | `54287e88f96670e02163414ccb36b1f8e766563aec2f4e4302027050d580ffff` |
-| `ct_hash` | `SHAKE256(ct_bytes, 32)` | `dd0a05b9c75707dc67d49173c27353550428452a5ad5d051b564a1e6ae7e2bdd` |
-| `ss` | `SHAKE256("BiVine2-SS" \|\| ..., 32)` | `e358b3037927241c3a2824dff80698b634d938dc5c2c02c8a776a9dd12b0a37e` |
+| `pk_hash` | `SHAKE256("BiVine-PKHASH" \|\| pk_bytes, 32)` | `4ef47de0d12a322f0e7680f12b83839306394fbcb7b068c80f8f61a0f3fd4d58` |
+| `ct_hash` | `SHAKE256(ct_bytes, 32)` | `e19f8e6303553e206bdd2f3529c9a247c2a0319ba62d03a68c0233798599afd3` |
+| `ss` | `SHAKE256("BiVine2-SS" \|\| ..., 32)` | `da8ee663c671fe0734c34b9334ed342fb27795d908528c8a556fd4e580f15d07` |
 
 Deterministic test vectors for all four parameter sets are in [crates/bivine-kem/kat/bivine_kem_kat.rsp](crates/bivine-kem/kat/bivine_kem_kat.rsp). Two independent implementations check them bit for bit:
 

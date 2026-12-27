@@ -107,12 +107,12 @@ def py_toy_kat():
     # Params::TOY: id=0, o=10, n=30, k=20, r_e=6
     pid, o, n, K, r_e = 0, 10, 30, 20, 6
     v = n - o
-    seed = bytes([0xA5] * 32)
-    m = bytes([0x5A] * 32)
+    seed = bytes([0xA5] * 96)
+    m = bytes([0x5A] * 96)
 
-    xof = ShakeStream([b"BiVine-KEYGEN", bytes([pid]), seed])
-    pk_seed = xof.read(32)
-    _s_rej = xof.read(32)
+    pk_seed = shake256_bytes([b"BiVine-PKSEED", bytes([pid]), seed[:32]], 32)
+    xof = ShakeStream([b"BiVine-KEYGEN", bytes([pid]), pk_seed, seed[32:]])
+    _s_rej = xof.read(96)
     s_l = xof.squeeze_fp_secret_ct(v * o)
     s_r = xof.squeeze_fp_secret_ct(v * o)
     # S_L^T (o x v)
@@ -170,13 +170,13 @@ def py_toy_kat():
 
 if __name__ == "__main__":
     pkh, cth, ss = py_toy_kat()
-    expected_pkh = "54287e88f96670e02163414ccb36b1f8e766563aec2f4e4302027050d580ffff"
-    expected_cth = "dd0a05b9c75707dc67d49173c27353550428452a5ad5d051b564a1e6ae7e2bdd"
-    expected_ss = "e358b3037927241c3a2824dff80698b634d938dc5c2c02c8a776a9dd12b0a37e"
+    expected_pkh = "4ef47de0d12a322f0e7680f12b83839306394fbcb7b068c80f8f61a0f3fd4d58"
+    expected_cth = "e19f8e6303553e206bdd2f3529c9a247c2a0319ba62d03a68c0233798599afd3"
+    expected_ss = "da8ee663c671fe0734c34b9334ed342fb27795d908528c8a556fd4e580f15d07"
     assert pkh == expected_pkh, f"pk_hash mismatch: {pkh} != {expected_pkh}"
     assert cth == expected_cth, f"ct_hash mismatch: {cth} != {expected_cth}"
     assert ss == expected_ss, f"ss mismatch: {ss} != {expected_ss}"
-    print("Python Reference KAT v2 (TOY, seed=0xA5*32, m=0x5A*32) VERIFIED BIT-EXACT:")
+    print("Python Reference KAT v2 (TOY, seed=0xA5*96, m=0x5A*96) VERIFIED BIT-EXACT:")
     print(f"  pk_hash = {pkh}")
     print(f"  ct_hash = {cth}")
     print(f"  ss      = {ss}")

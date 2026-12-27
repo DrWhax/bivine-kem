@@ -22,7 +22,7 @@ use std::time::Instant;
 use bivine_kem::field::Fp;
 use bivine_kem::kem::{encaps_deterministic, expand_public_blocks, keygen_deterministic};
 use bivine_kem::params::Params;
-use bivine_kem::xof::shake256_32;
+use bivine_kem::xof::{shake256_32, shake256_96};
 
 const Q: u32 = 251;
 
@@ -903,8 +903,8 @@ fn main() {
     // PART 1: Full End-to-End Sparse Wiedemann Break of Tier 1 (BiVine-Chal-31)
     // ------------------------------------------------------------------------
     let chal31 = Params { name: "BiVine-Chal-31", id: 101, o: 10, n: 30, k: 20, r_e: 6 };
-    let kg_seed = shake256_32(b"BiVine-CHALLENGE-v1-KEY", &[chal31.name.as_bytes(), &[chal31.id]]);
-    let m_seed = shake256_32(b"BiVine-CHALLENGE-v1-MSG", &[chal31.name.as_bytes(), &[chal31.id]]);
+    let kg_seed = shake256_96(b"BiVine-CHALLENGE-v1-KEY", &[chal31.name.as_bytes(), &[chal31.id]]);
+    let m_seed = shake256_96(b"BiVine-CHALLENGE-v1-MSG", &[chal31.name.as_bytes(), &[chal31.id]]);
     let (pk31, _sk31) = keygen_deterministic(chal31, &kg_seed);
     let (ct31, ss31_true) = encaps_deterministic(&pk31, &m_seed);
     let ms31 = expand_pk_full(chal31, &pk31.pk_seed, &pk31.r_blocks);
@@ -941,7 +941,7 @@ fn main() {
     assert_eq!(ss_rec, ss31_true, "Tier-1 Sparse Wiedemann shared-secret mismatch!");
     assert_eq!(
         hex_encode(&commit),
-        "97c98da5b2d5ddadbff2d83b76ba490b189c65dd3a8d6695ca91364ead37b37e",
+        "ce3522645499f86a4ea2d79042945a207fd3ab63ed2c5f6026f8483b04b9e73a",
         "Tier-1 commitment does not match challenges/manifest.txt!"
     );
 
@@ -999,7 +999,7 @@ fn main() {
     assert_eq!(ss_ac_rec, ss31_true, "Tier-1 Annihilator+Colex shared-secret mismatch!");
     assert_eq!(
         hex_encode(&commit_ac),
-        "97c98da5b2d5ddadbff2d83b76ba490b189c65dd3a8d6695ca91364ead37b37e"
+        "ce3522645499f86a4ea2d79042945a207fd3ab63ed2c5f6026f8483b04b9e73a"
     );
     let emp_ops_31ac =
         (3.0 * m31_ac as f64) * (csr31_ac.nnz() as f64) + (deg_ac as f64) * (deg_ac as f64);
@@ -1020,8 +1020,8 @@ fn main() {
     //         o=7, n=21, K=12, rE=5, n'=8 -> b=1 FAILS (A1=588 < M1=728), b=2 SUCCEEDS!
     // ------------------------------------------------------------------------
     let b2_p = Params { name: "BiVine-b2-5096", id: 199, o: 7, n: 21, k: 12, r_e: 5 };
-    let kg_b2 = shake256_32(b"BiVine-B2-KG", &[&[b2_p.id]]);
-    let m_b2 = shake256_32(b"BiVine-B2-MSG", &[&[b2_p.id]]);
+    let kg_b2 = shake256_96(b"BiVine-B2-KG", &[&[b2_p.id]]);
+    let m_b2 = shake256_96(b"BiVine-B2-MSG", &[&[b2_p.id]]);
     let (pk_b2, _sk_b2) = keygen_deterministic(b2_p, &kg_b2);
     let (ct_b2, ss_b2_true) = encaps_deterministic(&pk_b2, &m_b2);
     let ms_b2 = expand_pk_full(b2_p, &pk_b2.pk_seed, &pk_b2.r_blocks);
@@ -1116,8 +1116,8 @@ fn main() {
     //         Both n'=14 (a=1 hybrid slice: 72,072^2) AND n'=15 (a=0 zero-guess: 160,875^2)
     // ------------------------------------------------------------------------
     let chal37 = Params { name: "BiVine-Chal-37", id: 102, o: 12, n: 36, k: 24, r_e: 8 };
-    let kg37 = shake256_32(b"BiVine-CHALLENGE-v1-KEY", &[chal37.name.as_bytes(), &[chal37.id]]);
-    let m37_seed = shake256_32(b"BiVine-CHALLENGE-v1-MSG", &[chal37.name.as_bytes(), &[chal37.id]]);
+    let kg37 = shake256_96(b"BiVine-CHALLENGE-v1-KEY", &[chal37.name.as_bytes(), &[chal37.id]]);
+    let m37_seed = shake256_96(b"BiVine-CHALLENGE-v1-MSG", &[chal37.name.as_bytes(), &[chal37.id]]);
     let (pk37, _sk37) = keygen_deterministic(chal37, &kg37);
     let (ct37, _ss37) = encaps_deterministic(&pk37, &m37_seed);
     let ms37 = expand_pk_full(chal37, &pk37.pk_seed, &pk37.r_blocks);

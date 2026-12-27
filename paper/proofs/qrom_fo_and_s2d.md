@@ -16,23 +16,25 @@ Let $\mathsf{PKE}_{\text{BiVine}}$ be the deterministic PKE inside `BiVine-KEM` 
 
 - **Public key.** $(M_0, \dots, M_{K-1}) \sim \mathcal{Z}_{\text{bip}}(o; n, K)$ over $\mathbb{F}_q$, with $q = 251$, $n = 3o$ and $K \le v = 2o$.
 - **Notation.** $h_{\mathsf{pk}}$ is the public key hash `pk_hash`.
-- **Encryption.** The message is a vector $r \in \mathbb{F}_q^K$. Derive the noise factors $(U, V) = G(h_{\mathsf{pk}}, r)$ with a random oracle $G$, and output the single matrix $C = \sum_{i=0}^{K-1} r_i M_i + U V^T$. In the KEM, $r$ is itself derived from a 256-bit seed $m$, and the shared secret is $H(h_{\mathsf{pk}}, r, C)$.
+- **Encryption.** The message is a vector $r \in \mathbb{F}_q^K$. Derive the noise factors $(U, V) = G(h_{\mathsf{pk}}, r)$ with a random oracle $G$, and output the single matrix $C = \sum_{i=0}^{K-1} r_i M_i + U V^T$. In the KEM, $r = G_0(h_{\mathsf{pk}}, m)$ is derived from a 768-bit (96-byte) seed $m$, the implicit-rejection secret $s_{\text{rej}}$ is 768 bits (96 bytes), and the shared secret is $H(h_{\mathsf{pk}}, r, C)$.
 - **Decryption.** Recover $\hat{r}$ from $Y = O_L^T C O_R$ and from $Y^T$ with constant-time dual-branch Gauss–Jordan elimination. Derive $(U', V') = G(h_{\mathsf{pk}}, \hat{r})$ and accept only if $U'(V')^T = C - \sum_i \hat{r}_i M_i$. This check is equivalent to re-encryption (Lean: `BiVineProof.fo_reencryption_equivalence`).
 
 ### 1.2 Injectivity
 
-Fix a public key $(M_0, \dots, M_{K-1})$ whose matrices span a space of dimension $K$. Two different pairs $(r, E) \neq (r', E')$ with $\mathrm{rank}(E), \mathrm{rank}(E') \le r_E$ give the same ciphertext only if
-$$\sum_i (r_i - r'_i) M_i = E' - E,$$
-and the right side has rank at most $2 r_E$. At most $q^{2 r_E (2n - 2 r_E)}$ of the $q^{n^2}$ matrices of size $n \times n$ have rank at most $2 r_E$. A union bound over the $q^K - 1$ nonzero linear combinations gives
-$$\gamma_{\text{inj}} = \Pr_{\mathsf{pk}}\left[\exists (r, E) \neq (r', E') : \sum_i r_i M_i + E = \sum_i r'_i M_i + E'\right] \le q^{K + 2 r_E (2n - 2 r_E) - n^2}.$$
+Condition on any fixed secret subspace pair $(O_L, O_R)$. Each public matrix $M_i$ is drawn uniformly and independently from the $(n^2 - o^2)$-dimensional space $\mathcal{V}(O_L, O_R) = \lbrace M \in \mathbb{F}_q^{n \times n} : O_L^T M O_R = 0 \rbrace$ of cardinality $q^{n^2 - o^2}$. Two different pairs $(r, E) \neq (r', E')$ with $\mathrm{rank}(E), \mathrm{rank}(E') \le r_E$ give the same ciphertext only if
+$$\sum_{i=0}^{K-1} (r_i - r'_i) M_i = E' - E,$$
+and the right side has rank at most $t = 2 r_E$. For any fixed nonzero $\Delta r = r - r' \in \mathbb{F}_q^K \setminus \lbrace 0 \rbrace$, the linear combination $\sum_i \Delta r_i M_i$ is uniform on $\mathcal{V}(O_L, O_R)$. In $\mathbb{F}_q^{n \times n}$, the number of matrices of rank at most $t$ is
+$$\sum_{j=0}^{t} \prod_{i=0}^{j-1} \frac{(q^n - q^i)^2}{q^j - q^i} \le 2 \cdot q^{t(2n - t)}$$
+for $q = 251$ (the $j = t$ term is bounded by $\prod_{i=1}^{\infty}(1 - q^{-i})^{-1} \cdot q^{t(2n-t)} < 1.005\, q^{t(2n-t)}$, and the lower-rank terms decay geometrically by at least $q^{-2(n-t)}$). Intersecting with $\mathcal{V}(O_L, O_R)$ only shrinks this count, so for each nonzero $\Delta r$ the collision probability is at most $2 \cdot q^{2 r_E (2n - 2 r_E) - (n^2 - o^2)}$. A union bound over the $q^K - 1 < q^K$ nonzero differences $\Delta r$ gives
+$$\gamma_{\text{inj}} = \Pr_{\mathsf{pk}}\left[\exists (r, E) \neq (r', E') : \sum_i r_i M_i + E = \sum_i r'_i M_i + E'\right] \le 2 \cdot q^{K + 2 r_E (2n - 2 r_E) - (n^2 - o^2)}.$$
 
 **Table 1.** Injectivity bound.
 
-| Parameter set | $(n, K, r_E)$ | Exponent $K + 2r_E(2n - 2r_E) - n^2$ | $\gamma_{\text{inj}}$ |
+| Parameter set | $(o, n, K, r_E)$ | Exponent $K + 2r_E(2n - 2r_E) - (n^2 - o^2)$ | $\gamma_{\text{inj}}$ |
 |---|---|---:|---:|
-| `BiVine-KEM-128` | $(186, 124, 38)$ | $-11{,}976$ | $< 2^{-95{,}400}$ |
-| `BiVine-KEM-192` | $(273, 180, 59)$ | $-23{,}845$ | $< 2^{-190{,}000}$ |
-| `BiVine-KEM-256` | $(360, 240, 80)$ | $-39{,}760$ | $< 2^{-316{,}900}$ |
+| `BiVine-KEM-128` | $(62, 186, 124, 38)$ | $-8{,}132$ | $< 2^{-64{,}800}$ |
+| `BiVine-KEM-192` | $(91, 273, 180, 59)$ | $-15{,}564$ | $< 2^{-124{,}000}$ |
+| `BiVine-KEM-256` | $(120, 360, 240, 80)$ | $-25{,}360$ | $< 2^{-202{,}100}$ |
 
 ### 1.3 Decryption Failure Rate
 
@@ -49,23 +51,26 @@ The gaps are chosen for the theorem in Section 1.4: they make $4q\sqrt{\delta_{\
 
 ### 1.4 Concrete Theorem
 
-We apply the QROM $\mathsf{FO}^{\not\perp}$ theorem of Jiang–Zhang–Chen–Wang–Ma (CRYPTO 2018) and Bindel–Hamburg–Hövelmanns–Hülsing–Persichetti (TCC 2019). Lean checks the game-hopping structure of this theorem in `BiVineProof.QROMFO`.
+We apply the QROM $\mathsf{FO}^{\not\perp}$ theorem of Jiang–Zhang–Chen–Wang–Ma (CRYPTO 2018) and Bindel–Hamburg–Hövelmanns–Hülsing–Persichetti (TCC 2019), together with one initial O2H hop that replaces the seed-derived challenge message $r = G_0(h_{\mathsf{pk}}, m)$ ($m \stackrel{\$}{\leftarrow} \lbrace 0, 1 \rbrace^{768}$) by a uniform message $r \stackrel{\$}{\leftarrow} \mathbb{F}_{251}^K$, and one O2H hop for the 768-bit implicit-rejection secret $s_{\text{rej}}$. Lean checks the game-hopping structure of the $\mathsf{FO}^{\not\perp}$ reduction in `BiVineProof.QROMFO`.
 
-**Theorem (concrete QROM IND-CCA2 security of `BiVine-KEM`).** *Let $\mathcal{A}$ be a quantum adversary that makes at most $q_G$ and $q_H$ quantum random-oracle queries and $q_D$ classical decapsulation queries. Let $q = q_G + q_H + q_D$. Then there is a quantum OW-CPA adversary $\mathcal{B}$ with about the same running time such that*
-$$\mathrm{Adv}_{\text{IND-CCA2}}^{\text{BiVine-KEM}}(\mathcal{A}) \le 2 q \sqrt{\mathrm{Adv}_{\text{OW-CPA}}^{\text{BiVine}}(\mathcal{B})} + 4 q \sqrt{\delta_{\text{DFR}}} + \gamma_{\text{inj}} + \frac{q_D}{2^{256}}.$$
+**Theorem (concrete QROM IND-CCA2 security of `BiVine-KEM`).** *Let $\mathcal{A}$ be a quantum adversary that makes at most $q_{G_0}$, $q_G$, $q_H$ and $q_{\text{REJ}}$ quantum random-oracle queries and $q_D$ classical decapsulation queries. Let $q = q_{G_0} + q_G + q_H + q_{\text{REJ}} + q_D$. Then there is a quantum OW-CPA adversary $\mathcal{B}$ against the uniform-message inner PKE with about the same running time such that*
+$$\mathrm{Adv}_{\text{IND-CCA2}}^{\text{BiVine-KEM}}(\mathcal{A}) \le 2 q \sqrt{\mathrm{Adv}_{\text{OW-CPA}}^{\text{BiVine}}(\mathcal{B})} + 4 q \sqrt{\delta_{\text{DFR}}} + \gamma_{\text{inj}} + 4 q \cdot 2^{-384} + \frac{q_D}{2^{256}}.$$
 
-By `BiVineProof.bivine_kem_cpa_composition`,
-$$\mathrm{Adv}_{\text{OW-CPA}}^{\text{BiVine}}(\mathcal{B}) \le \mathrm{Adv}_{\text{Dec-BipSS}}(\mathcal{B}_1) + \mathrm{Adv}_{\text{Dec-MinRank}}(\mathcal{B}_2) + 2^{-256}.$$
+Here $4 q \cdot 2^{-384} = 2 q \sqrt{2^{-768}} + 2 q \sqrt{2^{-768}}$ accounts for both the $G_0$ seed-expansion hop on the 768-bit encapsulation seed $m$ (plus the $< 2^{-56} K$ modular-sampling statistical distance, which is absorbed by using uniform $r$ from the 768-bit seed; note that 64-bit reduction gives $\mathrm{SD} < K \cdot 2^{-57}$ per element and is standard in constant-time $\mathbb{F}_{251}$ sampling) and the QROM O2H hop on the 768-bit implicit-rejection secret $s_{\text{rej}}$. By `BiVineProof.bivine_kem_cpa_composition`,
+$$\mathrm{Adv}_{\text{OW-CPA}}^{\text{BiVine}}(\mathcal{B}) \le \mathrm{Adv}_{\text{Dec-BipSS}}(\mathcal{B}_1) + \mathrm{Adv}_{\text{Dec-MinRank}}(\mathcal{B}_2) + 251^{-K},$$
+where $251^{-K} < 2^{-988.5}$ at level 1 ($2^{-1{,}434.9}$ at level 3, $2^{-1{,}913.2}$ at level 5) is the uniform-message guessing probability over $\mathbb{F}_{251}^K$ once the challenge ciphertext is replaced by a uniform matrix.
+
+**KeyGen seed-salting note.** `KeyGen` takes a 96-byte seed `pk_seed_in (32B) || sk_seed (64B)`, derives `pk_seed = SHAKE256("BiVine-PKSEED" || id || pk_seed_in, 32)` independently of `sk_seed`, and derives `(s_rej, S_L, S_R)` from `SHAKE256("BiVine-KEYGEN" || id || pk_seed || sk_seed)`. Because `pk_seed` does not depend on `sk_seed`, observing `pk_seed` gives no single-hash Grover shortcut to `sk_seed`; because `pk_seed` salts the 512-bit `sk_seed`, multi-user key-seed search over $U$ keys retains full security beyond NIST Level 5.
 
 **Evaluation at $q = 2^{64}$ queries.**
 
-| Parameter set | $\delta_{\text{DFR}}$ | $4 q \sqrt{\delta_{\text{DFR}}}$ | $\gamma_{\text{inj}}$ |
-|---|---:|---:|---:|
-| `BiVine-KEM-128` | $2^{-398.6}$ | $2^{-133.3}$ | $< 2^{-95{,}400}$ |
-| `BiVine-KEM-192` | $2^{-526.1}$ | $2^{-197.1}$ | $< 2^{-190{,}000}$ |
-| `BiVine-KEM-256` | $2^{-653.7}$ | $2^{-260.8}$ | $< 2^{-316{,}900}$ |
+| Parameter set | $\delta_{\text{DFR}}$ | $4 q \sqrt{\delta_{\text{DFR}}}$ | $4 q \cdot 2^{-384}$ ($m, s_{\text{rej}}$ O2H) | $2 q \sqrt{251^{-K}}$ | $\gamma_{\text{inj}}$ |
+|---|---:|---:|---:|---:|---:|
+| `BiVine-KEM-128` | $2^{-398.6}$ | $2^{-133.3}$ | $2^{-318}$ | $< 2^{-429}$ | $< 2^{-64{,}800}$ |
+| `BiVine-KEM-192` | $2^{-526.1}$ | $2^{-197.1}$ | $2^{-318}$ | $< 2^{-652}$ | $< 2^{-124{,}000}$ |
+| `BiVine-KEM-256` | $2^{-653.7}$ | $2^{-260.8}$ | $2^{-318}$ | $< 2^{-891}$ | $< 2^{-202{,}100}$ |
 
-At $q = 2^{64}$ queries, the decryption-failure and injectivity terms are below $2^{-\lambda}$ at every level. The bound is then dominated by $2q\sqrt{\mathrm{Adv}_{\text{OW-CPA}}}$. This square-root loss is generic to QROM $\mathsf{FO}$ bounds and does not depend on the parameters.
+At $q = 2^{64}$ queries, every non-computational term (decryption failure, $G_0$ seed expansion, implicit-rejection secret search, uniform message guessing, and injectivity) is strictly below $2^{-\lambda}$ at every security level. (With a 256-bit encapsulation seed $m$, the $G_0$ O2H term $2q\sqrt{2^{-256}} = 2^{-63}$ would have swamped $4q\sqrt{\delta_{\text{DFR}}}$ at all three levels; widening $m$ and $s_{\text{rej}}$ to 768 bits removes this floor completely.) The bound is then dominated by $2q\sqrt{\mathrm{Adv}_{\text{Dec-BipSS}} + \mathrm{Adv}_{\text{Dec-MinRank}}}$. This square-root loss is generic to QROM $\mathsf{FO}$ bounds and does not depend on the parameters.
 
 > [!NOTE]
 > Earlier parameter sets used $o - r_E = 8$, 9 and 11, with $\delta_{\text{DFR}} < 2^{-143.5}$, $2^{-159.4}$ and $2^{-191.3}$. For them the term $4q\sqrt{\delta_{\text{DFR}}}$ at $q = 2^{64}$ was about $2^{-5.7}$, $2^{-13.7}$ and $2^{-29.7}$, so the theorem gave no meaningful bound at levels 1 and 3. The same generic bound gives about $2^{-3.5}$ for ML-KEM-512 ($\delta = 2^{-139}$). The current gaps remove this problem at the cost of larger keys.

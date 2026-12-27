@@ -28,7 +28,7 @@ use bivine_kem::kem::{encaps_deterministic, expand_public_blocks, keygen_determi
 use bivine_kem::linalg::Matrix;
 use bivine_kem::params::Params;
 use bivine_kem::simd::{ct_row_elim, dot_fp};
-use bivine_kem::xof::{Shake256, shake256_32};
+use bivine_kem::xof::{Shake256, shake256_32, shake256_96};
 
 // ============================================================================
 // Fast Multi-Threaded ARM64 NEON Row-Echelon + Right-Nullspace Solver (F_251)
@@ -1206,8 +1206,8 @@ fn main() {
     // NOW ACTUALLY BREAK REAL `Params::TOY` CIPHERTEXT -> RECOVER EXACT 256-BIT SHARED SECRET `ss`!
     {
         let p = Params::TOY;
-        let seed = shake256_32(b"attack-toy-key", &[b"v1"]);
-        let m_true = shake256_32(b"attack-toy-msg", &[b"v1"]);
+        let seed = shake256_96(b"attack-toy-key", &[b"v1"]);
+        let m_true = shake256_96(b"attack-toy-msg", &[b"v1"]);
         let (pk, _sk) = keygen_deterministic(p, &seed);
         let (ct, ss_true) = encaps_deterministic(&pk, &m_true);
 

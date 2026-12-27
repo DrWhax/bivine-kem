@@ -13,7 +13,7 @@ use bivine_kem::kem::{
 };
 use bivine_kem::masked::{MaskedSecretKey, decaps_masked_dfa};
 use bivine_kem::params::Params;
-use bivine_kem::xof::shake256_32;
+use bivine_kem::xof::{shake256_32, shake256_96};
 
 fn to_hex(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len() * 2);
@@ -42,8 +42,8 @@ fn generate_kat_text() -> String {
         out.push_str(&format!("ct_bytes = {}\n\n", params.ct_bytes()));
 
         for idx in 0..count {
-            let seed = shake256_32(b"BiVine-KAT-SEED", &[&[params.id], &idx.to_le_bytes()]);
-            let m = shake256_32(b"BiVine-KAT-MSG", &[&[params.id], &idx.to_le_bytes()]);
+            let seed = shake256_96(b"BiVine-KAT-SEED", &[&[params.id], &idx.to_le_bytes()]);
+            let m = shake256_96(b"BiVine-KAT-MSG", &[&[params.id], &idx.to_le_bytes()]);
             let mask_seed = shake256_32(b"BiVine-KAT-MASK", &[&[params.id], &idx.to_le_bytes()]);
             let ent = shake256_32(b"BiVine-KAT-ENT", &[&[params.id], &idx.to_le_bytes()]);
 

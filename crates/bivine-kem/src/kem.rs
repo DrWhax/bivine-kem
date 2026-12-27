@@ -12,9 +12,9 @@ use crate::field::{
     zeroize_u32,
 };
 use crate::linalg::Matrix;
-use crate::params::Params;
+use crate::params::{ENCAPS_SEED_BYTES, KEYGEN_SEED_BYTES, Params, REJ_SEED_BYTES};
 #[cfg(feature = "std")]
-use crate::rng::{RngError, os_random_32};
+use crate::rng::{RngError, os_random_96};
 use crate::simd::{axpy_u32, dot_fp};
 use crate::xof::{Shake128, Shake128x2, Shake128x4, Shake256, shake256_32};
 
@@ -42,7 +42,7 @@ pub struct SecretKey {
     pub params: Params,
     pub s_l: Matrix, // v x o
     pub s_r: Matrix, // v x o
-    pub s_rej: [u8; 32],
+    pub s_rej: [u8; REJ_SEED_BYTES],
     pub pk: PublicKey,
     pub pk_hash: [u8; 32],
 }
@@ -196,9 +196,9 @@ impl SecretKey {
             return None;
         };
         pos += vo;
-        let mut s_rej = [0u8; 32];
-        s_rej.copy_from_slice(&bytes[pos..pos + 32]);
-        pos += 32;
+        let mut s_rej = [0u8; REJ_SEED_BYTES];
+        s_rej.copy_from_slice(&bytes[pos..pos + REJ_SEED_BYTES]);
+        pos += REJ_SEED_BYTES;
         let Some(pk) = PublicKey::from_bytes(params, &bytes[pos..]) else {
             s_l.zeroize();
             s_r.zeroize();
@@ -316,16 +316,16 @@ impl SecretKey {
 /// Generate a fresh randomized BiVine-KEM keypair using OS CSPRNG entropy.
 #[cfg(feature = "std")]
 pub fn keygen(params: Params) -> Result<(PublicKey, SecretKey), RngError> {
-    let mut seed = os_random_32()?;
+    let mut seed = os_random_96()?;
     let pair = keygen_deterministic(params, &seed);
     zeroize_bytes(&mut seed);
     Ok(pair)
 }
 
-/// Randomized Encapsulation drawing a fresh 256-bit seed from the OS CSPRNG.
+/// Randomized Encapsulation drawing a fresh 768-bit (96-byte) seed from the OS CSPRNG.
 #[cfg(feature = "std")]
 pub fn encaps(pk: &PublicKey) -> Result<(Ciphertext, SharedSecret), RngError> {
-    let mut m = os_random_32()?;
+    let mut m = os_random_96()?;
     let out = encaps_deterministic(pk, &m);
     zeroize_bytes(&mut m);
     Ok(out)
@@ -584,20 +584,28 @@ pub fn expand_public_blocks_x4(
     x4.squeeze_fp_public_4([q0.as_mut_slice(), q1.as_mut_slice(), q2.as_mut_slice(), q3.as_mut_slice()]);
 }
 
-/// Deterministically generate a BiVine-KEM keypair from a 32-byte master seed.
-pub fn keygen_deterministic(params: Params, seed: &[u8; 32]) -> (PublicKey, SecretKey) {
+/// Deterministically generate a BiVine-KEM keypair from a 96-byte master seed
+/// `seed = pk_seed_in (32B) || sk_seed (64B)`.
+///
+/// `pk_seed` is derived solely from `seed[0..32]` via `"BiVine-PKSEED"`, completely decoupling
+/// the published `pk_seed` from the 512-bit secret seed `sk_seed = seed[32..96]` (blocking
+/// 1-hash Grover and multi-user preimage attacks against `pk_seed`). Secret material
+/// `(s_rej, S_L, S_R)` is derived from `SHAKE256("BiVine-KEYGEN" || id || pk_seed || sk_seed)`.
+pub fn keygen_deterministic(params: Params, seed: &[u8; KEYGEN_SEED_BYTES]) -> (PublicKey, SecretKey) {
     assert!(params.validate(), "invalid BiVine-KEM parameter set");
     let v = params.v();
     let o = params.o;
 
-    // Derive pk_seed, s_rej, and secret subspace matrices S_L, S_R
+    // Derive public pk_seed solely from seed[0..32], then derive secret material from
+    // 512-bit sk_seed = seed[32..96] salted with pk_seed.
+    let pk_seed = shake256_32(b"BiVine-PKSEED", &[&[params.id], &seed[..32]]);
     let mut xof = Shake256::new();
     xof.update(b"BiVine-KEYGEN");
     xof.update(&[params.id]);
-    xof.update(seed);
+    xof.update(&pk_seed);
+    xof.update(&seed[32..]);
 
-    let pk_seed = xof.squeeze_32();
-    let s_rej = xof.squeeze_32();
+    let s_rej = xof.squeeze_96();
 
     let mut sl_data = vec![Fp::ZERO; v * o];
     let mut sr_data = vec![Fp::ZERO; v * o];
@@ -767,8 +775,8 @@ pub fn keygen_deterministic(params: Params, seed: &[u8; 32]) -> (PublicKey, Secr
     (pk, sk)
 }
 
-/// Derive the `K`-element message vector `r ∈ F_251^K` from a 32-byte encapsulation seed.
-fn ct_derive_r_from_seed(params: Params, pk_hash: &[u8; 32], seed: &[u8; 32]) -> Vec<Fp> {
+/// Derive the `K`-element message vector `r ∈ F_251^K` from a 96-byte (768-bit) encapsulation seed.
+fn ct_derive_r_from_seed(params: Params, pk_hash: &[u8; 32], seed: &[u8; ENCAPS_SEED_BYTES]) -> Vec<Fp> {
     let mut xof = Shake256::new();
     xof.update(b"BiVine2-R");
     xof.update(&[params.id]);
@@ -1451,9 +1459,9 @@ pub(crate) fn compute_four_linear_combinations(
     (m10, m11, m20, m21)
 }
 
-/// Deterministic Encapsulation from a 32-byte random seed `m` (derives `r ∈ F_251^K`,
+/// Deterministic Encapsulation from a 96-byte (768-bit) random seed `m` (derives `r ∈ F_251^K`,
 /// derives `E = U*V^T` directly from `r`, outputs pure single-matrix `ct = C`).
-pub fn encaps_deterministic(pk: &PublicKey, m: &[u8; 32]) -> (Ciphertext, SharedSecret) {
+pub fn encaps_deterministic(pk: &PublicKey, m: &[u8; ENCAPS_SEED_BYTES]) -> (Ciphertext, SharedSecret) {
     let params = pk.params;
     assert!(params.validate(), "invalid BiVine-KEM parameter set");
     assert_eq!(
@@ -1491,7 +1499,10 @@ pub fn encaps_deterministic(pk: &PublicKey, m: &[u8; 32]) -> (Ciphertext, Shared
 
 /// Zero-XOF deterministic encapsulation using a pre-expanded `ExpandedPublicKey`
 /// (100% bit-exact to `encaps_deterministic(&pk, m)`).
-pub fn encaps_expanded_deterministic(epk: &ExpandedPublicKey, m: &[u8; 32]) -> (Ciphertext, SharedSecret) {
+pub fn encaps_expanded_deterministic(
+    epk: &ExpandedPublicKey,
+    m: &[u8; ENCAPS_SEED_BYTES],
+) -> (Ciphertext, SharedSecret) {
     let params = epk.params;
     assert_eq!(epk.ms.len(), params.k, "expanded public key matrix count mismatch");
     let n = params.n;
@@ -1528,7 +1539,7 @@ pub fn encaps_expanded_deterministic(epk: &ExpandedPublicKey, m: &[u8; 32]) -> (
 /// Zero-XOF randomized encapsulation using a pre-expanded `ExpandedPublicKey` + OS CSPRNG.
 #[cfg(feature = "std")]
 pub fn encaps_expanded(epk: &ExpandedPublicKey) -> Result<(Ciphertext, SharedSecret), RngError> {
-    let mut m = os_random_32()?;
+    let mut m = os_random_96()?;
     let out = encaps_expanded_deterministic(epk, &m);
     zeroize_bytes(&mut m);
     Ok(out)
@@ -2094,7 +2105,7 @@ mod tests {
     #[test]
     fn test_malformed_shape_ciphertext_implicit_rejection() {
         let params = Params::TOY;
-        let (_pk, sk) = keygen_deterministic(params, &[0x5Eu8; 32]);
+        let (_pk, sk) = keygen_deterministic(params, &[0x5Eu8; KEYGEN_SEED_BYTES]);
         let bad_ct = Ciphertext {
             c: Matrix {
                 rows: params.n,

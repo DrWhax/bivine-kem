@@ -63,7 +63,7 @@ use crate::kem::{
     expand_public_blocks, expand_public_blocks_x4,
 };
 use crate::linalg::Matrix;
-use crate::params::Params;
+use crate::params::{Params, REJ_SEED_BYTES};
 #[cfg(feature = "std")]
 use crate::rng::{RngError, os_random_32};
 use crate::simd::{axpy_u32, ct_row_elim, dot_fp};
@@ -72,6 +72,12 @@ use crate::xof::{Shake256, Shake256x2, shake256_32};
 /// Number of independent homomorphic linear MAC rows and Freivalds verification rounds.
 /// Over F_251, `k = 4` yields false-negative fault-escape probability `<= 251^{-4} < 2^{-31.8}`.
 pub const DFA_CHECK_ROUNDS: usize = 4;
+
+/// Number of independent random linear combinations `(c_r, v_{r,a}, v_{r,b})` checked in
+/// `MaskedSecretKey::from_bytes` to verify bipartite trapdoor consistency `O_L^T M_i O_R == 0`
+/// in 3-share masked form without ever reconstructing `S_L` or `S_R`.
+/// False-negative probability for any inconsistent key is `<= (252 / 251^2)^10 < 2^{-79.7}`.
+const TRAPDOOR_CHECK_ROUNDS: usize = 10;
 
 /// Extra rows in the secret random linear-system projection `Pi in F_251^{(K + 28) x (3n)}`.
 /// Probability of rank loss is `< 251^{-29} < 2^{-231}` (strictly smaller than KEM DFR).
@@ -285,13 +291,15 @@ fn share_barrier_slice(s: &[Fp]) {
 }
 
 /// Barthe et al. 2-SNI 3-share Boolean refresh using 3 independent pairwise masks `(r01, r02, r12)`.
+/// Each share adds a distinct first mask (`r01`, `r12`, `r02`) so no pair of first-step
+/// intermediates cancels a mask even when refreshing a 1-share input `[x, 0, 0]`.
 #[inline]
 fn sec_refresh3_u64(a: [u64; 3], rng: &mut MaskRng) -> [u64; 3] {
     let r01 = rng.next_u64();
     let r02 = rng.next_u64();
     let r12 = rng.next_u64();
     let y0 = share_barrier_u64(share_barrier_u64(a[0] ^ r01) ^ r02);
-    let y1 = share_barrier_u64(share_barrier_u64(a[1] ^ r01) ^ r12);
+    let y1 = share_barrier_u64(share_barrier_u64(a[1] ^ r12) ^ r01);
     let y2 = share_barrier_u64(share_barrier_u64(a[2] ^ r02) ^ r12);
     [y0, y1, y2]
 }
@@ -755,13 +763,15 @@ fn a2b_fp251_zero_and_poison3(
 // ============================================================================
 
 /// Barthe et al. 2-SNI 3-share additive refresh over F_251 using 3 pairwise masks `(r01, r02, r12)`.
+/// Each share adds a distinct first mask (`+r01`, `+r12`, `-r02`) so no pair of first-step
+/// intermediates cancels a mask even when lifting a 1-share input `[x, 0, 0]`.
 #[inline]
 fn isw_refresh3_fp(a: [Fp; 3], rng: &mut MaskRng) -> [Fp; 3] {
     let r01 = rng.next_fp();
     let r02 = rng.next_fp();
     let r12 = rng.next_fp();
     let y0 = share_barrier_fp(share_barrier_fp(a[0] + r01) + r02);
-    let y1 = share_barrier_fp(share_barrier_fp(a[1] - r01) + r12);
+    let y1 = share_barrier_fp(share_barrier_fp(a[1] + r12) - r01);
     let y2 = share_barrier_fp(share_barrier_fp(a[2] - r02) - r12);
     [y0, y1, y2]
 }
@@ -1525,9 +1535,9 @@ pub struct MaskedSecretKey {
     pub(crate) s_r0: Matrix,     // v x o
     pub(crate) s_r1: Matrix,     // v x o
     pub(crate) s_r2: Matrix,     // v x o
-    pub(crate) s_rej0: [u8; 32],
-    pub(crate) s_rej1: [u8; 32],
-    pub(crate) s_rej2: [u8; 32],
+    pub(crate) s_rej0: [u8; REJ_SEED_BYTES],
+    pub(crate) s_rej1: [u8; REJ_SEED_BYTES],
+    pub(crate) s_rej2: [u8; REJ_SEED_BYTES],
     /// Dense full-rank linear MAC matrices `A_L, A_R in F_251^{4 x v}` and 3-share tags
     pub(crate) mac_a_l: Matrix,  // 4 x v
     pub(crate) mac_a_r: Matrix,  // 4 x v
@@ -1714,8 +1724,8 @@ impl MaskedSecretKey {
         xof.squeeze_fp_secret_ct(&mut tl1_data);
         xof.squeeze_fp_secret_ct(&mut tr0_data);
         xof.squeeze_fp_secret_ct(&mut tr1_data);
-        let mut s_rej0 = xof.squeeze_32();
-        let mut s_rej1 = xof.squeeze_32();
+        let mut s_rej0 = xof.squeeze_96();
+        let mut s_rej1 = xof.squeeze_96();
 
         let sl2_data: Vec<Fp> = (0..(v * o))
             .map(|i| sk.s_l.data[i] - sl0_data[i] - sl1_data[i])
@@ -1723,8 +1733,8 @@ impl MaskedSecretKey {
         let sr2_data: Vec<Fp> = (0..(v * o))
             .map(|i| sk.s_r.data[i] - sr0_data[i] - sr1_data[i])
             .collect();
-        let mut s_rej2 = [0u8; 32];
-        for i in 0..32 {
+        let mut s_rej2 = [0u8; REJ_SEED_BYTES];
+        for i in 0..REJ_SEED_BYTES {
             s_rej2[i] = sk.s_rej[i] ^ s_rej0[i] ^ s_rej1[i];
         }
 
@@ -1801,8 +1811,8 @@ impl MaskedSecretKey {
             diff_acc |= mac_com[i] ^ self.mac_a_commit[i];
         }
 
-        let mut s_rej_tmp = [0u8; 32];
-        for i in 0..32 {
+        let mut s_rej_tmp = [0u8; REJ_SEED_BYTES];
+        for i in 0..REJ_SEED_BYTES {
             s_rej_tmp[i] = self.s_rej0[i] ^ self.s_rej1[i] ^ self.s_rej2[i];
         }
         let mut com = shake256_32(b"BiVine-SREJ-MAC", &[&self.pk_hash, &s_rej_tmp]);
@@ -1927,9 +1937,9 @@ impl MaskedSecretKey {
         xof.squeeze_fp_secret_ct(&mut tr01);
         xof.squeeze_fp_secret_ct(&mut tr02);
         xof.squeeze_fp_secret_ct(&mut tr12);
-        let mut rej01 = xof.squeeze_32();
-        let mut rej02 = xof.squeeze_32();
-        let mut rej12 = xof.squeeze_32();
+        let mut rej01 = xof.squeeze_96();
+        let mut rej02 = xof.squeeze_96();
+        let mut rej12 = xof.squeeze_96();
 
         for i in 0..len {
             self.s_l0.data[i] = share_barrier_fp(self.s_l0.data[i] + l01[i] + l02[i]);
@@ -1965,13 +1975,13 @@ impl MaskedSecretKey {
             self.mac_t_r2.data[i] = share_barrier_fp(self.mac_t_r2.data[i] - tr02[i] - tr12[i]);
         }
 
-        for i in 0..32 {
+        for i in 0..REJ_SEED_BYTES {
             self.s_rej0[i] = share_barrier_u8(self.s_rej0[i] ^ rej01[i] ^ rej02[i]);
         }
-        for i in 0..32 {
-            self.s_rej1[i] = share_barrier_u8(self.s_rej1[i] ^ rej01[i] ^ rej12[i]);
+        for i in 0..REJ_SEED_BYTES {
+            self.s_rej1[i] = share_barrier_u8(self.s_rej1[i] ^ rej12[i] ^ rej01[i]);
         }
-        for i in 0..32 {
+        for i in 0..REJ_SEED_BYTES {
             self.s_rej2[i] = share_barrier_u8(self.s_rej2[i] ^ rej02[i] ^ rej12[i]);
         }
 
@@ -2021,7 +2031,7 @@ impl MaskedSecretKey {
         let ko = DFA_CHECK_ROUNDS * o;
         let mut pos = 1usize;
 
-        let pk_off = 1 + 6 * vo + 96 + 2 * kv + 6 * ko + 64;
+        let pk_off = 1 + 6 * vo + 3 * REJ_SEED_BYTES + 2 * kv + 6 * ko + 64;
         let pk = PublicKey::from_bytes(params, &bytes[pk_off..])?;
         let pk_hash = pk.hash();
 
@@ -2035,9 +2045,9 @@ impl MaskedSecretKey {
             s_r0: Matrix::zeros(v, o),
             s_r1: Matrix::zeros(v, o),
             s_r2: Matrix::zeros(v, o),
-            s_rej0: [0u8; 32],
-            s_rej1: [0u8; 32],
-            s_rej2: [0u8; 32],
+            s_rej0: [0u8; REJ_SEED_BYTES],
+            s_rej1: [0u8; REJ_SEED_BYTES],
+            s_rej2: [0u8; REJ_SEED_BYTES],
             mac_a_l: Matrix::zeros(DFA_CHECK_ROUNDS, v),
             mac_a_r: Matrix::zeros(DFA_CHECK_ROUNDS, v),
             mac_t_l0: Matrix::zeros(DFA_CHECK_ROUNDS, o),
@@ -2063,12 +2073,12 @@ impl MaskedSecretKey {
         pos += vo;
         msk.s_r2 = Matrix::from_bytes(v, o, &bytes[pos..pos + vo])?;
         pos += vo;
-        msk.s_rej0.copy_from_slice(&bytes[pos..pos + 32]);
-        pos += 32;
-        msk.s_rej1.copy_from_slice(&bytes[pos..pos + 32]);
-        pos += 32;
-        msk.s_rej2.copy_from_slice(&bytes[pos..pos + 32]);
-        pos += 32;
+        msk.s_rej0.copy_from_slice(&bytes[pos..pos + REJ_SEED_BYTES]);
+        pos += REJ_SEED_BYTES;
+        msk.s_rej1.copy_from_slice(&bytes[pos..pos + REJ_SEED_BYTES]);
+        pos += REJ_SEED_BYTES;
+        msk.s_rej2.copy_from_slice(&bytes[pos..pos + REJ_SEED_BYTES]);
+        pos += REJ_SEED_BYTES;
         msk.mac_a_l = Matrix::from_bytes(DFA_CHECK_ROUNDS, v, &bytes[pos..pos + kv])?;
         pos += kv;
         msk.mac_a_r = Matrix::from_bytes(DFA_CHECK_ROUNDS, v, &bytes[pos..pos + kv])?;
@@ -2095,11 +2105,271 @@ impl MaskedSecretKey {
         Some(msk)
     }
 
+    /// 2nd-order ($2$-SNI) 3-share DPA-safe zero-syndrome Freivalds check of bipartite trapdoor
+    /// consistency `O_L^T * M_i * O_R == 0` across all `K` public matrices without ever
+    /// reconstructing `S_L` or `S_R`.
+    ///
+    /// Samples `TRAPDOOR_CHECK_ROUNDS = 10` independent random linear combinations
+    /// `M_comb^{(r)} = sum_{i=0}^{K-1} c_{r,i} M_i` in a single 4-way streaming pass over `0..K`,
+    /// then checks `O_L^T * M_comb^{(r)} * O_R * v == 0` for two independent random vectors `v`
+    /// per combination in 3-share ISW arithmetic. Any inconsistent key escapes with probability
+    /// at most `(252 / 251^2)^10 < 2^{-79.7}`.
+    fn verify_trapdoor_consistency_masked(&self, mask_rng: &mut MaskRng) -> u8 {
+        let params = self.params;
+        let n = params.n;
+        let v = params.v();
+        let o = params.o;
+
+        let mut coeffs: Vec<Vec<Fp>> = (0..TRAPDOOR_CHECK_ROUNDS)
+            .map(|_| {
+                let mut c = vec![Fp::ZERO; params.k];
+                mask_rng.fill_fp(&mut c);
+                c
+            })
+            .collect();
+        let mut accs: Vec<Vec<u32>> = (0..TRAPDOOR_CHECK_ROUNDS)
+            .map(|_| vec![0u32; n * n])
+            .collect();
+
+        let mut l_b = [
+            vec![Fp::ZERO; v * v],
+            vec![Fp::ZERO; v * v],
+            vec![Fp::ZERO; v * v],
+            vec![Fp::ZERO; v * v],
+        ];
+        let mut p_b = [
+            vec![Fp::ZERO; v * o],
+            vec![Fp::ZERO; v * o],
+            vec![Fp::ZERO; v * o],
+            vec![Fp::ZERO; v * o],
+        ];
+        let mut q_b = [
+            vec![Fp::ZERO; o * v],
+            vec![Fp::ZERO; o * v],
+            vec![Fp::ZERO; o * v],
+            vec![Fp::ZERO; o * v],
+        ];
+
+        let mut accum_form = |k_i: usize, l_buf: &[Fp], p_buf: &[Fp], q_buf: &[Fp]| {
+            let r_blk = self.pk.r_block_slice(k_i);
+            for rd in 0..TRAPDOOR_CHECK_ROUNDS {
+                let c = coeffs[rd][k_i].value();
+                let acc = &mut accs[rd];
+                for row in 0..v {
+                    let dst = &mut acc[row * n..(row + 1) * n];
+                    axpy_u32(&mut dst[..v], c, &l_buf[row * v..(row + 1) * v]);
+                    axpy_u32(&mut dst[v..], c, &p_buf[row * o..(row + 1) * o]);
+                }
+                for row in 0..o {
+                    let dst = &mut acc[(v + row) * n..(v + row + 1) * n];
+                    axpy_u32(&mut dst[..v], c, &q_buf[row * v..(row + 1) * v]);
+                    axpy_u32(&mut dst[v..], c, &r_blk[row * o..(row + 1) * o]);
+                }
+            }
+        };
+
+        let mut idx = 0;
+        while idx + 3 < params.k {
+            expand_public_blocks_x4(
+                params,
+                &self.pk.pk_seed,
+                [idx, idx + 1, idx + 2, idx + 3],
+                &mut l_b,
+                &mut p_b,
+                &mut q_b,
+            );
+            for lane in 0..4 {
+                accum_form(idx + lane, &l_b[lane], &p_b[lane], &q_b[lane]);
+            }
+            idx += 4;
+        }
+        while idx < params.k {
+            expand_public_blocks(params, &self.pk.pk_seed, idx, &mut l_b[0], &mut p_b[0], &mut q_b[0]);
+            accum_form(idx, &l_b[0], &p_b[0], &q_b[0]);
+            idx += 1;
+        }
+
+        let mut sl_t = [self.s_l0.transpose(), self.s_l1.transpose(), self.s_l2.transpose()];
+        let mut v_vec = vec![Fp::ZERO; o];
+        let mut v_sh = [vec![Fp::ZERO; n], vec![Fp::ZERO; n], vec![Fp::ZERO; n]];
+        let mut mv_sh = [vec![Fp::ZERO; n], vec![Fp::ZERO; n], vec![Fp::ZERO; n]];
+        let mut mv_tmp = [vec![Fp::ZERO; v], vec![Fp::ZERO; v], vec![Fp::ZERO; v]];
+        let mut m_comb = vec![Fp::ZERO; n * n];
+        let mut diff_acc: u8 = 0;
+
+        for rd in 0..TRAPDOOR_CHECK_ROUNDS {
+            for j in 0..(n * n) {
+                m_comb[j] = Fp::from_u32(accs[rd][j]);
+            }
+            for _probe in 0..2 {
+                mask_rng.fill_fp(&mut v_vec);
+                for row in 0..v {
+                    let vr = isw_refresh3_fp(
+                        [
+                            dot_fp(self.s_r0.row(row), &v_vec),
+                            dot_fp(self.s_r1.row(row), &v_vec),
+                            dot_fp(self.s_r2.row(row), &v_vec),
+                        ],
+                        mask_rng,
+                    );
+                    for s in 0..3 {
+                        v_sh[s][row] = vr[s];
+                    }
+                }
+                for row in 0..o {
+                    let vr = isw_refresh3_fp([v_vec[row], Fp::ZERO, Fp::ZERO], mask_rng);
+                    for s in 0..3 {
+                        v_sh[s][v + row] = vr[s];
+                    }
+                }
+                for s in 0..3 {
+                    for row in 0..n {
+                        mv_sh[s][row] = dot_fp(&m_comb[row * n..(row + 1) * n], &v_sh[s]);
+                    }
+                    share_barrier_slice(&mv_sh[s]);
+                }
+                for i in 0..o {
+                    let dot = isw_dot3_ref(
+                        [sl_t[0].row(i), sl_t[1].row(i), sl_t[2].row(i)],
+                        [&mv_sh[0][..v], &mv_sh[1][..v], &mv_sh[2][..v]],
+                        &mut mv_tmp,
+                        mask_rng,
+                    );
+                    let d = isw_refresh3_fp(
+                        [dot[0] + mv_sh[0][v + i], dot[1] + mv_sh[1][v + i], dot[2] + mv_sh[2][v + i]],
+                        mask_rng,
+                    );
+                    diff_acc |= (d[0] + d[1] + d[2]).value();
+                }
+            }
+        }
+
+        for c in &mut coeffs {
+            zeroize_fp(c);
+        }
+        for a in &mut accs {
+            zeroize_u32(a);
+        }
+        zeroize_fp(&mut v_vec);
+        zeroize_fp(&mut m_comb);
+        for s in 0..3 {
+            sl_t[s].zeroize();
+            zeroize_fp(&mut v_sh[s]);
+            zeroize_fp(&mut mv_sh[s]);
+            zeroize_fp(&mut mv_tmp[s]);
+        }
+        diff_acc
+    }
+
+    /// Exact unmasked trapdoor consistency check `R_idx == -((S_L^T L_idx + Q_idx) S_R + S_L^T P_idx)`
+    /// across all `K` forms (used ONLY by `from_bytes_unmasked_check`).
+    fn verify_trapdoor_consistency_unmasked(&self) -> u8 {
+        let params = self.params;
+        let v = params.v();
+        let o = params.o;
+        let mut s_l = Matrix::zeros(v, o);
+        let mut s_r = Matrix::zeros(v, o);
+        for i in 0..(v * o) {
+            s_l.data[i] = self.s_l0.data[i] + self.s_l1.data[i] + self.s_l2.data[i];
+            s_r.data[i] = self.s_r0.data[i] + self.s_r1.data[i] + self.s_r2.data[i];
+        }
+        let mut sl_t = s_l.transpose();
+        let mut sr_t = s_r.transpose();
+        let mut l = [
+            vec![Fp::ZERO; v * v],
+            vec![Fp::ZERO; v * v],
+            vec![Fp::ZERO; v * v],
+            vec![Fp::ZERO; v * v],
+        ];
+        let mut p = [
+            vec![Fp::ZERO; v * o],
+            vec![Fp::ZERO; v * o],
+            vec![Fp::ZERO; v * o],
+            vec![Fp::ZERO; v * o],
+        ];
+        let mut q = [
+            vec![Fp::ZERO; o * v],
+            vec![Fp::ZERO; o * v],
+            vec![Fp::ZERO; o * v],
+            vec![Fp::ZERO; o * v],
+        ];
+        let mut tmp_ov = vec![Fp::ZERO; o * v];
+        let mut acc_v = vec![0u32; v];
+        let mut acc_o = vec![0u32; o];
+        let mut r_calc = vec![Fp::ZERO; o * o];
+        let mut diff_acc: u8 = 0;
+
+        let mut check_one = |idx: usize, lb: &[Fp], pb: &[Fp], qb: &[Fp]| {
+            for i in 0..o {
+                let sl_row = sl_t.row(i);
+                let q_row = &qb[i * v..(i + 1) * v];
+                for j in 0..v {
+                    acc_v[j] = q_row[j].value() as u32;
+                }
+                for t in 0..v {
+                    axpy_u32(&mut acc_v, sl_row[t].value(), &lb[t * v..(t + 1) * v]);
+                }
+                for j in 0..v {
+                    tmp_ov[i * v + j] = Fp::from_u32(acc_v[j]);
+                }
+            }
+            for i in 0..o {
+                let tmp_row = &tmp_ov[i * v..(i + 1) * v];
+                let sl_row = sl_t.row(i);
+                acc_o.fill(0);
+                for t in 0..v {
+                    axpy_u32(&mut acc_o, sl_row[t].value(), &pb[t * o..(t + 1) * o]);
+                }
+                for j in 0..o {
+                    let dot = dot_fp(tmp_row, sr_t.row(j));
+                    r_calc[i * o + j] = -(dot + Fp::from_u32(acc_o[j]));
+                }
+            }
+            let r_exp = self.pk.r_block_slice(idx);
+            for c in 0..(o * o) {
+                diff_acc |= r_calc[c].value() ^ r_exp[c].value();
+            }
+        };
+
+        let mut idx = 0;
+        while idx + 3 < params.k {
+            expand_public_blocks_x4(
+                params,
+                &self.pk.pk_seed,
+                [idx, idx + 1, idx + 2, idx + 3],
+                &mut l,
+                &mut p,
+                &mut q,
+            );
+            for lane in 0..4 {
+                check_one(idx + lane, &l[lane], &p[lane], &q[lane]);
+            }
+            idx += 4;
+        }
+        while idx < params.k {
+            expand_public_blocks(params, &self.pk.pk_seed, idx, &mut l[0], &mut p[0], &mut q[0]);
+            check_one(idx, &l[0], &p[0], &q[0]);
+            idx += 1;
+        }
+
+        s_l.zeroize();
+        s_r.zeroize();
+        sl_t.zeroize();
+        sr_t.zeroize();
+        zeroize_fp(&mut tmp_ov);
+        zeroize_u32(&mut acc_v);
+        zeroize_u32(&mut acc_o);
+        zeroize_fp(&mut r_calc);
+        diff_acc
+    }
+
     /// 2nd-order ($2$-SNI) DPA-safe deserialization of a 3-share `MaskedSecretKey`: verifies
-    /// lengths, canonical F_251 bytes, full-rank MAC matrices, and Layer 1 Share-MAC via
-    /// `verify_share_mac_masked` (NEVER reconstructs `S_L`, `S_R`, `T_L`, `T_R`, or `s_rej`
-    /// in plaintext on load). `fresh_entropy` must be fresh, unpredictable randomness: it seeds
-    /// the masking of the load-time check. See also `from_bytes_os`.
+    /// lengths, canonical F_251 bytes, full-rank MAC matrices, Layer 1 Share-MAC via
+    /// `verify_share_mac_masked`, AND bipartite trapdoor consistency `O_L^T M_i O_R == 0` via
+    /// 10-round 3-share masked Freivalds (`verify_trapdoor_consistency_masked`, escape `< 2^{-79.7}`)
+    /// without ever reconstructing `S_L`, `S_R`, `T_L`, `T_R`, or `s_rej` in plaintext on load.
+    /// `fresh_entropy` must be fresh, unpredictable randomness: it seeds the masking and
+    /// Freivalds challenges of the load-time check. See also `from_bytes_os`.
     ///
     /// The per-key decapsulation call counter is not serialized: a reloaded key starts again at
     /// counter 0, so the counter's protection against reused `fresh_entropy` does not span
@@ -2117,6 +2387,9 @@ impl MaskedSecretKey {
         if msk.verify_share_mac_masked(&mut mask_rng) != 0 {
             return None;
         }
+        if msk.verify_trapdoor_consistency_masked(&mut mask_rng) != 0 {
+            return None;
+        }
         Some(msk)
     }
 
@@ -2130,12 +2403,16 @@ impl MaskedSecretKey {
     }
 
     /// **Not DPA-safe.** Deserialization whose integrity check uses the unmasked
-    /// `verify_share_mac_ct`, which recombines `s_rej` in plaintext and hashes it with unmasked
-    /// SHAKE on every load (a first-order DPA target). Only for environments with no physical
-    /// side-channel exposure (e.g. offline tooling); use [`Self::from_bytes`] everywhere else.
+    /// `verify_share_mac_ct` and exact unmasked trapdoor check, which recombine `S_L`, `S_R`, and
+    /// `s_rej` in plaintext on every load (a first-order DPA target). Only for environments with
+    /// no physical side-channel exposure (e.g. offline tooling); use [`Self::from_bytes`]
+    /// everywhere else.
     pub fn from_bytes_unmasked_check(params: Params, bytes: &[u8]) -> Option<Self> {
         let msk = Self::parse_bytes_unverified(params, bytes)?;
         if msk.verify_share_mac_ct() != 0 {
+            return None;
+        }
+        if msk.verify_trapdoor_consistency_unmasked() != 0 {
             return None;
         }
         Some(msk)
@@ -3765,6 +4042,8 @@ pub fn decaps_masked_expanded(
 mod tests {
     use super::*;
     use crate::kem::{decaps, encaps_deterministic, keygen_deterministic};
+    use crate::params::{ENCAPS_SEED_BYTES, KEYGEN_SEED_BYTES};
+    use crate::xof::shake256_96;
 
     fn split3_matrix(m: &Matrix, rng: &mut MaskRng) -> [Matrix; 3] {
         let mut d0 = vec![Fp::ZERO; m.data.len()];
@@ -3844,7 +4123,7 @@ mod tests {
     #[test]
     fn test_masked_decaps_3share_bit_exact_and_share_refresh() {
         for &params in &[Params::TOY, Params::BIVINE_128] {
-            let seed = shake256_32(b"masked3-test-key", &[&[params.id]]);
+            let seed = shake256_96(b"masked3-test-key", &[&[params.id]]);
             let (pk, sk) = keygen_deterministic(params, &seed);
             let init_mask = shake256_32(b"masked3-init", &[&[params.id]]);
             let mut msk = MaskedSecretKey::from_secret_key(&sk, &init_mask);
@@ -3861,7 +4140,7 @@ mod tests {
             let prev_sl2 = msk.s_l2.data.clone();
             let prev_tl0 = msk.mac_t_l0.data.clone();
 
-            let m = shake256_32(b"masked3-msg", &[&[params.id]]);
+            let m = shake256_96(b"masked3-msg", &[&[params.id]]);
             let (ct, ss_enc) = encaps_deterministic(&pk, &m);
             let ent1 = shake256_32(b"ent3-1", &[&[params.id]]);
             let ss_masked = decaps_masked_dfa(&mut msk, &ct, &ent1).expect("unfaulted must succeed");
@@ -3885,10 +4164,10 @@ mod tests {
     #[test]
     fn test_eal6_single_double_and_cfi_stage_skip_fault_campaign() {
         let params = Params::TOY;
-        let seed = shake256_32(b"eal6-fi-key", &[b"v3"]);
+        let seed = shake256_96(b"eal6-fi-key", &[b"v3"]);
         let (pk, sk) = keygen_deterministic(params, &seed);
         let init_mask = shake256_32(b"eal6-fi-init", &[b"v3"]);
-        let m = shake256_32(b"eal6-fi-msg", &[b"v3"]);
+        let m = shake256_96(b"eal6-fi-msg", &[b"v3"]);
         let (ct, _ss_enc) = encaps_deterministic(&pk, &m);
         let ent = shake256_32(b"eal6-fi-ent", &[b"v3"]);
 
@@ -4127,10 +4406,10 @@ mod tests {
     #[test]
     fn test_single_fault_selector_and_loop_abort_bypass_closed() {
         let params = Params::TOY;
-        let seed = shake256_32(b"selector-fault-key", &[b"v1"]);
+        let seed = shake256_96(b"selector-fault-key", &[b"v1"]);
         let (pk, sk) = keygen_deterministic(params, &seed);
         let init_mask = shake256_32(b"selector-fault-init", &[b"v1"]);
-        let m = shake256_32(b"selector-fault-msg", &[b"v1"]);
+        let m = shake256_96(b"selector-fault-msg", &[b"v1"]);
         let (ct, ss_enc) = encaps_deterministic(&pk, &m);
         let ent = shake256_32(b"selector-fault-ent", &[b"v1"]);
 
@@ -4217,9 +4496,9 @@ mod tests {
         // Dual-branch redundancy hides a broken branch (the other one still decrypts), so check
         // each branch's projection / blinded solve / unblinding pipeline on its own.
         for params in [Params::TOY, Params::BIVINE_128] {
-            let (pk, sk) = keygen_deterministic(params, &[0x3A; 32]);
+            let (pk, sk) = keygen_deterministic(params, &[0x3A; KEYGEN_SEED_BYTES]);
             for i in 0..3u8 {
-                let (ct, ss) = encaps_deterministic(&pk, &[0x40 + i; 32]);
+                let (ct, ss) = encaps_deterministic(&pk, &[0x40 + i; ENCAPS_SEED_BYTES]);
                 for branch in [1u8, 2] {
                     let mut msk = MaskedSecretKey::from_secret_key(&sk, &[0x51 + i; 32]);
                     let out = decaps_masked_dfa_inner(
@@ -4280,8 +4559,8 @@ mod tests {
     #[test]
     fn test_call_counter_persists_across_reload_and_never_rolls_back() {
         let params = Params::TOY;
-        let (pk, sk) = keygen_deterministic(params, &[0x7A; 32]);
-        let (ct, ss) = encaps_deterministic(&pk, &[0x7B; 32]);
+        let (pk, sk) = keygen_deterministic(params, &[0x7A; KEYGEN_SEED_BYTES]);
+        let (ct, ss) = encaps_deterministic(&pk, &[0x7B; ENCAPS_SEED_BYTES]);
         let mut msk = MaskedSecretKey::from_secret_key(&sk, &[0x7C; 32]);
         for _ in 0..3 {
             assert_eq!(decaps_masked(&mut msk, &ct, &[0x7D; 32]).as_bytes(), ss.as_bytes());
@@ -4306,10 +4585,10 @@ mod tests {
     #[test]
     fn test_entropy_reuse_is_separated_by_call_counter() {
         let params = Params::TOY;
-        let seed = shake256_32(b"counter-key", &[b"v1"]);
+        let seed = shake256_96(b"counter-key", &[b"v1"]);
         let (pk, sk) = keygen_deterministic(params, &seed);
         let mut msk = MaskedSecretKey::from_secret_key(&sk, &[0x42u8; 32]);
-        let (ct, ss_enc) = encaps_deterministic(&pk, &shake256_32(b"counter-msg", &[b"v1"]));
+        let (ct, ss_enc) = encaps_deterministic(&pk, &shake256_96(b"counter-msg", &[b"v1"]));
         let reused = [0u8; 32];
         let mut seeds = Vec::new();
         for i in 0..4u64 {
@@ -4434,7 +4713,7 @@ mod tests {
     #[test]
     fn test_attack41_chosen_ct_3share_and_expanded_exactness() {
         let params = Params::TOY;
-        let seed = shake256_32(b"attack41-3sh-key", &[b"v3"]);
+        let seed = shake256_96(b"attack41-3sh-key", &[b"v3"]);
         let (pk, sk) = keygen_deterministic(params, &seed);
         let init_mask = shake256_32(b"attack41-3sh-init", &[b"v3"]);
         let mut msk = MaskedSecretKey::from_secret_key(&sk, &init_mask);
@@ -4442,7 +4721,7 @@ mod tests {
             MaskedSecretKey::from_secret_key(&sk, &init_mask),
         );
 
-        let msg = shake256_32(b"attack41-3sh-msg", &[b"v3"]);
+        let msg = shake256_96(b"attack41-3sh-msg", &[b"v3"]);
         let (ct, ss_enc) = encaps_deterministic(&pk, &msg);
         let ent = shake256_32(b"attack41-3sh-ent", &[b"v3"]);
         let ss_exp = decaps_masked_expanded_dfa(&mut emsk, &ct, &ent).expect("valid CT");
@@ -4474,7 +4753,7 @@ mod tests {
     #[test]
     fn test_from_bytes_masked_roundtrip_and_tamper_rejection() {
         let params = Params::TOY;
-        let seed = shake256_32(b"from-bytes-masked-seed", &[b"v1"]);
+        let seed = shake256_96(b"from-bytes-masked-seed", &[b"v1"]);
         let (pk, sk) = keygen_deterministic(params, &seed);
         let init = shake256_32(b"from-bytes-masked-init", &[b"v1"]);
         let msk = MaskedSecretKey::from_secret_key(&sk, &init);
@@ -4484,16 +4763,34 @@ mod tests {
         let mut loaded = MaskedSecretKey::from_bytes(params, &raw, &load_ent)
             .expect("valid 3-share masked key must deserialize via DPA-safe loader");
 
-        let msg = shake256_32(b"from-bytes-masked-msg", &[b"v1"]);
+        let msg = shake256_96(b"from-bytes-masked-msg", &[b"v1"]);
         let (ct, ss_enc) = encaps_deterministic(&pk, &msg);
         let dec_ent = shake256_32(b"from-bytes-masked-dec", &[b"v1"]);
         assert_eq!(decaps_masked_dfa(&mut loaded, &ct, &dec_ent).unwrap(), ss_enc);
 
         // Corrupt a byte inside s_rej2 -> DPA-safe loader MUST reject!
         let mut bad = raw.as_slice().to_vec();
-        let s_rej2_off = 1 + 6 * params.v() * params.o + 64;
+        let s_rej2_off = 1 + 6 * params.v() * params.o + 2 * REJ_SEED_BYTES;
         bad[s_rej2_off] ^= 0x01;
         assert!(MaskedSecretKey::from_bytes(params, &bad, &load_ent).is_none());
+
+        // Forged MaskedSecretKey with self-consistent internal MACs for mismatched (S_L', S_R')
+        // against `pk` -> BOTH DPA-safe and unmasked loaders MUST reject via trapdoor check!
+        let seed2 = shake256_96(b"from-bytes-masked-seed", &[b"v2"]);
+        let (_pk2, mut sk_mismatch) = keygen_deterministic(params, &seed2);
+        sk_mismatch.pk = pk.clone();
+        sk_mismatch.pk_hash = pk.hash();
+        let forged_msk = MaskedSecretKey::from_secret_key(&sk_mismatch, &init);
+        assert_eq!(forged_msk.verify_share_mac_ct(), 0, "internal share-MAC alone would pass");
+        let forged_raw = forged_msk.to_bytes();
+        assert!(
+            MaskedSecretKey::from_bytes(params, &forged_raw, &load_ent).is_none(),
+            "DPA-safe from_bytes must reject forged MaskedSecretKey failing O_L^T M_i O_R == 0"
+        );
+        assert!(
+            MaskedSecretKey::from_bytes_unmasked_check(params, &forged_raw).is_none(),
+            "unmasked from_bytes must reject forged MaskedSecretKey failing O_L^T M_i O_R == 0"
+        );
     }
 
     /// Simulated 1st-Order Univariate AND 2nd-Order Bivariate Centered-Product Hamming-Weight TVLA

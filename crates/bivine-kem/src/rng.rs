@@ -133,6 +133,15 @@ pub fn os_random_32() -> Result<[u8; 32], RngError> {
     Ok(buf)
 }
 
+/// Draw 96 cryptographically secure random bytes (768 bits) from the OS CSPRNG
+/// for KeyGen master seeds (`pk_seed_in || sk_seed`) and encapsulation seeds `m`.
+#[cfg(feature = "std")]
+pub fn os_random_96() -> Result<[u8; 96], RngError> {
+    let mut buf = [0u8; 96];
+    os_random_bytes(&mut buf)?;
+    Ok(buf)
+}
+
 #[cfg(all(test, feature = "std"))]
 mod tests {
     use super::*;

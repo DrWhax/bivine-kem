@@ -7,9 +7,25 @@
 //!   - Gap o - r_E = 24 / 32 / 40, so the dual-branch DFR is below 2^-398.6 / 2^-526.1 / 2^-653.7
 //!     and the QROM decryption-failure term 4q*sqrt(DFR) at q = 2^64 queries is below
 //!     2^-128 / 2^-192 / 2^-256 (see `paper/proofs/qrom_fo_and_s2d.md`),
+//!   - 96-byte (768-bit) encapsulation seed `m`, 96-byte (768-bit) implicit-rejection secret
+//!     `s_rej`, and 96-byte KeyGen seed (`pk_seed_in(32B) || sk_seed(64B)`, decoupling `pk_seed`
+//!     from `sk_seed`), so every non-assumption QROM O2H term is <= 2^-319 << 2^-lambda at q = 2^64,
 //!   - Cheapest attack (row-annihilator rank drop + Double-KKM Support Minors): at least
 //!     133.8 / 196.6 / 261.6 bits PQ (140.7 / 204.1 / 269.5 bits std);
 //!     ADWXXZ-25 Stacked-W_{Sbar} 1M BW >= 133.5 / 196.4 / 261.4 bits.
+
+/// Byte length of the deterministic KeyGen master seed: `pk_seed_in (32B) || sk_seed (64B)`.
+/// `pk_seed` is derived solely from the first 32 bytes, while secret material `(s_rej, S_L, S_R)`
+/// is derived from the remaining 64 bytes (512 bits) salted with `pk_seed`.
+pub const KEYGEN_SEED_BYTES: usize = 96;
+
+/// Byte length of the encapsulation seed `m` (768 bits), keeping the QROM `G_0` seed-expansion
+/// and guessing O2H terms below `2 * 2^64 * 2^-384 = 2^-319 << 2^-256` at `q = 2^64`.
+pub const ENCAPS_SEED_BYTES: usize = 96;
+
+/// Byte length of the implicit-rejection secret `s_rej` (768 bits), keeping the QROM implicit
+/// rejection O2H term below `2 * 2^64 * 2^-384 = 2^-319 << 2^-256` at `q = 2^64`.
+pub const REJ_SEED_BYTES: usize = 96;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Params {
@@ -72,11 +88,12 @@ impl Params {
     /// or degenerate instances when deserializing untrusted inputs or creating masked keys.
     #[inline]
     pub const fn validate(&self) -> bool {
+        let t = self.kernel_vecs_for_solve();
         if self.o < 1
             || self.n <= self.o
             || self.k < 1
             || self.r_e < 1
-            || self.r_e >= self.o
+            || self.o < self.r_e + t
             || self.o > 1024
             || self.n > 4096
             || self.k > 4096
@@ -102,7 +119,7 @@ impl Params {
         let Some(vo6) = vo.checked_mul(6) else { return false };
         let Some(kv2) = v.checked_mul(8) else { return false };
         let Some(ko6) = self.o.checked_mul(24) else { return false };
-        let Some(t1) = vo6.checked_add(161) else { return false };
+        let Some(t1) = vo6.checked_add(1 + 3 * REJ_SEED_BYTES + 64) else { return false };
         let Some(t2) = t1.checked_add(kv2) else { return false };
         let Some(t3) = t2.checked_add(ko6) else { return false };
         t3.checked_add(pk).is_some()
@@ -127,19 +144,19 @@ impl Params {
 
     #[inline]
     pub const fn sk_bytes(&self) -> usize {
-        // 1B param id + v*o (S_L) + v*o (S_R) + 32B (s_rej) + pk_bytes
-        1 + 2 * self.v() * self.o + 32 + self.pk_bytes()
+        // 1B param id + v*o (S_L) + v*o (S_R) + REJ_SEED_BYTES (s_rej) + pk_bytes
+        1 + 2 * self.v() * self.o + REJ_SEED_BYTES + self.pk_bytes()
     }
 
     #[inline]
     pub const fn masked_sk_bytes(&self) -> usize {
         // 3-share 2nd-order (2-SNI) MaskedSecretKey layout:
-        // 1B param id + 6*(v*o) (s_l0..2, s_r0..2) + 96B (s_rej0..2)
+        // 1B param id + 6*(v*o) (s_l0..2, s_r0..2) + 3*REJ_SEED_BYTES (s_rej0..2)
         // + 2*(4*v) (mac_a_l, mac_a_r) + 6*(4*o) (mac_t_l0..2, mac_t_r0..2)
         // + 32B (mac_a_commit) + 32B (s_rej_commit) + pk_bytes
         let k_mac = 4;
         1 + 6 * self.v() * self.o
-            + 96
+            + 3 * REJ_SEED_BYTES
             + 2 * k_mac * self.v()
             + 6 * k_mac * self.o
             + 32

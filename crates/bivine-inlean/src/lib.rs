@@ -91,7 +91,7 @@ def iswMul (a0 a1 b0 b1 rho r : UInt8) : UInt8 × UInt8 :=
 /-- Core parameter-set structural invariant guard matching `bivine_kem::params::Params::validate`. -/
 @[export params_validate_verified]
 def paramsValidate (o n k r_e : UInt64) : Bool :=
-  (o >= 1) && (n > o) && (k >= 1) && (r_e >= 1) && (r_e < o) && (n - o >= 4) && (k <= n - o) && (o <= 1024) && (n <= 4096) && (k <= 4096)
+  (o >= 1) && (n > o) && (k >= 1) && (r_e >= 1) && (r_e < o) && (o <= 1024) && (r_e + 3 <= o) && (n - o >= 4) && (k <= n - o) && (n <= 4096) && (k <= 4096)
 
 /-- Exact full-`u64` constant-time fold mod 251 matching `bivine_kem::field::Fp::from_u64`
     (`2^32 mod 251 = 123`). -/
@@ -161,7 +161,7 @@ def iswDummyBlend (hk0 hk1 ap0 ap1 d m : UInt8) : UInt8 × UInt8 :=
 @[export isw_refresh3_verified]
 def iswRefresh3 (a0 a1 a2 r01 r02 r12 : UInt8) : UInt8 × UInt8 × UInt8 :=
   let y0 := fpAdd (fpAdd a0 r01) r02
-  let y1 := fpAdd (fpSub a1 r01) r12
+  let y1 := fpSub (fpAdd a1 r12) r01
   let y2 := fpSub (fpSub a2 r02) r12
   (y0, y1, y2)
 
@@ -373,7 +373,7 @@ theorem iswMul_exact (a0 a1 b0 b1 rho r : UInt8)
 
 theorem paramsValidate_sound (o n k r_e : UInt64)
     (h : paramsValidate o n k r_e = true) :
-    o.toNat < n.toNat ∧ r_e.toNat < o.toNat ∧ 4 ≤ n.toNat - o.toNat := by
+    o.toNat < n.toNat ∧ r_e.toNat + 3 ≤ o.toNat ∧ 4 ≤ n.toNat - o.toNat := by
   grind [paramsValidate]
 
 private def natInvChain (a : Nat) : Nat :=
@@ -772,13 +772,14 @@ theorem iswRefresh3_exact (a0 a1 a2 r01 r02 r12 : UInt8)
   unfold iswRefresh3
   dsimp only
   have l0 : (fpAdd a0 r01).toNat < 251 := by rw [fpAdd_exact _ _ ha0 hr01]; exact Nat.mod_lt _ (by omega)
-  have l1 : (fpSub a1 r01).toNat < 251 := by rw [fpSub_exact _ _ ha1 hr01]; exact Nat.mod_lt _ (by omega)
+  have l1 : (fpAdd a1 r12).toNat < 251 := by rw [fpAdd_exact _ _ ha1 hr12]; exact Nat.mod_lt _ (by omega)
   have l2 : (fpSub a2 r02).toNat < 251 := by rw [fpSub_exact _ _ ha2 hr02]; exact Nat.mod_lt _ (by omega)
   rw [fpAdd_exact _ _ l0 hr02, fpAdd_exact _ _ ha0 hr01,
-      fpAdd_exact _ _ l1 hr12, fpSub_exact _ _ ha1 hr01,
+      fpSub_exact _ _ l1 hr01, fpAdd_exact _ _ ha1 hr12,
       fpSub_exact _ _ l2 hr12, fpSub_exact _ _ ha2 hr02]
   have hsub_eq : ∀ x r : Nat, r < 251 → x + 251 - r = x + (251 - r) := fun x r hr => by omega
-  rw [hsub_eq a1.toNat r01.toNat hr01, hsub_eq a2.toNat r02.toNat hr02,
+  rw [hsub_eq ((a1.toNat + r12.toNat) % 251) r01.toNat hr01,
+      hsub_eq a2.toNat r02.toNat hr02,
       hsub_eq ((a2.toNat + (251 - r02.toNat)) % 251) r12.toNat hr12]
   generalize hnr01 : 251 - r01.toNat = nr01
   generalize hnr02 : 251 - r02.toNat = nr02
@@ -792,7 +793,7 @@ theorem iswRefresh3_exact (a0 a1 a2 r01 r02 r12 : UInt8)
     intro x y z; simp only [Nat.add_mod, Nat.mod_mod]
   rw [hstrip3]
   have hsum :
-      (a0.toNat + r01.toNat + r02.toNat) + (a1.toNat + nr01 + r12.toNat) + (a2.toNat + nr02 + nr12) =
+      (a0.toNat + r01.toNat + r02.toNat) + (a1.toNat + r12.toNat + nr01) + (a2.toNat + nr02 + nr12) =
       (a0.toNat + a1.toNat + a2.toNat) + 3 * 251 := by omega
   rw [hsum, Nat.add_mul_mod_self_right]
 

@@ -9,9 +9,9 @@ use crate::kem::{Ciphertext as KemCiphertext, PublicKey, SecretKey, decaps, enca
 #[cfg(feature = "std")]
 use crate::masked::decaps_masked_os;
 use crate::masked::{FaultError, MaskedSecretKey, decaps_masked_dfa};
-use crate::params::Params;
+use crate::params::{ENCAPS_SEED_BYTES, Params};
 #[cfg(feature = "std")]
-use crate::rng::{RngError, os_random_32};
+use crate::rng::{RngError, os_random_96};
 use crate::xof::{Shake256, shake256_32};
 
 /// Authenticated PKE ciphertext wrapping a BiVine-KEM ciphertext, encrypted payload,
@@ -109,12 +109,12 @@ fn compute_tag(
     )
 }
 
-/// Encrypt an arbitrary-length plaintext with associated data `aad` using a 32-byte random seed `m`.
+/// Encrypt an arbitrary-length plaintext with associated data `aad` using a 96-byte (768-bit) random seed `m`.
 pub fn encrypt_deterministic(
     pk: &PublicKey,
     plaintext: &[u8],
     aad: &[u8],
-    m: &[u8; 32],
+    m: &[u8; ENCAPS_SEED_BYTES],
 ) -> PkeCiphertext {
     let pk_hash = pk.hash();
     let (kem_ct, ss) = encaps_deterministic(pk, m);
@@ -135,7 +135,7 @@ pub fn encrypt(
     plaintext: &[u8],
     aad: &[u8],
 ) -> Result<PkeCiphertext, RngError> {
-    let mut m = os_random_32()?;
+    let mut m = os_random_96()?;
     let ct = encrypt_deterministic(pk, plaintext, aad, &m);
     zeroize_bytes(&mut m);
     Ok(ct)

@@ -19,7 +19,7 @@ use bivine_kem::kem::{
 };
 use bivine_kem::linalg::Matrix;
 use bivine_kem::masked::{MaskedSecretKey, decaps_masked_dfa};
-use bivine_kem::params::Params;
+use bivine_kem::params::{ENCAPS_SEED_BYTES, KEYGEN_SEED_BYTES, Params, REJ_SEED_BYTES};
 use bivine_kem::pke::{PkeCiphertext, decrypt, decrypt_masked, encrypt_deterministic};
 use bivine_kem::xof::shake256_32;
 
@@ -69,8 +69,8 @@ fn fuzz_deserializers_arbitrary_and_out_of_range_bytes() {
     }
 
     // 2. Targeted non-canonical byte injection (>= 251) at every single region of valid encodings
-    let seed = [0x3Cu8; 32];
-    let m = [0xC3u8; 32];
+    let seed = [0x3Cu8; KEYGEN_SEED_BYTES];
+    let m = [0xC3u8; ENCAPS_SEED_BYTES];
     let mask_seed = [0x55u8; 32];
     let (pk, sk) = keygen_deterministic(params, &seed);
     let msk = MaskedSecretKey::from_secret_key(&sk, &mask_seed);
@@ -127,9 +127,9 @@ fn fuzz_deserializers_arbitrary_and_out_of_range_bytes() {
         } else {
             mutated[pos] ^ 0x01
         };
-        // Corruptions in s_rej (32 bytes before pk) don't invalidate the trapdoor, only S_L/S_R/pk do
+        // Corruptions in s_rej (96 bytes before pk) don't invalidate the trapdoor, only S_L/S_R/pk do
         let s_rej_start = 1 + 2 * params.v() * params.o;
-        let s_rej_end = s_rej_start + 32;
+        let s_rej_end = s_rej_start + REJ_SEED_BYTES;
         if pos < s_rej_start || pos >= s_rej_end {
             assert!(
                 SecretKey::from_bytes(params, &mutated).is_none(),
@@ -138,7 +138,7 @@ fn fuzz_deserializers_arbitrary_and_out_of_range_bytes() {
         }
     }
     // Every single corruption in MSK share bytes must be caught by Share-MAC
-    let share_end = 1 + 4 * params.v() * params.o;
+    let share_end = 1 + 6 * params.v() * params.o;
     for pos in (1..share_end).step_by(23) {
         let mut mutated = msk_b.as_slice().to_vec();
         mutated[pos] = (mutated[pos] + 1) % 251;
@@ -170,8 +170,8 @@ fn fuzz_crafted_rank_spectrum_and_consistency_across_all_decaps_engines() {
     let mut rng = SplitMix64(0xB10F_F022_0002);
     let params = Params::TOY;
     let n = params.n;
-    let seed = [0x91u8; 32];
-    let m = [0x19u8; 32];
+    let seed = [0x91u8; KEYGEN_SEED_BYTES];
+    let m = [0x19u8; ENCAPS_SEED_BYTES];
     let mask_seed = [0x7Au8; 32];
 
     let (pk, sk) = keygen_deterministic(params, &seed);
