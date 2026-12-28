@@ -26,8 +26,8 @@ fn test_secret_subspace_orthogonality_invariant() {
     let mut o_r = Matrix::zeros(n, o);
     for r in 0..v {
         for c in 0..o {
-            o_l.set(r, c, sk.s_l.get(r, c));
-            o_r.set(r, c, sk.s_r.get(r, c));
+            o_l.set(r, c, sk.s_l().get(r, c));
+            o_r.set(r, c, sk.s_r().get(r, c));
         }
     }
     for i in 0..o {
@@ -43,7 +43,7 @@ fn test_secret_subspace_orthogonality_invariant() {
     let mut q_buf = vec![Fp::ZERO; o * v];
 
     for idx in 0..params.k {
-        expand_public_blocks(params, &pk.pk_seed, idx, &mut l_buf, &mut p_buf, &mut q_buf);
+        expand_public_blocks(params, pk.pk_seed(), idx, &mut l_buf, &mut p_buf, &mut q_buf);
         let r_blk = pk.r_block_slice(idx);
         let mut m = Matrix::zeros(n, n);
         for r in 0..v {
@@ -143,7 +143,7 @@ fn test_pke_aead_properties() {
     let aad = b"header-v1";
 
     let ct = encrypt_deterministic(&pk, plaintext, aad, &m);
-    assert_eq!(decrypt(&sk, &ct, aad).unwrap(), plaintext);
+    assert_eq!(decrypt(&sk, &ct, aad).unwrap().as_slice(), plaintext);
 
     // Wrong AAD -> rejected
     assert!(decrypt(&sk, &ct, b"header-v2").is_none());

@@ -1220,7 +1220,7 @@ fn main() {
         let mut p_buf = vec![Fp::ZERO; v * o];
         let mut q_buf = vec![Fp::ZERO; o * v];
         for idx in 0..p.k {
-            expand_public_blocks(p, &pk.pk_seed, idx, &mut l_buf, &mut p_buf, &mut q_buf);
+            expand_public_blocks(p, pk.pk_seed(), idx, &mut l_buf, &mut p_buf, &mut q_buf);
             let r_blk = pk.r_block_slice(idx);
             let mut m = vec![Fp::ZERO; n * n];
             for r in 0..v {

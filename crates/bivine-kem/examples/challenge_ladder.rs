@@ -168,7 +168,7 @@ fn derive_challenge(tier: &ChallengeTier) -> (PublicKey, Vec<u8>, [u8; 32], [u8;
 /// directly against `pk` WITHOUT knowing the secret key: checks `rank(O_L) == o`, `rank(O_R) == o`,
 /// and `O_L^T * M_i * O_R == 0` for EVERY `i in 0..K`!
 fn verify_subspace_solution(pk: &PublicKey, ol: &Matrix, or_: &Matrix) -> bool {
-    let p = pk.params;
+    let p = pk.params();
     let n = p.n;
     let v = p.v();
     let o = p.o;
@@ -187,7 +187,7 @@ fn verify_subspace_solution(pk: &PublicKey, ol: &Matrix, or_: &Matrix) -> bool {
     let mut row_vec = vec![Fp::ZERO; n];
 
     for idx in 0..p.k {
-        expand_public_blocks(p, &pk.pk_seed, idx, &mut l_buf, &mut p_buf, &mut q_buf);
+        expand_public_blocks(p, pk.pk_seed(), idx, &mut l_buf, &mut p_buf, &mut q_buf);
         let r_blk = pk.r_block_slice(idx);
         for i in 0..o {
             let y = ol_t.row(i);
@@ -272,8 +272,8 @@ fn main() {
         let mut or_ = Matrix::zeros(t0.params.n, o);
         for r in 0..v {
             for c in 0..o {
-                ol.set(r, c, sk.s_l.get(r, c));
-                or_.set(r, c, sk.s_r.get(r, c));
+                ol.set(r, c, sk.s_l().get(r, c));
+                or_.set(r, c, sk.s_r().get(r, c));
             }
         }
         for i in 0..o {

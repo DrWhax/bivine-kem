@@ -228,7 +228,7 @@ fn fuzz_crafted_rank_spectrum_and_consistency_across_all_decaps_engines() {
 
     // PKE stress: 100 random tamperings of body/tag/aad/kem_ct must ALL return None
     let pke_ct = encrypt_deterministic(&pk, b"strict CCA2 stress test payload", b"aad-0", &m);
-    assert_eq!(decrypt(&sk, &pke_ct, b"aad-0").unwrap(), b"strict CCA2 stress test payload");
+    assert_eq!(decrypt(&sk, &pke_ct, b"aad-0").unwrap().as_slice(), b"strict CCA2 stress test payload");
     for i in 0..100usize {
         let mut tampered = pke_ct.clone();
         match i % 4 {

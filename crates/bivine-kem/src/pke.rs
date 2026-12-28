@@ -4,7 +4,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::field::{ct_eq_bytes, zeroize_bytes};
+use crate::field::{ZeroizingBytes, ct_eq_bytes, zeroize_bytes};
 use crate::kem::{Ciphertext as KemCiphertext, PublicKey, SecretKey, decaps, encaps_deterministic};
 #[cfg(feature = "std")]
 use crate::masked::decaps_masked_os;
@@ -142,7 +142,8 @@ pub fn encrypt(
 }
 
 /// Decrypt an authenticated BiVine-PKE ciphertext. Returns `None` on any tampering.
-pub fn decrypt(sk: &SecretKey, ct: &PkeCiphertext, aad: &[u8]) -> Option<Vec<u8>> {
+/// The plaintext is zeroized on `Drop`.
+pub fn decrypt(sk: &SecretKey, ct: &PkeCiphertext, aad: &[u8]) -> Option<ZeroizingBytes> {
     let ss = decaps(sk, &ct.kem_ct);
     decrypt_with_ss(sk.params.id, &sk.pk_hash, ss.as_bytes(), ct, aad)
 }
@@ -154,7 +155,7 @@ pub fn decrypt_masked_dfa(
     ct: &PkeCiphertext,
     aad: &[u8],
     fresh_entropy: &[u8; 32],
-) -> Result<Option<Vec<u8>>, FaultError> {
+) -> Result<Option<ZeroizingBytes>, FaultError> {
     let ss = decaps_masked_dfa(msk, &ct.kem_ct, fresh_entropy)?;
     Ok(decrypt_with_ss(msk.params.id, &msk.pk_hash, ss.as_bytes(), ct, aad))
 }
@@ -166,7 +167,7 @@ pub fn decrypt_masked(
     msk: &mut MaskedSecretKey,
     ct: &PkeCiphertext,
     aad: &[u8],
-) -> Result<Option<Vec<u8>>, FaultError> {
+) -> Result<Option<ZeroizingBytes>, FaultError> {
     let ss = decaps_masked_os(msk, &ct.kem_ct)?;
     Ok(decrypt_with_ss(msk.params.id, &msk.pk_hash, ss.as_bytes(), ct, aad))
 }
@@ -177,13 +178,13 @@ fn decrypt_with_ss(
     ss: &[u8; 32],
     ct: &PkeCiphertext,
     aad: &[u8],
-) -> Option<Vec<u8>> {
+) -> Option<ZeroizingBytes> {
     let kem_ct_bytes = ct.kem_ct.to_bytes();
     let (mut k_enc, mut k_mac) = derive_dem_keys(params_id, pk_hash, ss, &kem_ct_bytes);
     let mut expected_tag = compute_tag(params_id, pk_hash, &k_mac, &kem_ct_bytes, aad, &ct.body);
     let valid = ct_eq_bytes(&ct.tag, &expected_tag);
     let out = if valid {
-        Some(xor_keystream(&k_enc, &ct.body))
+        Some(ZeroizingBytes::new(xor_keystream(&k_enc, &ct.body)))
     } else {
         None
     };

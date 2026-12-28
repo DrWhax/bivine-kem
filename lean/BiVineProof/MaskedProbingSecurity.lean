@@ -965,7 +965,10 @@ theorem isw_bool_and_3share_2sni_probing_secure :
     hit any `(v0, v1) : Fin q × Fin q` for identically `1` pair `(r01, r02)` per `r12`!):
       1. `xorAlg(xorAlg(b0, b1), b2) = b2f (b0 ^^ b1 ^^ b2)` in `Fin q`,
       2. For every fixed `r12 : Fin q` and every `(v0, v1) : Fin q × Fin q`, there exists a
-         unique `(r01, r02)` such that `y0 = v0 ∧ y1 = v1`, AND `y0 + y1 + y2 = a0 + a1 + a2`. -/
+         unique `(r01, r02)` such that `y0 = v0 ∧ y1 = v1`, AND `y0 + y1 + y2 = a0 + a1 + a2`.
+    The theorem states output values only. The Rust gadget computes `y1 = (a1 + r12) - r01`
+    (wire order), which has the same value as `(a1 - r01) + r12` here. Intermediate wires are not
+    modelled. -/
 theorem one_bit_b2a_3share_mod_q_exact
     {q : Nat} (hq3 : 3 ≤ q) (b0 b1 b2 : Bool)
     (a0 a1 a2 r12 v0 v1 : Fin q) :

@@ -907,7 +907,7 @@ fn main() {
     let m_seed = shake256_96(b"BiVine-CHALLENGE-v1-MSG", &[chal31.name.as_bytes(), &[chal31.id]]);
     let (pk31, _sk31) = keygen_deterministic(chal31, &kg_seed);
     let (ct31, ss31_true) = encaps_deterministic(&pk31, &m_seed);
-    let ms31 = expand_pk_full(chal31, &pk31.pk_seed, &pk31.r_blocks);
+    let ms31 = expand_pk_full(chal31, pk31.pk_seed(), pk31.r_blocks());
 
     let t_build = Instant::now();
     let (csr31, num_c31, _minors31) = build_sm_b1_csr(chal31, &ms31, ct31.c.data(), 11, 0x1337);
@@ -1024,7 +1024,7 @@ fn main() {
     let m_b2 = shake256_96(b"BiVine-B2-MSG", &[&[b2_p.id]]);
     let (pk_b2, _sk_b2) = keygen_deterministic(b2_p, &kg_b2);
     let (ct_b2, ss_b2_true) = encaps_deterministic(&pk_b2, &m_b2);
-    let ms_b2 = expand_pk_full(b2_p, &pk_b2.pk_seed, &pk_b2.r_blocks);
+    let ms_b2 = expand_pk_full(b2_p, pk_b2.pk_seed(), pk_b2.r_blocks());
 
     let t_bb2 = Instant::now();
     let (csr_b2, num_c_b2) = build_sm_b2_csr(b2_p, &ms_b2, ct_b2.c.data(), 8, 0xB200);
@@ -1120,7 +1120,7 @@ fn main() {
     let m37_seed = shake256_96(b"BiVine-CHALLENGE-v1-MSG", &[chal37.name.as_bytes(), &[chal37.id]]);
     let (pk37, _sk37) = keygen_deterministic(chal37, &kg37);
     let (ct37, _ss37) = encaps_deterministic(&pk37, &m37_seed);
-    let ms37 = expand_pk_full(chal37, &pk37.pk_seed, &pk37.r_blocks);
+    let ms37 = expand_pk_full(chal37, pk37.pk_seed(), pk37.r_blocks());
 
     // 3A. n'=14, a=1 slice (72,072 x 72,072: exact K_hom = K when 1 var fixed)
     let t_b37 = Instant::now();

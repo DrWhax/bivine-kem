@@ -42,12 +42,12 @@ fn bench_params(params: Params, iters: usize) {
     let mut idx = 0;
     while idx + 1 < params.k {
         expand_public_blocks_x2(
-            params, &pk.pk_seed, idx, idx + 1, &mut l0, &mut p0, &mut q0, &mut l1, &mut p1, &mut q1,
+            params, pk.pk_seed(), idx, idx + 1, &mut l0, &mut p0, &mut q0, &mut l1, &mut p1, &mut q1,
         );
         idx += 2;
     }
     if idx < params.k {
-        expand_public_blocks(params, &pk.pk_seed, idx, &mut l0, &mut p0, &mut q0);
+        expand_public_blocks(params, pk.pk_seed(), idx, &mut l0, &mut p0, &mut q0);
     }
     let xof_1pass_ms = tx.elapsed().as_secs_f64() * 1000.0;
     black_box((&l0, &p0, &q0, &l1, &p1, &q1));

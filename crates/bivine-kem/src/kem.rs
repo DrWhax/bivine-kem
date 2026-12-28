@@ -24,11 +24,34 @@ use crate::xof::{Shake128, Shake128x2, Shake128x4, Shake256, shake256_32};
 /// from `pk_seed` via SHAKE128 (zero algebraic structure).
 #[must_use]
 #[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// Fields are crate-private. Build a key only with `keygen*` or `PublicKey::from_bytes`, so
+/// every key passes validation.
 pub struct PublicKey {
-    pub params: Params,
-    pub pk_seed: [u8; 32],
+    pub(crate) params: Params,
+    pub(crate) pk_seed: [u8; 32],
     /// Flattened `K` matrices of size `o x o` (total length `K * o * o`).
-    pub r_blocks: Vec<Fp>,
+    pub(crate) r_blocks: Vec<Fp>,
+}
+
+impl PublicKey {
+    /// Parameter set of this key.
+    #[inline]
+    pub fn params(&self) -> Params {
+        self.params
+    }
+
+    /// Seed that expands to the `(L_i, P_i, Q_i)` blocks.
+    #[inline]
+    pub fn pk_seed(&self) -> &[u8; 32] {
+        &self.pk_seed
+    }
+
+    /// Flattened `R_0 .. R_{K-1}` blocks (`K * o * o` elements).
+    #[inline]
+    pub fn r_blocks(&self) -> &[Fp] {
+        &self.r_blocks
+    }
 }
 
 /// Secret Key containing the secret bipartite subspaces `O_L = [S_L; I_o]`,
@@ -38,13 +61,48 @@ pub struct PublicKey {
 /// secret material in RAM, and automatically zeroizes all secret fields (`s_l`,
 /// `s_r`, `s_rej`) on `Drop` using volatile writes.
 #[must_use]
+///
+/// Fields are crate-private. Build a key only with `keygen*` or `SecretKey::from_bytes`, so
+/// `pk`, `pk_hash` and the trapdoor always agree.
 pub struct SecretKey {
-    pub params: Params,
-    pub s_l: Matrix, // v x o
-    pub s_r: Matrix, // v x o
-    pub s_rej: [u8; REJ_SEED_BYTES],
-    pub pk: PublicKey,
-    pub pk_hash: [u8; 32],
+    pub(crate) params: Params,
+    pub(crate) s_l: Matrix, // v x o
+    pub(crate) s_r: Matrix, // v x o
+    pub(crate) s_rej: [u8; REJ_SEED_BYTES],
+    pub(crate) pk: PublicKey,
+    pub(crate) pk_hash: [u8; 32],
+}
+
+impl SecretKey {
+    /// Parameter set of this key.
+    #[inline]
+    pub fn params(&self) -> Params {
+        self.params
+    }
+
+    /// Public key cached in this secret key.
+    #[inline]
+    pub fn public_key(&self) -> &PublicKey {
+        &self.pk
+    }
+
+    /// `SHAKE256("BiVine-PKHASH" || pk)`.
+    #[inline]
+    pub fn pk_hash(&self) -> &[u8; 32] {
+        &self.pk_hash
+    }
+
+    /// Secret trapdoor block `S_L` (`v x o`). Read-only. Use it only for tests and analysis.
+    #[inline]
+    pub fn s_l(&self) -> &Matrix {
+        &self.s_l
+    }
+
+    /// Secret trapdoor block `S_R` (`v x o`). Read-only. Use it only for tests and analysis.
+    #[inline]
+    pub fn s_r(&self) -> &Matrix {
+        &self.s_r
+    }
 }
 
 impl SecretKey {

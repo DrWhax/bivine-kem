@@ -727,7 +727,7 @@ fn a2b_fp251_zero_and_poison3(
 
     // Keyed poison: poison ^= R & broadcast(nonzero_B). `R = R0 ^ R1 ^ R2` is fresh, uniform and
     // never recombined, so for d != 0 the poison is uniform and secret.
-    let nz_sel = [
+    let mut nz_sel = [
         share_barrier_u64(0u64.wrapping_sub(dup_nz[0] & 1)),
         share_barrier_u64(0u64.wrapping_sub(dup_nz[1] & 1)),
         share_barrier_u64(0u64.wrapping_sub(dup_nz[2] & 1)),
@@ -757,6 +757,11 @@ fn a2b_fp251_zero_and_poison3(
         share_barrier_u8((comp_zero[1] & 1) as u8),
         share_barrier_u8((comp_zero[2] & 1) as u8),
     ];
+    // Wipe the share accumulators and the poison selector (they encode the zero-check result).
+    scrub(&mut any_nz);
+    scrub(&mut dup_nz);
+    scrub(&mut comp_zero);
+    scrub(&mut nz_sel);
     ZeroCheck3 { is_zero, dup_zero, cmp_zero, poison, lanes_a, lanes_b }
 }
 
@@ -1896,7 +1901,7 @@ impl MaskedSecretKey {
             let m02 = (mask_rng.next_u64() & 0xFF) as u8;
             let m12 = (mask_rng.next_u64() & 0xFF) as u8;
             let c0 = share_barrier_u8(com[0][i] ^ self.s_rej_commit[i] ^ m01 ^ m02);
-            let c1 = share_barrier_u8(com[1][i] ^ m01 ^ m12);
+            let c1 = share_barrier_u8(share_barrier_u8(com[1][i] ^ m12) ^ m01);
             let c2 = share_barrier_u8(com[2][i] ^ m02 ^ m12);
             diff_acc |= c0 ^ c1 ^ c2;
         }
@@ -1912,6 +1917,8 @@ impl MaskedSecretKey {
 
     /// Re-randomize all 3 additive/Boolean shares (including shared MAC tags!) in place using
     /// Barthe-et-al. 3-mask $2$-SNI refresh derived from `refresh_seed`.
+    /// Wire order is the same as in `isw_refresh3_fp`: share 1 adds the `12` mask before the `01`
+    /// mask, with a barrier between the two steps.
     pub fn refresh_shares(&mut self, refresh_seed: &[u8; 32]) {
         let len = self.s_l0.data.len();
         let tlen = self.mac_t_l0.data.len();
@@ -1949,47 +1956,47 @@ impl MaskedSecretKey {
         let mut rej12 = xof.squeeze_96();
 
         for i in 0..len {
-            self.s_l0.data[i] = share_barrier_fp(self.s_l0.data[i] + l01[i] + l02[i]);
-            self.s_r0.data[i] = share_barrier_fp(self.s_r0.data[i] + r01[i] + r02[i]);
+            self.s_l0.data[i] = share_barrier_fp(share_barrier_fp(self.s_l0.data[i] + l01[i]) + l02[i]);
+            self.s_r0.data[i] = share_barrier_fp(share_barrier_fp(self.s_r0.data[i] + r01[i]) + r02[i]);
         }
         share_barrier_slice(&self.s_l0.data);
         share_barrier_slice(&self.s_r0.data);
         for i in 0..len {
-            self.s_l1.data[i] = share_barrier_fp(self.s_l1.data[i] - l01[i] + l12[i]);
-            self.s_r1.data[i] = share_barrier_fp(self.s_r1.data[i] - r01[i] + r12[i]);
+            self.s_l1.data[i] = share_barrier_fp(share_barrier_fp(self.s_l1.data[i] + l12[i]) - l01[i]);
+            self.s_r1.data[i] = share_barrier_fp(share_barrier_fp(self.s_r1.data[i] + r12[i]) - r01[i]);
         }
         share_barrier_slice(&self.s_l1.data);
         share_barrier_slice(&self.s_r1.data);
         for i in 0..len {
-            self.s_l2.data[i] = share_barrier_fp(self.s_l2.data[i] - l02[i] - l12[i]);
-            self.s_r2.data[i] = share_barrier_fp(self.s_r2.data[i] - r02[i] - r12[i]);
+            self.s_l2.data[i] = share_barrier_fp(share_barrier_fp(self.s_l2.data[i] - l02[i]) - l12[i]);
+            self.s_r2.data[i] = share_barrier_fp(share_barrier_fp(self.s_r2.data[i] - r02[i]) - r12[i]);
         }
 
         for i in 0..tlen {
-            self.mac_t_l0.data[i] = share_barrier_fp(self.mac_t_l0.data[i] + tl01[i] + tl02[i]);
-            self.mac_t_r0.data[i] = share_barrier_fp(self.mac_t_r0.data[i] + tr01[i] + tr02[i]);
+            self.mac_t_l0.data[i] = share_barrier_fp(share_barrier_fp(self.mac_t_l0.data[i] + tl01[i]) + tl02[i]);
+            self.mac_t_r0.data[i] = share_barrier_fp(share_barrier_fp(self.mac_t_r0.data[i] + tr01[i]) + tr02[i]);
         }
         share_barrier_slice(&self.mac_t_l0.data);
         share_barrier_slice(&self.mac_t_r0.data);
         for i in 0..tlen {
-            self.mac_t_l1.data[i] = share_barrier_fp(self.mac_t_l1.data[i] - tl01[i] + tl12[i]);
-            self.mac_t_r1.data[i] = share_barrier_fp(self.mac_t_r1.data[i] - tr01[i] + tr12[i]);
+            self.mac_t_l1.data[i] = share_barrier_fp(share_barrier_fp(self.mac_t_l1.data[i] + tl12[i]) - tl01[i]);
+            self.mac_t_r1.data[i] = share_barrier_fp(share_barrier_fp(self.mac_t_r1.data[i] + tr12[i]) - tr01[i]);
         }
         share_barrier_slice(&self.mac_t_l1.data);
         share_barrier_slice(&self.mac_t_r1.data);
         for i in 0..tlen {
-            self.mac_t_l2.data[i] = share_barrier_fp(self.mac_t_l2.data[i] - tl02[i] - tl12[i]);
-            self.mac_t_r2.data[i] = share_barrier_fp(self.mac_t_r2.data[i] - tr02[i] - tr12[i]);
+            self.mac_t_l2.data[i] = share_barrier_fp(share_barrier_fp(self.mac_t_l2.data[i] - tl02[i]) - tl12[i]);
+            self.mac_t_r2.data[i] = share_barrier_fp(share_barrier_fp(self.mac_t_r2.data[i] - tr02[i]) - tr12[i]);
         }
 
         for i in 0..REJ_SEED_BYTES {
-            self.s_rej0[i] = share_barrier_u8(self.s_rej0[i] ^ rej01[i] ^ rej02[i]);
+            self.s_rej0[i] = share_barrier_u8(share_barrier_u8(self.s_rej0[i] ^ rej01[i]) ^ rej02[i]);
         }
         for i in 0..REJ_SEED_BYTES {
-            self.s_rej1[i] = share_barrier_u8(self.s_rej1[i] ^ rej12[i] ^ rej01[i]);
+            self.s_rej1[i] = share_barrier_u8(share_barrier_u8(self.s_rej1[i] ^ rej12[i]) ^ rej01[i]);
         }
         for i in 0..REJ_SEED_BYTES {
-            self.s_rej2[i] = share_barrier_u8(self.s_rej2[i] ^ rej02[i] ^ rej12[i]);
+            self.s_rej2[i] = share_barrier_u8(share_barrier_u8(self.s_rej2[i] ^ rej02[i]) ^ rej12[i]);
         }
 
         zeroize_fp(&mut l01); zeroize_fp(&mut l02); zeroize_fp(&mut l12);
@@ -2915,6 +2922,9 @@ fn decaps_masked_dfa_inner(
         for s in 0..3 {
             zeroize_bytes(&mut ss_rej[s]);
         }
+        for x in perm_k.iter_mut() {
+            scrub(x);
+        }
         if late_mac != 0 {
             zeroize_bytes(&mut ss_rej_out);
             return Err(FaultError::ShareIntegrityFault);
@@ -3017,6 +3027,9 @@ fn decaps_masked_dfa_inner(
             for q in 0..3 { p_mat[s][q].zeroize(); }
         }
         p_y.zeroize(); q_y.zeroize(); py_t.zeroize();
+        for x in perm_k.iter_mut() {
+            scrub(x);
+        }
         return Err(FaultError::ProjectionFault);
     }
     if faults.skip_cfi_stage != 2 {
@@ -3722,7 +3735,7 @@ fn decaps_masked_dfa_inner(
         let m02 = (mrng.next_u64() & 1) as u8;
         let m12 = (mrng.next_u64() & 1) as u8;
         let d0 = share_barrier_u8((a[0] ^ b[0]) ^ m01 ^ m02);
-        let d1 = share_barrier_u8((a[1] ^ b[1]) ^ m01 ^ m12);
+        let d1 = share_barrier_u8(share_barrier_u8((a[1] ^ b[1]) ^ m12) ^ m01);
         let d2 = share_barrier_u8((a[2] ^ b[2]) ^ m02 ^ m12);
         (d0 ^ d1 ^ d2) & 1
     };
@@ -3764,7 +3777,7 @@ fn decaps_masked_dfa_inner(
         let m02 = (mask_rng.next_u64() & 0xFF) as u8;
         let m12 = (mask_rng.next_u64() & 0xFF) as u8;
         cfi_delta[0][i] = share_barrier_u8(cfi_tag[0][i] ^ cfi_expected[i] ^ m01 ^ m02);
-        cfi_delta[1][i] = share_barrier_u8(cfi_tag[1][i] ^ m01 ^ m12);
+        cfi_delta[1][i] = share_barrier_u8(share_barrier_u8(cfi_tag[1][i] ^ m12) ^ m01);
         cfi_delta[2][i] = share_barrier_u8(cfi_tag[2][i] ^ m02 ^ m12);
         cfi_syn |= cfi_delta[0][i] ^ cfi_delta[1][i] ^ cfi_delta[2][i];
     }
