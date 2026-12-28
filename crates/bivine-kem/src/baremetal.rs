@@ -93,6 +93,10 @@ struct BmFaults {
     any_flip: bool,
     /// Flip branch 1's reject-path precondition copy (`has_ker & solve_ok`) after it is computed.
     pre_b_flip: bool,
+    /// Flip the final accept-mux selector copy `sel` (after the fault masks are computed).
+    sel_flip: bool,
+    /// Skip the early `UnvalidatedSecretKey` return (instruction skip on the token branch).
+    token_branch_skip: bool,
 }
 
 /// Minimum `Fp` scratchpad length required by `keygen_baremetal`:
@@ -763,7 +767,10 @@ fn decaps_baremetal_inner(
     let mut digest = sk_digest(params.id, sl_raw, sr_raw, s_rej, &pk_hash);
     let token_ok = ct_eq_32(&digest, &vsk.digest) & (vsk.params_id == params.id);
     zeroize_bytes(&mut digest);
-    if !core::hint::black_box(token_ok) {
+    // A skipped early return must still not release `ss_ok`: the token result is also folded
+    // into both final fault masks below.
+    let tok_bad = core::hint::black_box(0u8.wrapping_sub((!token_ok) as u8));
+    if !core::hint::black_box(token_ok) && !faults.token_branch_skip {
         return Err(BareMetalError::UnvalidatedSecretKey);
     }
     let mut ss_rej = shake256_32(
@@ -1046,14 +1053,15 @@ fn decaps_baremetal_inner(
     let n_exp = core::hint::black_box(n);
     let cnt_bad = ((c1a != n_exp) | (c1b != n_exp) | (c2a != n_exp) | (c2b != n_exp)) as u8;
     let dup_diff = (fo_ok1 ^ fo_ok1b) | (fo_ok2 ^ fo_ok2b) | (pre1a ^ pre1b) | (pre2a ^ pre2b);
-    let fault = !(any_ok ^ nany) | dup_diff | 0u8.wrapping_sub(cnt_bad);
+    let fault = !(any_ok ^ nany) | dup_diff | 0u8.wrapping_sub(cnt_bad) | tok_bad;
     let fault_mask = core::hint::black_box(!ct_u8_is_zero_mask(fault));
     // Second, independently evaluated fault mask (as `fm1`/`fm2` in `masked.rs`), so forcing one
     // mask to zero does not by itself release `ss_ok`.
     let fault_mask2 = core::hint::black_box(
         !ct_u8_is_zero_mask(!(any_ok ^ nany))
             | !ct_u8_is_zero_mask(dup_diff)
-            | 0u8.wrapping_sub(core::hint::black_box(cnt_bad)),
+            | 0u8.wrapping_sub(core::hint::black_box(cnt_bad))
+            | !ct_u8_is_zero_mask(core::hint::black_box(tok_bad)),
     );
 
     // Constant-time select winning r_hat into r_hat1
@@ -1071,10 +1079,25 @@ fn decaps_baremetal_inner(
     xof_ss.update(ct_bytes);
     let mut ss_ok = xof_ss.squeeze_32();
 
-    let sel = core::hint::black_box(any_ok);
+    // Redundant dual mux (as `out_a`/`out_b` in `masked.rs`): `out_a` is driven by the accept
+    // selector, `out_b` by the independent reject selector `nany`. A single fault on either
+    // selector copy (made after the fault masks above) makes the two outputs disagree.
+    let mut sel = core::hint::black_box(any_ok);
+    if faults.sel_flip {
+        sel ^= 0xFF;
+    }
+    let nsel = core::hint::black_box(nany);
     let mut out = [0u8; 32];
+    let mut out_b = [0u8; 32];
     for i in 0..32 {
         out[i] = (ss_ok[i] & sel) | (ss_rej[i] & !sel);
+        out_b[i] = (ss_rej[i] & nsel) | (ss_ok[i] & !nsel);
+    }
+    let mux_bad = core::hint::black_box(!ct_eq_32(&out, &out_b));
+    zeroize_bytes(&mut out_b);
+    let fault_mask = core::hint::black_box(fault_mask | 0u8.wrapping_sub(mux_bad as u8));
+    let fault_mask2 = core::hint::black_box(fault_mask2 | 0u8.wrapping_sub(core::hint::black_box(mux_bad) as u8));
+    for i in 0..32 {
         // Infective fallback: on any detected fault the output is the implicit-rejection key,
         // so even a skipped `FaultDetected` return below cannot release `ss_ok`.
         out[i] = (out[i] & !fault_mask) | (ss_rej[i] & fault_mask);
@@ -1331,6 +1354,19 @@ mod tests {
             decaps_baremetal(p, &sk, &vsk2, &ct, &mut fp, &mut u32s, &mut u8s),
             Err(BareMetalError::UnvalidatedSecretKey)
         );
+        // An instruction skip on the token branch must still abort (token folded into both
+        // fault masks), for a mismatched token and for a key modified after validation.
+        let skip = BmFaults { token_branch_skip: true, ..Default::default() };
+        let mut bad = sk.clone();
+        bad[1] = (Fp::new_checked(bad[1]) + Fp::ONE).value();
+        for (name, key, token) in [("foreign token", &sk, &vsk2), ("modified key", &bad, &vsk)] {
+            assert_eq!(
+                decaps_baremetal_inner(p, key, token, &ct, &mut fp, &mut u32s, &mut u8s, skip),
+                Err(BareMetalError::FaultDetected),
+                "skipped token branch ({name}) must be detected"
+            );
+        }
+        assert!(decaps_baremetal_inner(p, &sk, &vsk, &ct, &mut fp, &mut u32s, &mut u8s, skip).is_ok());
     }
 
     /// Single faults on the FO decision (check-A loop abort, post-check flip of check B, flip of
@@ -1373,6 +1409,7 @@ mod tests {
             ("check-B post flip", BmFaults { fo_b_post_flip: true, ..Default::default() }),
             ("accept selector flip", BmFaults { any_flip: true, ..Default::default() }),
             ("reject precondition flip", BmFaults { pre_b_flip: true, ..Default::default() }),
+            ("final mux selector flip", BmFaults { sel_flip: true, ..Default::default() }),
         ];
         for (name, f) in cases {
             for (ct_name, c) in [("valid", &ct), ("tampered", &tampered), ("random", &random)] {

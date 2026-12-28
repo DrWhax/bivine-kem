@@ -122,6 +122,8 @@ struct FaultHooks {
     any_glitch: bool,
     /// Abort a zero-check loop in branch 1 before its first lane (1 = pass A, 2 = pass B).
     zero_loop_abort: u8,
+    /// Abort branch 1's `D = U' V'^T - E_hat` share loop before its first lane.
+    dsh_loop_abort: bool,
     /// Flip one share of `fo1_cmp` AFTER the Layer-3 triple check (safe-error probe).
     fo1_cmp_post_glitch: bool,
     /// Flip one share of the reject-path `hkr_b2` after its A2B conversion (safe-error probe).
@@ -1033,10 +1035,12 @@ fn keccak_theta_rho_pi_share(a: &[u64; 25]) -> [u64; 25] {
 #[inline(never)]
 fn keccak_f1600_masked3(st: &mut [[u64; 25]; 3], rng: &mut MaskRng) {
     let mut a = *st;
+    // All three post-theta/rho/pi shares live side by side here; wipe them after the last round.
+    let (mut b0, mut b1, mut b2) = ([0u64; 25], [0u64; 25], [0u64; 25]);
     for &rc in &KECCAK_RC {
-        let b0 = keccak_theta_rho_pi_share(&a[0]);
-        let b1 = keccak_theta_rho_pi_share(&a[1]);
-        let b2 = keccak_theta_rho_pi_share(&a[2]);
+        b0 = keccak_theta_rho_pi_share(&a[0]);
+        b1 = keccak_theta_rho_pi_share(&a[1]);
+        b2 = keccak_theta_rho_pi_share(&a[2]);
         for row in 0..5 {
             let base = row * 5;
             for x in 0..5 {
@@ -1055,6 +1059,9 @@ fn keccak_f1600_masked3(st: &mut [[u64; 25]; 3], rng: &mut MaskRng) {
     for s in 0..3 {
         zeroize_u64(&mut a[s]);
     }
+    zeroize_u64(&mut b0);
+    zeroize_u64(&mut b1);
+    zeroize_u64(&mut b2);
 }
 
 /// 2nd-order ($2$-SNI) 3-share Boolean-masked FIPS-202 SHAKE256 sponge (100% bit-exact to `Shake256`).
@@ -3573,8 +3580,9 @@ fn decaps_masked_dfa_inner(
     let verify_one_masked3 = |r_sh: &[Vec<Fp>; 3],
                               sum_sh: &[Matrix; 3],
                               abort_pass: u8,
+                              dsh_abort: bool,
                               mrng: &mut MaskRng|
-     -> ([Vec<u8>; 3], ZeroCheck3) {
+     -> ([Vec<u8>; 3], ZeroCheck3, usize) {
         let r_b = a2b_fp251_slice3(&r_sh[0], &r_sh[1], &r_sh[2], mrng);
 
         let mut xof = MaskedShake256::new(mrng);
@@ -3636,8 +3644,14 @@ fn decaps_masked_dfa_inner(
             ],
         ];
 
-        let mut d_sh = [vec![Fp::ZERO; n * n], vec![Fp::ZERO; n * n], vec![Fp::ZERO; n * n]];
-        for i in 0..(n * n) {
+        // `D` starts at the non-zero sentinel `(1, 0, 0)` (recombines to 1 in every lane), so a
+        // skipped or truncated loop leaves non-zero lanes and can never read as "re-encryption
+        // matched". The public lane counter `d_cnt` is checked in `lane_syn` and bound into the
+        // CFI tag, so the abort is also reported as a fault rather than a silent reject.
+        let mut d_sh = [vec![Fp::ONE; n * n], vec![Fp::ZERO; n * n], vec![Fp::ZERO; n * n]];
+        let mut d_cnt = 0usize;
+        let d_lanes = if dsh_abort { 0 } else { n * n };
+        for i in 0..d_lanes {
             let r01 = mrng.next_fp();
             let r02 = mrng.next_fp();
             let r12 = mrng.next_fp();
@@ -3647,6 +3661,7 @@ fn decaps_masked_dfa_inner(
             d_sh[0][i] = share_barrier_fp(share_barrier_fp(qm[0][0].data[i] - r01) - r02 - e_hat[0][i]);
             d_sh[1][i] = share_barrier_fp(share_barrier_fp(qm[1][1].data[i] + z01) - r12 - e_hat[1][i]);
             d_sh[2][i] = share_barrier_fp(share_barrier_fp(qm[2][2].data[i] + z02) + z12 - e_hat[2][i]);
+            d_cnt = core::hint::black_box(d_cnt + 1);
         }
 
         let zc = a2b_fp251_zero_and_poison3(&d_sh[0], &d_sh[1], &d_sh[2], n * n, abort_pass, mrng);
@@ -3660,23 +3675,28 @@ fn decaps_masked_dfa_inner(
                 qm[s][q].zeroize();
             }
         }
-        (r_b, zc)
+        (r_b, zc, d_cnt)
     };
 
-    let (mut rb1, zc1) = verify_one_masked3(&r_hat1, &sum1, faults.zero_loop_abort, &mut mask_rng);
-    let (mut rb2, zc2) = verify_one_masked3(&r_hat2, &sum2, 0, &mut mask_rng);
+    let (mut rb1, zc1, dc1) = verify_one_masked3(&r_hat1, &sum1, faults.zero_loop_abort, faults.dsh_loop_abort, &mut mask_rng);
+    let (mut rb2, zc2, dc2) = verify_one_masked3(&r_hat2, &sum2, 0, false, &mut mask_rng);
     let (mut fo1, mut fo1_dup, mut fo1_cmp, mut p1) =
         (zc1.is_zero, zc1.dup_zero, zc1.cmp_zero, zc1.poison);
     let (fo2, fo2_dup, fo2_cmp, mut p2) = (zc2.is_zero, zc2.dup_zero, zc2.cmp_zero, zc2.poison);
     // Public loop-completion check: an aborted or truncated zero-check pass is a fault even if
     // its accumulators were left in their initial "zero" state.
     let nn = core::hint::black_box(n * n);
-    let lane_syn = ((zc1.lanes_a != nn) | (zc1.lanes_b != nn) | (zc2.lanes_a != nn) | (zc2.lanes_b != nn)) as u8;
+    let lane_syn = ((zc1.lanes_a != nn)
+        | (zc1.lanes_b != nn)
+        | (zc2.lanes_a != nn)
+        | (zc2.lanes_b != nn)
+        | (dc1 != nn)
+        | (dc2 != nn)) as u8;
     for s in 0..3 {
         sum1[s].zeroize();
         sum2[s].zeroize();
     }
-    let s4_progress = cfi_progress_bytes([zc1.lanes_a, zc1.lanes_b, zc2.lanes_a, zc2.lanes_b]);
+    let s4_progress = cfi_progress_bytes([dc1, zc1.lanes_a, zc1.lanes_b, dc2, zc2.lanes_a, zc2.lanes_b]);
     if faults.skip_cfi_stage != 4 {
         cfi_xof.update_public(CFI_S4_FO, &mut mask_rng);
         for c in &s4_progress {
@@ -3725,15 +3745,15 @@ fn decaps_masked_dfa_inner(
     // AND fold `cfi_delta` directly into `r_inf` (infective binding)!
     let mut cfi_tag = cfi_xof.squeeze_32(&mut mask_rng);
     // Expected tag from INDEPENDENT expected counts (`t` kernel vectors per share and branch,
-    // `n*n` zero-check lanes per pass), not from the observed counters.
+    // `n*n` lanes per `D` loop and per zero-check pass), not from the observed counters.
     let exp3 = cfi_progress_bytes([t; 6]);
-    let exp4 = cfi_progress_bytes([params.n * params.n; 4]);
+    let exp4 = cfi_progress_bytes([params.n * params.n; 6]);
     let cfi_expected = shake256_32(
         CFI_S1_MAC,
         &[
             CFI_S2_FREIV, CFI_S3_RREF,
             &exp3[0], &exp3[1], &exp3[2], &exp3[3], &exp3[4], &exp3[5],
-            CFI_S4_FO, &exp4[0], &exp4[1], &exp4[2], &exp4[3],
+            CFI_S4_FO, &exp4[0], &exp4[1], &exp4[2], &exp4[3], &exp4[4], &exp4[5],
             CFI_S5_DUAL,
         ],
     );
@@ -4486,6 +4506,61 @@ mod tests {
                     "{probe} on {ct_name} ciphertext must abort unconditionally"
                 );
             }
+        }
+    }
+
+    /// Regression for the single-fault FO bypass in `verify_one_masked3`: skipping the
+    /// `D = U' V'^T - E_hat` share loop used to leave `D` identically zero, so all three FO
+    /// encodings, the lane counters, the CFI tag, and both muxes agreed on "accept" and
+    /// `decaps_masked_dfa` returned `SHAKE256("BiVine2-SS" || id || pk_hash || r || C')` for a
+    /// crafted `C' = sum r_i M_i + E2` (E2 not derived from r): an attacker-verifiable decryption
+    /// oracle. `D` now starts at a non-zero sentinel and its loop count is bound into the lane
+    /// syndrome and the CFI tag, so the fault must abort.
+    #[test]
+    fn test_dsh_loop_abort_single_fault_detected() {
+        let params = Params::TOY;
+        let seed = shake256_96(b"dsh-fault-key", &[b"v1"]);
+        let (pk, sk) = keygen_deterministic(params, &seed);
+        let pk_hash = sk.pk_hash;
+        let init_mask = shake256_32(b"dsh-fault-init", &[b"v1"]);
+        let (ct, _) = encaps_deterministic(&pk, &shake256_96(b"dsh-fault-msg", &[b"v1"]));
+        let ent = shake256_32(b"dsh-fault-ent", &[b"v1"]);
+
+        let mut xof = Shake256::new();
+        xof.update(b"dsh-fault-crafted");
+        let mut r = vec![Fp::ZERO; params.k];
+        xof.squeeze_fp_public(&mut r);
+        let mut u2 = vec![Fp::ZERO; params.n * params.r_e];
+        let mut v2 = vec![Fp::ZERO; params.n * params.r_e];
+        xof.squeeze_fp_public(&mut u2);
+        xof.squeeze_fp_public(&mut v2);
+        let e2 = Matrix::from_vec(params.n, params.r_e, u2)
+            .mul_rhs_transpose(&Matrix::from_vec(params.n, params.r_e, v2));
+        let mut sum = crate::kem::compute_linear_combination(&pk, &r);
+        for i in 0..sum.data.len() {
+            sum.data[i] += e2.data[i];
+        }
+        let crafted = Ciphertext { c: sum };
+        let r_bytes: Vec<u8> = r.iter().map(|x| x.value()).collect();
+        let attacker_ss = shake256_32(
+            b"BiVine2-SS",
+            &[&[params.id], &pk_hash, &r_bytes, &crafted.c.to_bytes()],
+        );
+        // Unfaulted, the crafted ciphertext is rejected (implicit rejection, not the r-key).
+        assert_ne!(decaps(&sk, &crafted).as_bytes(), &attacker_ss);
+
+        let hooks = FaultHooks { dsh_loop_abort: true, ..Default::default() };
+        let mut tampered = ct.clone();
+        tampered.c.data[0] += Fp::ONE;
+        for (ct_name, c) in [("valid", &ct), ("tampered", &tampered), ("crafted", &crafted)] {
+            let mut msk = MaskedSecretKey::from_secret_key(&sk, &init_mask);
+            let out = decaps_masked_dfa_inner(&mut msk, None, c, &ent, hooks).map(|s| *s.as_bytes());
+            assert_ne!(out, Ok(attacker_ss), "d_sh loop abort leaked the r-key on {ct_name}");
+            assert_eq!(
+                out,
+                Err(FaultError::ControlFlowFault),
+                "d_sh loop abort on {ct_name} ciphertext must be detected"
+            );
         }
     }
 

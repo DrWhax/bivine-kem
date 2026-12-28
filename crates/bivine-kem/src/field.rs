@@ -250,7 +250,9 @@ pub fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {
     for (&x, &y) in a.iter().zip(b.iter()) {
         diff |= x ^ y;
     }
-    diff == 0
+    // Opaque to LLVM, so the accumulate loop cannot be turned into an early exit on the first
+    // differing byte (e.g. when inlined into the DEM tag check `if valid`).
+    core::hint::black_box(diff) == 0
 }
 
 /// Constant-time selection between two 32-byte arrays using an explicit `0x00`/`0xFF` mask.

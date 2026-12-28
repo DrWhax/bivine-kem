@@ -349,7 +349,7 @@ The decapsulation then moved to second-order (3-share, 2-SNI) masking. Its main 
 2. **Shuffling.** Division-free Fisher–Yates permutations randomize the order of the MAC row checks and of the loops over $0, \dots, K-1$ in every call.
 3. **Fault countermeasures.**
    - **Integrity checks:** a 3-share homomorphic share-MAC and a 3-share Freivalds check.
-   - **FO zero check:** the check that $\hat{E}$ matches is encoded three times: a primary OR, a duplicate OR, and a complemented AND (Lean Theorem 79). Two independent A2B passes compute the encodings, the second on a re-shared copy, and public lane counters check that both passes ran to completion. A single common-mode fault, such as a loop abort, therefore cannot make all encodings agree.
+   - **FO zero check:** the check that $\hat{E}$ matches is encoded three times: a primary OR, a duplicate OR, and a complemented AND (Lean Theorem 79). Two independent A2B passes compute the encodings, the second on a re-shared copy, and public lane counters check that both passes ran to completion. The share loop that computes $D = U'V'^T - \hat{E}$, which all three encodings read, starts from a non-zero sentinel and has its own lane counter. A single common-mode fault, such as a loop abort, therefore cannot make all encodings agree.
    - **Control flow:** a 3-share masked control-flow sponge covers all five pipeline stages and folds any deviation into the output. It also absorbs public progress counters and compares them with the expected counts, so it checks loop completion and not only stage order.
    - **Output selection:** two 3-share `SecMux_32` gadgets select the output. The reject selector is computed independently, not as the complement of the accept selector (Lean Theorem 80; Theorem 80b proves that the complement design has a single-fault bypass).
    - **Late check:** a final consistency check compares every duplicated selector input. Whether a fault is detected then does not depend on secret kernel or rank bits (Lean Theorem 80c). Faults on the AND/OR gate outputs of the selectors remain a residual channel, conditioned on the result of the other branch. Detection by duplication cannot close this channel.
@@ -358,12 +358,12 @@ The decapsulation then moved to second-order (3-share, 2-SNI) masking. Its main 
 5. **Validation.** The validation steps are:
    - single-fault, double-fault and stage-skip fault tests;
    - first- and second-order bivariate TVLA with a Hamming-weight model on 4,000 simulated traces ($|t| < 4.5$ for both orders);
-   - an instruction-skip campaign on the compiled ARM64 binary (`scripts/binary_fi_audit.py`), with no successful bypass in 340 runs.
+   - an instruction-skip campaign on the compiled ARM64 binary (`scripts/binary_fi_audit.py`), covering the main body and every outlined closure and helper on the decision and MAC paths, with no successful bypass in 2,474 runs.
 
 **Bare-metal API** (`crates/bivine-kem/src/baremetal.rs`). The `no_std` API without allocation runs in constant time, but it is not masked. It has two additional protections:
 
-- a redundant FO decision: two independent re-encryption checks with loop counters, an independent reject selector, and an infective fallback to the rejection key;
-- a `ValidatedSecretKey` token, which is checked again on every call.
+- a redundant FO decision: two independent re-encryption checks with loop counters, an independent reject selector, two output multiplexers (one driven by each selector) whose results are compared, and an infective fallback to the rejection key;
+- a `ValidatedSecretKey` token, which is checked again on every call and also folded into both fault masks, so skipping its early return does not release the shared secret.
 
 **Scope.** All side-channel and fault results above come from simulation and software tests. They are not hardware measurements. A certified secure element also needs hardware countermeasures, such as an active shield, dual-rail logic, sensors and a certified TRNG, and accredited laboratory testing.
 

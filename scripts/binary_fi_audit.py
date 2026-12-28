@@ -4,14 +4,22 @@ Real Binary-Level ARM64 Machine-Code Instruction-Skip Fault Injection Audit
 (`scripts/binary_fi_audit.py`).
 
 Compiles `examples/fi_target.rs` in `--release` mode to real ARM64 Mach-O machine code,
-disassembles `decaps_masked_dfa_inner` via `objdump -d`, identifies branch/check/compare/select
+disassembles `decaps_masked_dfa_inner` AND every closure / helper LLVM outlined out of it
+(`verify_one_masked3`, `check_eq3_bit`, `verify_share_mac_masked`, `sec_mux3_*`, ...; see
+`HELPER_PATTERNS`) via `objdump -d`, identifies branch/check/compare/select
 instructions (`cbz`, `cbnz`, `b.eq`, `b.ne`, `tbz`, `tbnz`, `csel`, `cset`, `csinc`, `cmp`, `tst`),
 patches each 4-byte instruction to ARM64 `NOP` (`0xD503201F`) on a temporary binary copy,
 ad-hoc signs it with `codesign`, and executes two live CPU campaigns:
-  1. Tampered Ciphertext Campaign (200 trials, incl. exhaustive 100-target epilogue):
-     verifies ZERO single-instruction skips can leak the valid shared secret `ss_enc`.
-  2. Corrupted Share Campaign (140 trials, early MAC + exhaustive 100-target epilogue):
-     verifies ZERO single-instruction skips can bypass share-MAC / late-MAC checks and return `Ok`.
+  1. Tampered Ciphertext Campaign (main body: 200 sampled trials incl. exhaustive 100-target
+     epilogue; outlined closures/helpers: exhaustive): verifies ZERO single-instruction skips can
+     leak the valid shared secret `ss_enc`.
+  2. Corrupted Share Campaign (main body: early MAC + exhaustive 100-target epilogue; outlined
+     closures/helpers: exhaustive): verifies ZERO single-instruction skips can bypass share-MAC /
+     late-MAC checks and return `Ok`.
+
+Earlier versions audited only the single longest symbol, i.e. the main body, and never patched an
+instruction inside the outlined FO re-encryption check, the triple-check closure, or the share-MAC
+verifier.
 """
 
 import os
@@ -51,47 +59,43 @@ def get_text_vmaddr_and_fileoff(bin_path: str):
     return vmaddr, fileoff
 
 
+# Security-critical code LLVM may outline out of `decaps_masked_dfa_inner`: its closures
+# (mangled `__RNC...decaps_masked_dfa_inner...`, e.g. `verify_one_masked3`, `check_eq3_bit`) and
+# standalone helpers on the decision / MAC path. Thread-spawn, drop-glue, backtrace, and
+# `array::try_from_fn` plumbing is excluded (no checks or selections).
+HELPER_PATTERNS = ("verify_share_mac_masked", "sec_mux3_bytes", "sec_mux3_32", "sec_and3_u64", "sec_or3_u64")
+EXCLUDE_PATTERNS = ("drop_glue", "thread", "backtrace", "try_from_fn")
+
+
+def is_closure_of_decaps(sym: str) -> bool:
+    return sym.startswith("__RNC") and "decaps_masked_dfa_inner" in sym
+
+
 def find_decaps_instructions(bin_path: str):
-    """Disassemble binary via `objdump -d` and extract target instructions from main decaps_masked_dfa_inner."""
+    """Disassemble via `objdump -d`; return {symbol: (all_insns, target_insns)} for the main
+    `decaps_masked_dfa_inner` body, its outlined closures, and `HELPER_PATTERNS` helpers."""
     out = subprocess.check_output(["objdump", "-d", bin_path], text=True)
     insn_re = re.compile(r"^\s*([0-9a-fA-F]+):\s+([0-9a-fA-F]{8})\s+([a-z0-9.]+)\s*(.*)$")
-    best_func = None
-    best_all = []
-    best_targets = []
-    cur_func = None
-    cur_all = []
-    cur_targets = []
-
-    def commit():
-        nonlocal best_func, best_all, best_targets
-        if cur_func and len(cur_all) > len(best_all):
-            best_func, best_all, best_targets = cur_func, cur_all, cur_targets
-
+    funcs = {}
+    cur = None
     for line in out.splitlines():
         if line.endswith(":") and "<" in line:
-            commit()
-            if "decaps_masked_dfa_inner" in line and "drop_glue" not in line:
-                cur_func = line.strip()
-                cur_all = []
-                cur_targets = []
-            else:
-                cur_func = None
-                cur_all = []
-                cur_targets = []
+            sym = line.split("<", 1)[1].rstrip(">:")
+            wanted = (
+                ("decaps_masked_dfa_inner" in sym or any(p in sym for p in HELPER_PATTERNS))
+                and not any(x in sym for x in EXCLUDE_PATTERNS)
+            )
+            cur = funcs.setdefault(sym, ([], [])) if wanted else None
             continue
-        if cur_func is None:
+        if cur is None:
             continue
         m = insn_re.match(line)
         if m:
-            addr = int(m.group(1), 16)
-            word_hex = m.group(2)
-            mnem = m.group(3).lower()
-            ops = m.group(4).strip()
-            cur_all.append((addr, word_hex, mnem, ops))
-            if mnem in TARGET_MNEMONICS:
-                cur_targets.append((addr, word_hex, mnem, ops))
-    commit()
-    return best_func, best_all, best_targets
+            insn = (int(m.group(1), 16), m.group(2), m.group(3).lower(), m.group(4).strip())
+            cur[0].append(insn)
+            if insn[2] in TARGET_MNEMONICS:
+                cur[1].append(insn)
+    return funcs
 
 
 def run_campaign(orig_bytes, vmaddr, fileoff, selected, cli_args, label):
@@ -171,14 +175,26 @@ def main():
         f"| --corrupt-share -> {r_cor.stdout.strip()}"
     )
 
-    # 3. Locate __TEXT,__text mapping and disassemble decaps_masked_dfa_inner
+    # 3. Locate __TEXT,__text mapping and disassemble decaps_masked_dfa_inner + outlined code
     vmaddr, fileoff = get_text_vmaddr_and_fileoff(BIN_PATH)
-    func_name, all_insns, target_insns = find_decaps_instructions(BIN_PATH)
-    if not target_insns:
-        raise RuntimeError("No target instructions found in decaps_masked_dfa_inner!")
+    funcs = find_decaps_instructions(BIN_PATH)
+    main_syms = [s for s in funcs if s.endswith("decaps_masked_dfa_inner")]
+    if len(main_syms) != 1 or not funcs[main_syms[0]][1]:
+        raise RuntimeError(f"Expected exactly one decaps_masked_dfa_inner body, found {main_syms}")
+    func_name = main_syms[0]
+    all_insns, target_insns = funcs[func_name]
+    outlined = {
+        s: v for s, v in funcs.items()
+        if s != func_name and v[1] and (is_closure_of_decaps(s) or any(p in s for p in HELPER_PATTERNS))
+    }
+    if not any(is_closure_of_decaps(s) for s in outlined):
+        print("  NOTE: no outlined decaps closures found (all inlined into the main body)")
 
     print(f"  Symbol: {func_name}")
     print(f"  Total ARM64 insns in function: {len(all_insns)} | Branch/Compare/Select FI targets: {len(target_insns)}")
+    for s, (a, t) in sorted(outlined.items(), key=lambda kv: -len(kv[1][1])):
+        print(f"  Outlined: {s} | insns: {len(a)} | FI targets: {len(t)} (exhaustive)")
+    outlined_targets = [insn for _, (_, t) in sorted(outlined.items()) for insn in t]
 
     with open(BIN_PATH, "rb") as f:
         orig_bytes = bytearray(f.read())
@@ -196,6 +212,8 @@ def main():
         selected_share = target_insns
     else:
         selected_share = target_insns[:40] + target_insns[-100:]
+    selected_ct = selected_ct + outlined_targets
+    selected_share = selected_share + outlined_targets
 
     try:
         c_ct = run_campaign(orig_bytes, vmaddr, fileoff, selected_ct, [], "TAMPERED_CT")
