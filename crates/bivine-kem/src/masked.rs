@@ -76,8 +76,20 @@ pub const DFA_CHECK_ROUNDS: usize = 4;
 /// Number of independent random linear combinations `(c_r, v_{r,a}, v_{r,b})` checked in
 /// `MaskedSecretKey::from_bytes` to verify bipartite trapdoor consistency `O_L^T M_i O_R == 0`
 /// in 3-share masked form without ever reconstructing `S_L` or `S_R`.
-/// False-negative probability for any inconsistent key is `<= (252 / 251^2)^10 < 2^{-79.7}`.
-const TRAPDOOR_CHECK_ROUNDS: usize = 10;
+///
+/// One round misses an inconsistent key with probability `<= 1/251 + 1/251^2 < 2^{-7.96}`:
+/// `c_r` cancels the non-zero `O_L^T M_i O_R` with probability `<= 1/251`, and each of the two
+/// probes misses a non-zero combination with probability `<= 1/251`. More probes do not help,
+/// because the `1/251` term comes from `c_r`. Rounds per level make the total `< 2^{-lambda}`:
+/// 17 rounds `< 2^{-135.4}` (L1, Toy), 25 rounds `< 2^{-199.1}` (L3), 33 rounds `< 2^{-262.8}` (L5).
+/// An unknown parameter id gets the L5 count.
+const fn trapdoor_check_rounds(params: Params) -> usize {
+    match params.id {
+        0 | 1 => 17,
+        3 => 25,
+        _ => 33,
+    }
+}
 
 /// Extra rows in the secret random linear-system projection `Pi in F_251^{(K + 28) x (3n)}`.
 /// Probability of rank loss is `< 251^{-29} < 2^{-231}` (strictly smaller than KEM DFR).
@@ -2123,25 +2135,26 @@ impl MaskedSecretKey {
     /// consistency `O_L^T * M_i * O_R == 0` across all `K` public matrices without ever
     /// reconstructing `S_L` or `S_R`.
     ///
-    /// Samples `TRAPDOOR_CHECK_ROUNDS = 10` independent random linear combinations
+    /// Samples `trapdoor_check_rounds(params)` (17 / 25 / 33) independent random linear combinations
     /// `M_comb^{(r)} = sum_{i=0}^{K-1} c_{r,i} M_i` in a single 4-way streaming pass over `0..K`,
     /// then checks `O_L^T * M_comb^{(r)} * O_R * v == 0` for two independent random vectors `v`
     /// per combination in 3-share ISW arithmetic. Any inconsistent key escapes with probability
-    /// at most `(252 / 251^2)^10 < 2^{-79.7}`.
+    /// `< 2^{-lambda}` (see `trapdoor_check_rounds`).
     fn verify_trapdoor_consistency_masked(&self, mask_rng: &mut MaskRng) -> u8 {
         let params = self.params;
         let n = params.n;
         let v = params.v();
         let o = params.o;
+        let rounds = trapdoor_check_rounds(params);
 
-        let mut coeffs: Vec<Vec<Fp>> = (0..TRAPDOOR_CHECK_ROUNDS)
+        let mut coeffs: Vec<Vec<Fp>> = (0..rounds)
             .map(|_| {
                 let mut c = vec![Fp::ZERO; params.k];
                 mask_rng.fill_fp(&mut c);
                 c
             })
             .collect();
-        let mut accs: Vec<Vec<u32>> = (0..TRAPDOOR_CHECK_ROUNDS)
+        let mut accs: Vec<Vec<u32>> = (0..rounds)
             .map(|_| vec![0u32; n * n])
             .collect();
 
@@ -2166,7 +2179,7 @@ impl MaskedSecretKey {
 
         let mut accum_form = |k_i: usize, l_buf: &[Fp], p_buf: &[Fp], q_buf: &[Fp]| {
             let r_blk = self.pk.r_block_slice(k_i);
-            for rd in 0..TRAPDOOR_CHECK_ROUNDS {
+            for rd in 0..rounds {
                 let c = coeffs[rd][k_i].value();
                 let acc = &mut accs[rd];
                 for row in 0..v {
@@ -2211,7 +2224,7 @@ impl MaskedSecretKey {
         let mut m_comb = vec![Fp::ZERO; n * n];
         let mut diff_acc: u8 = 0;
 
-        for rd in 0..TRAPDOOR_CHECK_ROUNDS {
+        for rd in 0..rounds {
             for j in 0..(n * n) {
                 m_comb[j] = Fp::from_u32(accs[rd][j]);
             }
@@ -2380,7 +2393,7 @@ impl MaskedSecretKey {
     /// 2nd-order ($2$-SNI) DPA-safe deserialization of a 3-share `MaskedSecretKey`: verifies
     /// lengths, canonical F_251 bytes, full-rank MAC matrices, Layer 1 Share-MAC via
     /// `verify_share_mac_masked`, AND bipartite trapdoor consistency `O_L^T M_i O_R == 0` via
-    /// 10-round 3-share masked Freivalds (`verify_trapdoor_consistency_masked`, escape `< 2^{-79.7}`)
+    /// 3-share masked Freivalds with 17 / 25 / 33 rounds (`verify_trapdoor_consistency_masked`, escape `< 2^{-lambda}`)
     /// without ever reconstructing `S_L`, `S_R`, `T_L`, `T_R`, or `s_rej` in plaintext on load.
     /// `fresh_entropy` must be fresh, unpredictable randomness: it seeds the masking and
     /// Freivalds challenges of the load-time check. See also `from_bytes_os`.

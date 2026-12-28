@@ -215,7 +215,7 @@ When decoding a masked secret key, implementations **MUST** check:
 - `rank(mac_a_l) == 4` and `rank(mac_a_r) == 4`;
 - the share-MAC: $\sum_{s=0}^{2} (A S^{(s)} - T^{(s)}) = 0$;
 - `mac_a_commit` and `s_rej_commit`;
-- trapdoor consistency against `pk`: $O_L^T M_{\text{idx}} O_R = 0$ for all `idx` in `0 .. K-1` (checked in masked 3-share form via a 10-round Freivalds zero-syndrome check in `MaskedSecretKey::from_bytes`, with soundness error $\le (252/251^2)^{10} < 2^{-79.7}$, or exactly in `from_bytes_unmasked_check`).
+- trapdoor consistency against `pk`: $O_L^T M_{\text{idx}} O_R = 0$ for all `idx` in `0 .. K-1` (checked in masked 3-share form via a Freivalds zero-syndrome check in `MaskedSecretKey::from_bytes`: $R$ rounds, 2 probes per round, soundness error $\le (1/251 + 1/251^2)^R$; $R = 17, 25, 33$ at levels 1, 3, 5 gives $< 2^{-135.4}, 2^{-199.1}, 2^{-262.8}$, or exactly in `from_bytes_unmasked_check`).
 
 ### 5.4 KEM Ciphertext
 
