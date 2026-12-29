@@ -2,14 +2,14 @@
 
 **Question.** Should BiVine-KEM move from the prime field F₂₅₁ to the binary field F₂₅₆ = GF(2⁸)? The claim to check: the paper's reason for odd q does not apply to bipartite forms. If so, F₂₅₆ gives the same security at the same size, and it removes rejection sampling, the sampling bias, strict decoding and the mod-251 masking conversions.
 
-**Answer.** The technical case holds: the same security and sizes, fewer moving parts, and faster on NEON. But do not switch yet. Section 8 records the go/no-go check against the four conditions of Section 7: conditions 2 (the structural cryptanalysis over F₂₅₆) and 3 (the Lean work) are met, but condition 4 fails on x86 without GFNI, so the answer for now is **no-go**. Each claim below is labelled **measured** (a script or benchmark was run) or **argued** (reasoning only).
+**Answer.** The technical case holds: the same security and sizes, fewer moving parts, and faster on NEON. But do not switch yet. Section 8 records the go/no-go check against the four conditions of Section 7: conditions 2 (the structural cryptanalysis over F₂₅₆) and 3 (the Lean work) are met, and condition 4 is waiting for an x86 measurement of the fixed kernels, so the answer for now is **no-go**. Each claim below is labelled **measured** (a script or benchmark was run) or **argued** (reasoning only).
 
 | | F₂₅₁ (today) | F₂₅₆ = F₂[x]/(x⁸+x⁴+x³+x+1) |
 |---|---|---|
 | Estimated security, sizes, parameters | — | Identical (measured: the Support Minors costs do not depend on q) |
 | Structural rank behaviour, Support Minors b = 1, 2 | Generic | Generic, in 42 of 42 toy instances (measured) |
 | Σ rᵢMᵢ kernel (NEON, 1 thread) | 1× | 2.3–3.8× faster (measured) |
-| Streaming encaps / decaps (1 thread) | 1× | About 2.1× / 1.7× faster as the code stands; about 1.3× / 1.2× against a vectorized F₂₅₁ sampler (estimated from a profile) |
+| Streaming encaps / decaps (1 thread, aarch64) | 1× | 2.8× / 3.3–3.5× faster than today's code; 1.30–1.39× / 1.81–2.03× against F₂₅₁ with a vectorized sampler (measured on an end-to-end skeleton within 1–6% of the real KEM, Section 3) |
 | Masked decaps | 1× | About 1.7× faster (estimated from a profile). The A2B/B2A gadgets and Lean Theorems 77 and 78 go away. |
 | One-time cost | — | About 3–4k Rust lines, 3 Lean modules, the inlean primitives, 35 Python scripts, KATs and challenges |
 
@@ -109,6 +109,21 @@ Symmetrising does not help an attacker either. O_Lᵀ(M + Mᵀ)O_R = (O_Rᵀ M O
 - *Where the streaming gain comes from.* Most of it is the removed rejection loop. A vectorized F₂₅₁ rejection sampler, which has not been written (TBL compaction at about 0.15 ns per byte, assumed), would bring F₂₅₁ to about 2.9 ms and 9.3 ms. F₂₅₆ would then be ahead by only about 1.3× and 1.2×.
 - *Pre-expanded encaps, L1.* About 0.48 ms drops to about 0.20 ms (about 2.4×).
 - *Pre-expanded decaps.* About 1.2–1.3× faster.
+
+**End-to-end impact (measured, December 2026).** `cargo run --release -- e2e` in [bench/f256_kernels](../bench/f256_kernels/) runs an operation-faithful skeleton of streaming encaps and decaps, single-threaded, in each field. Its F₂₅₁ version runs within 1–6% of the real `bivine-kem` (calibration 0.94–1.00) and is bit-exact against it, implicit rejection included. Apple M5 Pro, best of 25 interleaved rounds at a load average of about 6, in ms:
+
+| Variant | L1 encaps | L1 decaps | L3 encaps | L3 decaps | L5 encaps | L5 decaps |
+|---|---:|---:|---:|---:|---:|---:|
+| Real `bivine-kem` (std, no `parallel`) | 3.53 | 9.27 | 11.20 | 27.15 | 30.04 | 65.83 |
+| F₂₅₁ skeleton, scalar sampler (today) | 3.48 | 8.74 | 11.15 | 26.65 | 28.86 | 64.78 |
+| F₂₅₁ + vectorized sampler (fair baseline) | 1.78 | 5.35 | 5.42 | 15.33 | 13.66 | 35.97 |
+| F₂₅₁ + vectorized sampler + column-major Gauss–Jordan | 1.78 | 4.61 | 5.42 | 13.65 | 13.66 | 32.40 |
+| GF(2⁸), NEON TBL + PMULL | 1.28 | 2.63 | 4.02 | 8.03 | 10.47 | 19.83 |
+| GF(2⁸), NEON TBL, x86 schedule (no variable × variable products) | 1.28 | 2.67 | 4.02 | 8.33 | 10.51 | 20.91 |
+
+- *The estimate above was too cautious for decaps.* Against the fair baseline, GF(2⁸) is 1.30–1.39× faster for encaps (the estimate said 1.3×) but 1.81–2.03× for decaps (the estimate said 1.2×). The constant-time column-major Gauss–Jordan (2.0–2.3× faster in GF(2⁸) than the same algorithm in F₂₅₁), the FO checks and the first pass all gain, not only the solve.
+- *The vectorized F₂₅₁ sampler is worth having on its own.* It halves F₂₅₁ encaps (3.48 → 1.78 ms at L1) and cuts decaps by about 40%, and it can go into `bivine-kem` independently of the field decision.
+- *x86 schedule.* Restructuring every variable × variable product into scalar × vector form, as x86 without GFNI needs, costs 1–5% on NEON.
 
 **x86 (argued).**
 
@@ -224,9 +239,9 @@ The four conditions of Section 7 were checked before any migration work. Items o
 | 1. Constant-time multiplication on every path | **Partly met** | Every GF(2⁸) kernel in [bench/f256_kernels](../bench/f256_kernels/) uses TBL, PSHUFB, PMULL, GFNI or bit-slicing; none uses log/exp tables. On thumbv7m, LLVM turned the mask code into `IT MI; EORMI` keyed on secret bits; an empty-`asm!` barrier (as in `ct::opaque`) prevents it. The `audit_asm.py` rules that would enforce this are designed ([condition4.md](../bench/f256_kernels/condition4.md), Section 5) but not implemented. |
 | 2. Structural cryptanalysis over F₂₅₆ | **Met (toy scale): no characteristic-2 deviation** | [f256/structural.py](f256/structural.py) ports the four experiments onto [fields.py](fields.py) and runs each over F₂₅₁ as the control and over GF(2⁸) mod 0x11B (measured; about 15 s, exit 0). Section 8.1 has the results. |
 | 3. Lean work | **Met** | GF(2⁸) mod 0x11B is a proved `CommRing` with inversion ([lean/BiVineProof/GF256.lean](../lean/BiVineProof/GF256.lean); the field laws are proved structurally, without `native_decide`). The end-to-end, FO and RREF results are restated over GF(2⁸) (`GF256Composition.lean`), and XOR masking (uniformity, refresh, 2- and 3-share ISW) is proved (`GF256Masking.lean`): 87 → 109 headline theorems. The inlean crate gains 11 verified GF(2⁸) functions (35 → 46), including the two constant-time Gauss–Jordan routines with the F₂₅₁ soundness and decapsulation-composition proofs carried over. What remains belongs to the migration itself: a GF(2⁸) SIMD lane model, and differential tests against a GF(2⁸) `bivine-kem`, which does not exist yet. |
-| 4. Platforms without carry-less multiply | **Cortex-M3: provisionally met** as "no regression" (static estimate, about 0.88× the cycles for streaming L1 encapsulation; hardware counts still needed). **x86 without GFNI: not met** (measured on a GitHub Actions AMD EPYC 9V45 with GFNI hidden): Σ rᵢMᵢ is 7.0–9.2× faster (1.4–2.4× with tables rebuilt per row), but Gauss–Jordan runs at 0.48–0.70× and variable × variable dot products are 5.8–7.4× slower. | [condition4.md](../bench/f256_kernels/condition4.md), Sections 1, 2 and 4.3 |
+| 4. Platforms without carry-less multiply | **Cortex-M3: provisionally met** as "no regression" (static estimate, about 0.88× the cycles for streaming L1 encapsulation; hardware counts still needed). **x86 without GFNI: open, re-measurement pending.** The GitHub Actions run (AMD EPYC 9V45, GFNI hidden) showed Σ rᵢMᵢ 7.0–9.2× faster but Gauss–Jordan at 0.48–0.70× and variable × variable dot products 5.8–7.4× slower. Since then two benchmark bugs were found and fixed (a `memcpy` tail on every unpadded row operation, which also explains the slow GFNI Gauss–Jordan, and helper closures that were not inlined), a constant-time column-major Gauss–Jordan replaces the per-row tables, and decaps avoids variable × variable products. The x86 timings of the new code are still to be taken (`bench/f256_kernels/run_x86.sh`). | [condition4.md](../bench/f256_kernels/condition4.md), Sections 1, 2 and 4.3 |
 
-**Decision: no-go for now. Stay on F₂₅₁.** Conditions 2 and 3 no longer stand in the way: the structural experiments behave the same in characteristic 2, and the Lean field, masking and Gauss–Jordan proofs exist over GF(2⁸). On x86 without GFNI, decapsulation would get slower unless Gauss–Jordan and the variable × variable products are restructured. Re-run this check if either changes. Either way, the next performance step is the fallback of Section 7, a vectorized F₂₅₁ public sampler: the profile above puts the scalar rejection loop at 35–46% of single-thread time.
+**Decision: no-go for now. Stay on F₂₅₁.** Conditions 2 and 3 no longer stand in the way: the structural experiments behave the same in characteristic 2, and the Lean field, masking and Gauss–Jordan proofs exist over GF(2⁸). The remaining question is x86 without GFNI: the first measurement failed on Gauss–Jordan, the kernels have been fixed and restructured since, and the end-to-end skeleton has to be run on an x86 machine. On aarch64 the skeleton measures GF(2⁸) at 1.30–1.39× (encaps) and 1.81–2.03× (decaps) faster than F₂₅₁ with a vectorized sampler. Re-run this check with the x86 results. Either way, the vectorized F₂₅₁ public sampler of Section 7 can go into `bivine-kem` now: the skeleton has a bit-exact prototype, and it halves streaming encaps.
 
 ### 8.1 Condition 2: the structural experiments over GF(2⁸) (measured)
 
