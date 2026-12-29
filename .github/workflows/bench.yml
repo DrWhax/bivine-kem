@@ -1,0 +1,34 @@
+name: Benchmarks (x86-64)
+
+# Manual only: GitHub-hosted runners are shared VMs, so these figures are indicative, not a
+# controlled measurement. The job prints the CPU model and its AVX2 / GFNI flags with the results.
+on:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  x86_64:
+    name: Benchmarks on ubuntu-latest (x86-64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: CPU
+        run: |
+          lscpu | grep -E "Model name|^CPU\(s\)|Thread|Core|Socket"
+          for f in avx2 gfni vpclmulqdq sha_ni; do
+            grep -qw "$f" /proc/cpuinfo && echo "$f: yes" || echo "$f: no"
+          done
+          rustc --version
+      - name: KEM benchmarks (best of 4 runs, default features)
+        run: python3 bench/compare.py --runs 4
+      - name: F256 / F251 field kernels (condition 4 of analysis/f256_evaluation.md)
+        working-directory: bench/f256_kernels
+        run: cargo run --release
+      - name: F256 / F251 field kernels with GFNI hidden
+        working-directory: bench/f256_kernels
+        env:
+          F256_NO_GFNI: "1"
+        run: cargo run --release
