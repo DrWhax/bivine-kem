@@ -308,6 +308,21 @@ GitHub Actions run [52446377931](https://github.com/DrWhax/bivine-kem/actions/ru
 
 **The GFNI anomaly is resolved.** With the `memcpy` tail fixed, GFNI beats PSHUFB in every Gauss–Jordan design (old design 0.92–1.23× of F₂₅₁, against 0.26–0.38× on the first run), as the diagnosis in Section 4.4 predicted.
 
+**Re-run after the constant-time barrier fix (commit `c281e31`, Section 5.3).** Same machine, the same `run_x86.sh` settings, load average 0.2–1.1, calibration 0.994–1.003. Self-tests passed on every path. Unchanged within noise: the F₂₅₁ rows, whose code did not change, moved by −0.5% to +1.1% between the two runs.
+
+| L1 / L3 / L5 | Before (`4d6c544`) | After (`c281e31`) |
+|---|---|---|
+| e2e decaps, GF PSHUFB, ms | 5.00 / 15.23 / 35.83 | 5.04 / 15.38 / 36.15 (+0.6% / +1.0% / +0.9%) |
+| e2e decaps, GF GFNI, ms | 4.53 / 13.75 / 32.49 | 4.54 / 13.78 / 32.51 (≤ +0.2%) |
+| e2e encaps, GF PSHUFB / GFNI | 2.47 / 7.79 / 18.59; 2.43 / 7.79 / 18.52 | within ±0.2% |
+| e2e speed-up over the fair baseline, PSHUFB (enc; dec) | 1.31 / 1.23 / 1.20; 2.02 / 1.82 / 1.69 | 1.30 / 1.23 / 1.21; 2.01 / 1.81 / 1.68 |
+| e2e speed-up, GFNI (enc; dec) | 1.33 / 1.23 / 1.20; 2.24 / 2.02 / 1.86 | 1.32 / 1.23 / 1.22; 2.23 / 2.02 / 1.86 |
+| Column-major solve vs F₂₅₁ column-major, PSHUFB; GFNI | 2.15 / 2.26 / 2.29×; 2.60 / 2.80 / 2.92× | 2.11 / 2.26 / 2.31×; 2.57 / 2.79 / 2.91× |
+| Fixed-schedule Gauss–Jordan, GFNI, ms | 0.127 / 0.295 / 0.630 | 0.132 / 0.301 / 0.655 (+2–4%: one barriered inverse per pivot) |
+| Σ rᵢMᵢ, axpy, dot product | | within noise (the vector kernels have no barriers) |
+
+The verdict and every range above stand.
+
 ## 5. Condition 1: the constant-time rules in `audit_asm.py` (implemented, measured)
 
 `scripts/audit_asm.py` used to check two things: no hardware division anywhere, and on Cortex-M3 no `UMLAL`/`UDIV`, with `UMULL` allowed only as a public overflow check. It did not check the property condition 1 is about, so a log/exp GF(2⁸) multiply or an S-box would have passed. The rules below close that gap. They live in [`scripts/ct_audit.py`](../../scripts/ct_audit.py), and `audit_asm.py` applies them in every mode, with a negative self-test for the same target. CI runs them on every push: x86-64 with AVX2, aarch64 Linux, aarch64 macOS and thumbv7m, for both the production crate and the GF(2⁸) kernels.
@@ -389,7 +404,7 @@ The first run of rule E's broader form found 1,530 branches on data in the aarch
 - **The code.** `mul_ct`, the portable `madd` and the scalar tails of the NEON kernels had become a ladder of `tbnz w11, #7` / `tbz w23, #6` … `#0`, one branch per bit of a matrix byte, each choosing between the multiplicand and zero. This happened in the NEON and portable `de`, `en`, `kg`, `so` and `fx`.
 - **The cause.** LLVM rewrites `a & 0u8.wrapping_sub(bit)` as `select(bit, a, 0)`, and its select optimization, which is active for the generic aarch64 Linux CPU and not for Apple's, turns the select into a branch. `mul_ct` already passed `b` through `opaque`. That hides the value of `b` but not that the mask is 0 or all-ones.
 - **The fix.** Every bit-derived mask in `src/gf.rs` (`xtime`, `mul_ct`, the portable `madd`, the SWAR pivot masks) now goes through `opaque` itself. The ELF build is down to 5 branches on data, none on a bit (rule E: 0). The self-test of the backends and the e2e round-trip checks pass unchanged (measured).
-- **What it means.** The macOS and x86 builds measured in Sections 3 and 4.5 were branch-free before the fix, so the timings did not include these branches. The barriers do change the scalar tails of the timed NEON and x86 kernels, though, and the end-to-end figures have not been re-measured since (argued: the tails are shorter than one vector, so the effect should be small).
+- **What it means.** The macOS and x86 builds measured in Sections 3 and 4.5 were branch-free before the fix, so the timings did not include these branches. The barriers do change the scalar tails and the pivot inverse of the timed kernels. On the i5-12400T the re-run after the fix is within 1% end to end (Section 4.5, measured). The M5 tables have not been re-run.
 - **The lesson.** Source-level constant-time code is not enough: the same Rust is branch-free for one target triple and branchy for another. CI therefore audits the ELF aarch64 build on every push.
 
 ### 5.4 Limits

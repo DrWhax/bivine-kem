@@ -139,6 +139,7 @@ Symmetrising does not help an attacker either. O_Lᵀ(M + Mᵀ)O_R = (O_Rᵀ M O
 - *Without GFNI,* GF(2⁸) is 1.20–1.31× faster for encaps and 1.69–2.02× for decaps than the fair baseline, and 1.52–1.74× for decaps against F₂₅₁ with the same column-major Gauss–Jordan. GFNI adds about 10% to decaps and nothing to encaps, which is dominated by SHAKE128.
 - *A native build* (`-C target-cpu=native`) makes everything 2–9% faster (F₂₅₁ gains more) and lowers the GF(2⁸) speed-ups by at most 0.08.
 - *The vectorized F₂₅₁ sampler* cuts F₂₅₁ encaps by a third (4.87 → 3.23 ms at L1) on x86, and the column-major Gauss–Jordan cuts decaps by another 10–14%.
+- *After the constant-time barrier fix of condition 1* (re-run on the same machine at commit `c281e31`): the GF(2⁸) rows moved by −0.2% to +1.0%, within the noise of the unchanged F₂₅₁ rows (−0.5% to +1.1%). PSHUFB is then 1.21–1.30× faster for encaps and 1.68–2.01× for decaps. The table above stands ([condition4.md](../bench/f256_kernels/condition4.md), Section 4.5).
 
 **x86 (argued).**
 
@@ -258,7 +259,7 @@ The four conditions of Section 7 were checked before any migration work. Items o
 
 **Decision: go. All four conditions are met.** Condition 1 is now enforced in CI (above). The structural experiments behave the same in characteristic 2, the Lean field, masking and Gauss–Jordan proofs exist over GF(2⁸), and end to end GF(2⁸) is faster on both aarch64 and x86 without GFNI (decaps 1.7–2.0× against F₂₅₁ with a vectorized sampler, encaps 1.2–1.4×). Three caveats go with it.
 
-- **Speed-ups predate the barrier fix.** They were measured before the constant-time barrier fix of condition 1, which touches the scalar tails of the timed kernels. Re-run the e2e tables (M5 and the i5-12400T) before quoting exact figures. The fix should cost little (argued), and the macOS and x86 builds measured were branch-free before it.
+- **The M5 tables predate the barrier fix.** The constant-time barrier fix of condition 1 touches the scalar tails and pivot inverse of the timed kernels. On x86 (i5-12400T) the re-run after the fix is within 1% end to end (measured). The M5 (aarch64) tables have not been re-run yet.
 - **Cortex-M3 is a static estimate.** Do not promise a speed-up there until it is measured on hardware.
 - **Other secret-dependent branches are counted, not enforced.** Only branches on a single bit of data fail the audit.
 
