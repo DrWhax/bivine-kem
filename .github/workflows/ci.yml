@@ -200,3 +200,8 @@ jobs:
           python3 support_minors_b2_solver.py
           python3 mosaic_tightening.py
           python3 differential_test.py
+      - name: F256 structural cryptanalysis (condition 2 of analysis/f256_evaluation.md)
+        working-directory: analysis
+        run: |
+          python3 -m pip install --quiet numpy
+          python3 f256/structural.py

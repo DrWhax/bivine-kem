@@ -68,4 +68,4 @@ python3 bench/f256_kernels/cm3_cycles.py --show gf256::axpy_swar   # annotated h
 - **Status:** it is an estimate from the listing, not a measurement.
 - **Results and verdict:** [f256_kernels/condition4.md](f256_kernels/condition4.md), together with the x86 design and the CI measurement.
 
-The security side of that evaluation is in [analysis/f256/](../analysis/f256/).
+The security side of that evaluation is in [analysis/f256/](../analysis/f256/), including the structural experiments of condition 2 (`structural.py`).
