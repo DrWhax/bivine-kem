@@ -13,12 +13,15 @@ import BiVineProof.S2DAndCompression
 import BiVineProof.MaskedProbingSecurity
 import BiVineProof.ConcreteGameHopping
 import BiVineProof.QuantumO2H
+import BiVineProof.GF256
+import BiVineProof.GF256Composition
+import BiVineProof.GF256Masking
 
 /-!
 # BiVineProof — Root Module
 
-Exports the 87 headline machine-checked theorems (146 `theorem` declarations including helper lemmas)
-across 15 modules for standalone `BiVine-KEM` / `BiVine-PKE`
+Exports the 109 headline machine-checked theorems (231 `theorem` declarations including helper lemmas)
+across 18 modules for standalone `BiVine-KEM` / `BiVine-PKE` (over `F_251` and over `GF(2^8)`)
 and post-quantum Note 000067 (zero `sorry`, zero custom axioms):
   1. `MatrixAlg`: Bipartite KeyGen orthogonality & signal cancellation.
   2. `DualKernelRecovery`: Right/left-kernel exact recovery, uniqueness, FO equivalence.
@@ -35,9 +38,12 @@ and post-quantum Note 000067 (zero `sorry`, zero custom axioms):
  13. `MaskedProbingSecurity`: Formal full-wire 1-probing security (`t = 1` ISW exact uniform-marginal + all 4 cross-wire secret-independence) for additive shares, share refresh, & ISW multiply, plus `BiVine-KEM` pure single-matrix FO soundness.
  14. `ConcreteGameHopping`: Concrete finite-space probabilistic game-hopping (`FinDist N`): TV bound, pushforward data-processing equality, hybrid telescoping, & sharp Shoup bad-event difference lemma.
  15. `QuantumO2H`: First-principles QROM One-Way-to-Hiding (Ambainis–Hamburg–Unruh) over concrete quantum superposition states `ℤ[i]^N`: unitary oracle norm preservation, oracle difference bound, finite Hilbert Cauchy–Schwarz, & exact `q`-query O2H squared-norm bound.
+ 16. `GF256`: Verified `CommRing GF256` for `GF(2^8) = F_2[x]/(x^8+x^4+x^3+x+1)` (AES `0x11B`, byte encoding bit `i` = coefficient of `x^i`), associativity/commutativity by additivity and basis checks, the inverse chain `a^254`, the `xtime` shift-and-add kernel, & Frobenius additivity.
+ 17. `GF256Composition`: Minimal `Field` class with `F251` and `GF256` instances, the field Gauss–Jordan pivot step (normalize + eliminate, solution set & kernel preserved), & the headline correctness theorems instantiated over `GF(2^8)`.
+ 18. `GF256Masking`: XOR masking over `GF(2^8)`: 2- and 3-share sharings and refresh (1- and 2-probe uniformity), exact 2- and 3-share ISW multiplication, share-wise masked squaring, arithmetic shares = Boolean shares (no A2B/B2A), & the masked decapsulation identities over `GF(2^8)`.
 -/
 
--- Complete axiom audit across all 87 headline theorems:
+-- Complete axiom audit across all 109 headline theorems:
 #print axioms BiVineProof.Mat.bivine_keygen_orthogonality
 #print axioms BiVineProof.Mat.bivine_projection_cancels_signal
 #print axioms BiVineProof.right_kernel_exact_recovery
@@ -125,3 +131,26 @@ and post-quantum Note 000067 (zero `sorry`, zero custom axioms):
 #print axioms BiVineProof.fold16_mod250_exact
 #print axioms BiVineProof.affine_perturbation_preserves_full_rank_iff
 #print axioms BiVineProof.sharp_oracle_blackbox_query_lower_bound
+-- GF(2^8) = F_2[x]/(0x11B): field, composition, masking
+#print axioms BiVineProof.gf256_ring_laws
+#print axioms BiVineProof.gf256_inv_chain_correct
+#print axioms BiVineProof.gf256_xtime_mul_exact
+#print axioms BiVineProof.gf256_frobenius_additive
+#print axioms BiVineProof.field_pivot_step
+#print axioms BiVineProof.f251_pivot_step
+#print axioms BiVineProof.gf256_pivot_step
+#print axioms BiVineProof.gf256_end_to_end_correctness
+#print axioms BiVineProof.gf256_pure_matrix_fo_correctness
+#print axioms BiVineProof.gf256_fo_branchless_check_soundness
+#print axioms BiVineProof.gf256_onehot_rref_kernel_sound
+#print axioms BiVineProof.gf256_reduced_sys_unique_solution
+#print axioms BiVineProof.gf256_xor_share_uniform_marginal
+#print axioms BiVineProof.gf256_xor_3share_2probe_uniform
+#print axioms BiVineProof.gf256_refresh_exact_uniform
+#print axioms BiVineProof.gf256_refresh3_exact_2probe
+#print axioms BiVineProof.gf256_isw_mul_exact_1probe
+#print axioms BiVineProof.gf256_isw_mul3_exact_2probe
+#print axioms BiVineProof.gf256_masked_square_sharewise
+#print axioms BiVineProof.gf256_arith_shares_are_boolean_shares
+#print axioms BiVineProof.gf256_masked_isw_projection_exact
+#print axioms BiVineProof.gf256_masked_rref_row_update_exact

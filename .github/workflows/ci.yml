@@ -163,7 +163,7 @@ jobs:
           cargo test --release
 
   lean:
-    name: Lean 4 Proof (87 Theorems, Zero Sorry)
+    name: Lean 4 Proof (109 Theorems, Zero Sorry)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -171,7 +171,7 @@ jobs:
         run: |
           curl https://elan.lean-lang.org/elan-init.sh -sSf | sh -s -- -y --default-toolchain none
           echo "$HOME/.elan/bin" >> $GITHUB_PATH
-      - name: Build & axiom-audit all 87 theorems
+      - name: Build & axiom-audit all 109 theorems
         working-directory: lean
         run: lake build
 
