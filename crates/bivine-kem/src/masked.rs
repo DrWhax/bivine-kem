@@ -4896,19 +4896,20 @@ mod tests {
             if se == 0.0 { 0.0 } else { (mx - my).abs() / se }
         };
 
-        // 5 gadgets x 3 wires (outputs + internal cross-terms)
-        let mut mul_fix = [[0.0f64; 4000]; 3];
-        let mut mul_rnd = [[0.0f64; 4000]; 3];
-        let mut mul_int_fix = [[0.0f64; 4000]; 3];
-        let mut mul_int_rnd = [[0.0f64; 4000]; 3];
-        let mut and_fix = [[0.0f64; 4000]; 3];
-        let mut and_rnd = [[0.0f64; 4000]; 3];
-        let mut a2b_fix = [[0.0f64; 4000]; 3];
-        let mut a2b_rnd = [[0.0f64; 4000]; 3];
-        let mut b2a_fix = [[0.0f64; 4000]; 3];
-        let mut b2a_rnd = [[0.0f64; 4000]; 3];
-        let mut proj_fix = [[0.0f64; 4000]; 3];
-        let mut proj_rnd = [[0.0f64; 4000]; 3];
+        // 5 gadgets x 3 wires (outputs + internal cross-terms). On the heap: 12 x 96 KB overflows
+        // the 1 MiB main-thread stack of wasm32 test builds.
+        let mut mul_fix = vec![[0.0f64; 4000]; 3];
+        let mut mul_rnd = vec![[0.0f64; 4000]; 3];
+        let mut mul_int_fix = vec![[0.0f64; 4000]; 3];
+        let mut mul_int_rnd = vec![[0.0f64; 4000]; 3];
+        let mut and_fix = vec![[0.0f64; 4000]; 3];
+        let mut and_rnd = vec![[0.0f64; 4000]; 3];
+        let mut a2b_fix = vec![[0.0f64; 4000]; 3];
+        let mut a2b_rnd = vec![[0.0f64; 4000]; 3];
+        let mut b2a_fix = vec![[0.0f64; 4000]; 3];
+        let mut b2a_rnd = vec![[0.0f64; 4000]; 3];
+        let mut proj_fix = vec![[0.0f64; 4000]; 3];
+        let mut proj_rnd = vec![[0.0f64; 4000]; 3];
 
         let mk_mat1 = |v: Fp| Matrix::from_vec(1, 1, vec![v]);
 

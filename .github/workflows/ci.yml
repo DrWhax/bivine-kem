@@ -16,9 +16,19 @@ jobs:
   rust:
     name: Rust (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    # macOS runners are often unavailable (the job sits queued until it is cancelled), so that leg
+    # does not fail the run. ubuntu-24.04-arm covers the aarch64 NEON paths on every push.
+    continue-on-error: ${{ matrix.optional }}
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        include:
+          - os: ubuntu-latest
+            optional: false
+          - os: ubuntu-24.04-arm
+            optional: false
+          - os: macos-latest
+            optional: true
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -45,7 +55,7 @@ jobs:
           cargo test --release --lib --no-default-features --features std
           cargo test --release --lib --no-default-features
       - name: Exhaustive 2^32 check of the 32-bit fold16 reductions (mod 251 / mod 250)
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && runner.arch == 'X64'
         working-directory: crates/bivine-kem
         run: cargo test --release --lib fold16 -- --include-ignored
       - name: Rustdoc (-D warnings)
@@ -55,7 +65,7 @@ jobs:
         run: cargo doc --no-deps
       - name: Assembly audit (0 div/idiv/udiv/sdiv + SIMD vector emission)
         run: |
-          if [ "${{ runner.os }}" = "Linux" ]; then
+          if [ "${{ runner.arch }}" = "X64" ]; then
             python3 scripts/audit_asm.py --avx2
           else
             python3 scripts/audit_asm.py
