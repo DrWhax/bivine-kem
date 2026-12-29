@@ -1,35 +1,51 @@
 #!/usr/bin/env python3
 """
-Real Binary-Level ARM64 Machine-Code Instruction-Skip Fault Injection Audit
-(`scripts/binary_fi_audit.py`).
+Binary-level ARM64 instruction-skip fault-injection audit (`scripts/binary_fi_audit.py`).
 
-Compiles `examples/fi_target.rs` in `--release` mode to real ARM64 Mach-O machine code,
-disassembles `decaps_masked_dfa_inner` AND every closure / helper LLVM outlined out of it
-(`verify_one_masked3`, `check_eq3_bit`, `verify_share_mac_masked`, `sec_mux3_*`, ...; see
-`HELPER_PATTERNS`) via `objdump -d`, identifies branch/check/compare/select
-instructions (`cbz`, `cbnz`, `b.eq`, `b.ne`, `tbz`, `tbnz`, `csel`, `cset`, `csinc`, `cmp`, `tst`),
-patches each 4-byte instruction to ARM64 `NOP` (`0xD503201F`) on a temporary binary copy,
-ad-hoc signs it with `codesign`, and executes two live CPU campaigns:
-  1. Tampered Ciphertext Campaign (main body: 200 sampled trials incl. exhaustive 100-target
-     epilogue; outlined closures/helpers: exhaustive): verifies ZERO single-instruction skips can
-     leak the valid shared secret `ss_enc`.
-  2. Corrupted Share Campaign (main body: early MAC + exhaustive 100-target epilogue; outlined
-     closures/helpers: exhaustive): verifies ZERO single-instruction skips can bypass share-MAC /
-     late-MAC checks and return `Ok`.
+Builds `examples/fi_target.rs` in release mode (ARM64 Mach-O), disassembles the decapsulation
+code with `objdump -d`, and for every branch / compare / select instruction (`TARGET_MNEMONICS`)
+in the audited symbols patches that one instruction to `NOP` (0xD503201F) in a copy of the
+binary, ad-hoc signs it with `codesign`, and runs one scenario. Every target is tried (no
+sampling).
 
-Earlier versions audited only the single longest symbol, i.e. the main body, and never patched an
-instruction inside the outlined FO re-encryption check, the triple-check closure, or the share-MAC
-verifier.
+Campaigns (scenario of `fi_target`, audited symbols):
+
+  MASKED_FO_INVALID     masked `decaps_masked_dfa_inner`, its outlined closures and the masked
+                        helpers in `MASKED_HELPERS`, on an FO-invalid ciphertext;
+  MASKED_CORRUPT_SHARE  the same symbols, valid ciphertext and one corrupted secret share;
+  CORE_PLAIN            `kem::decaps` (the shared core `decaps_core` inlined for
+                        `StreamingPasses`) plus every shared core function, FO-invalid ciphertext;
+  CORE_EXPANDED         `kem::decaps_expanded` (`ExpandedPasses`) plus the shared core functions;
+  CORE_BAREMETAL        `decaps_core::<StreamPasses>`, `decaps_baremetal{,_inner}` plus the
+                        shared core functions.
+
+Oracle. The FO-invalid ciphertext `C' = sum r_i M_i + U V'^T` decodes to the encapsulated `r`
+and fails the re-encryption check, so the key a faulted decapsulation could wrongly release is
+`ss_accept = H(SS, pk_hash, r, C')`, which `fi_target` knows. A run is critical if it outputs
+`ss_accept` (exit 99), at least 4 bytes of it in place (97, a torn output mux), or, in the
+corrupted-share campaign, returns `Ok` at all (98). Earlier versions used a merely tampered
+ciphertext and compared against the original key; since the shared secret hashes the
+ciphertext, that oracle could not detect an FO bypass.
+
+Outcomes: FAULT_DETECTED (an error was returned), SAFE_REJECT (the unfaulted output),
+OTHER_OUTPUT (a different 32-byte key that matches `ss_accept` in fewer than 4 bytes),
+SAFE_CRASH (the process died), TIMEOUT, and the CRITICAL_* classes above. The audit fails on any
+CRITICAL_* outcome.
+
+Usage: python3 scripts/binary_fi_audit.py [--jobs N] [--campaign NAME ...]
 """
 
+import argparse
+import concurrent.futures
 import os
 import re
 import subprocess
+import sys
+import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CRATE_DIR = os.path.join(ROOT, "crates", "bivine-kem")
 BIN_PATH = os.path.join(CRATE_DIR, "target", "release", "examples", "fi_target")
-PATCH_PATH = os.path.join(CRATE_DIR, "target", "release", "examples", ".fi_target_patched")
 ARM64_NOP = b"\x1f\x20\x03\xd5"  # 0xD503201F little-endian
 
 TARGET_MNEMONICS = {
@@ -38,203 +54,191 @@ TARGET_MNEMONICS = {
     "csel", "cset", "csinc", "cmp", "tst",
 }
 
+# Standalone helpers on the masked decision / key-integrity path.
+MASKED_HELPERS = ("verify_share_mac_masked", "sec_mux3_bytes", "sec_mux3_32", "sec_and3_u64", "sec_or3_u64")
+# Runtime plumbing with no checks or selections of its own.
+EXCLUDE = ("drop_glue", "thread", "backtrace", "try_from_fn")
 
-def get_text_vmaddr_and_fileoff(bin_path: str):
-    """Parse Mach-O __TEXT,__text vmaddr and file offset via `otool -l`."""
+CORE_FN = "11decaps_core11decaps_core"  # v0-mangled path of the generic `decaps_core::decaps_core`
+
+
+def is_masked(s):
+    return "decaps_masked_dfa_inner" in s or any(p in s for p in MASKED_HELPERS)
+
+
+def is_core_shared(s):
+    """Every other function of the `decaps_core` module, and the `PublicPasses` impls."""
+    return ("11decaps_core" in s and CORE_FN not in s) or "PublicPasses" in s
+
+
+def is_plain(s):
+    return s.endswith("3kem6decaps") or ("decaps_with" in s and "StreamingPasses" in s) or (
+        CORE_FN in s and "StreamingPasses" in s
+    )
+
+
+def is_expanded(s):
+    return s.endswith("3kem15decaps_expanded") or ("decaps_with" in s and "ExpandedPasses" in s) or (
+        CORE_FN in s and "ExpandedPasses" in s
+    )
+
+
+def is_baremetal(s):
+    return "16decaps_baremetal" in s or "22decaps_baremetal_inner" in s or (CORE_FN in s and "StreamPasses" in s)
+
+
+# (label, fi_target argument, primary-symbol predicate, include the shared core functions)
+CAMPAIGNS = [
+    ("MASKED_FO_INVALID", None, is_masked, False),
+    ("MASKED_CORRUPT_SHARE", "--corrupt-share", is_masked, False),
+    ("CORE_PLAIN", "--core-plain", is_plain, True),
+    ("CORE_EXPANDED", "--core-expanded", is_expanded, True),
+    ("CORE_BAREMETAL", "--core-baremetal", is_baremetal, True),
+]
+
+OUTCOMES = (
+    "FAULT_DETECTED", "SAFE_REJECT", "OTHER_OUTPUT", "SAFE_CRASH", "TIMEOUT",
+    "CRITICAL_BYPASS_LEAK", "CRITICAL_PARTIAL_LEAK", "CRITICAL_MAC_BYPASS",
+)
+CRITICAL = {"CRITICAL_BYPASS_LEAK": 99, "CRITICAL_PARTIAL_LEAK": 97, "CRITICAL_MAC_BYPASS": 98}
+
+
+def text_section(bin_path):
+    """`__TEXT,__text` vmaddr and file offset, from `otool -l`."""
     out = subprocess.check_output(["otool", "-l", bin_path], text=True)
-    in_text_sect = False
-    vmaddr = None
-    fileoff = None
-    for line in out.splitlines():
-        s = line.strip()
-        if s == "sectname __text":
-            in_text_sect = True
-        elif in_text_sect and s.startswith("addr "):
-            vmaddr = int(s.split()[1], 16)
-        elif in_text_sect and s.startswith("offset "):
-            fileoff = int(s.split()[1], 10)
-            break
-    if vmaddr is None or fileoff is None:
-        raise RuntimeError("Could not parse Mach-O __TEXT,__text section via otool -l")
-    return vmaddr, fileoff
+    lines = out.splitlines()
+    for i, line in enumerate(lines):
+        if line.strip() == "sectname __text" and lines[i + 1].strip() == "segname __TEXT":
+            fields = {}
+            for l in lines[i + 2:i + 12]:
+                parts = l.split()
+                if len(parts) == 2:
+                    fields[parts[0]] = parts[1]
+            return int(fields["addr"], 16), int(fields["offset"])
+    raise RuntimeError("could not find __TEXT,__text with otool -l")
 
 
-# Security-critical code LLVM may outline out of `decaps_masked_dfa_inner`: its closures
-# (mangled `__RNC...decaps_masked_dfa_inner...`, e.g. `verify_one_masked3`, `check_eq3_bit`) and
-# standalone helpers on the decision / MAC path. Thread-spawn, drop-glue, backtrace, and
-# `array::try_from_fn` plumbing is excluded (no checks or selections).
-HELPER_PATTERNS = ("verify_share_mac_masked", "sec_mux3_bytes", "sec_mux3_32", "sec_and3_u64", "sec_or3_u64")
-EXCLUDE_PATTERNS = ("drop_glue", "thread", "backtrace", "try_from_fn")
-
-
-def is_closure_of_decaps(sym: str) -> bool:
-    return sym.startswith("__RNC") and "decaps_masked_dfa_inner" in sym
-
-
-def find_decaps_instructions(bin_path: str):
-    """Disassemble via `objdump -d`; return {symbol: (all_insns, target_insns)} for the main
-    `decaps_masked_dfa_inner` body, its outlined closures, and `HELPER_PATTERNS` helpers."""
+def disassemble(bin_path):
+    """{symbol: (instruction count, [(addr, word_hex, mnemonic, operands)] FI targets)}."""
     out = subprocess.check_output(["objdump", "-d", bin_path], text=True)
     insn_re = re.compile(r"^\s*([0-9a-fA-F]+):\s+([0-9a-fA-F]{8})\s+([a-z0-9.]+)\s*(.*)$")
-    funcs = {}
-    cur = None
+    funcs, cur = {}, None
     for line in out.splitlines():
         if line.endswith(":") and "<" in line:
             sym = line.split("<", 1)[1].rstrip(">:")
-            wanted = (
-                ("decaps_masked_dfa_inner" in sym or any(p in sym for p in HELPER_PATTERNS))
-                and not any(x in sym for x in EXCLUDE_PATTERNS)
-            )
-            cur = funcs.setdefault(sym, ([], [])) if wanted else None
+            cur = None if any(x in sym for x in EXCLUDE) else funcs.setdefault(sym, [0, []])
             continue
         if cur is None:
             continue
         m = insn_re.match(line)
         if m:
-            insn = (int(m.group(1), 16), m.group(2), m.group(3).lower(), m.group(4).strip())
-            cur[0].append(insn)
-            if insn[2] in TARGET_MNEMONICS:
-                cur[1].append(insn)
+            cur[0] += 1
+            if m.group(3).lower() in TARGET_MNEMONICS:
+                cur[1].append((int(m.group(1), 16), m.group(2), m.group(3).lower(), m.group(4).strip()))
     return funcs
 
 
-def run_campaign(orig_bytes, vmaddr, fileoff, selected, cli_args, label):
-    counts = {
-        "FAULT_DETECTED": 0,
-        "SAFE_REJECT": 0,
-        "SAFE_CRASH": 0,
-        "TIMEOUT": 0,
-        "CRITICAL_MAC_BYPASS": 0,
-        "CRITICAL_BYPASS_LEAK": 0,
-    }
-    for addr, word_hex, mnem, ops in selected:
-        off = fileoff + (addr - vmaddr)
-        expected_word = int(word_hex, 16).to_bytes(4, "little")
-        assert orig_bytes[off:off + 4] == expected_word, (
-            f"Mach-O offset mismatch at 0x{addr:x}: file={orig_bytes[off:off+4].hex()} != {expected_word.hex()}"
-        )
+def run(path, arg):
+    cmd = [path] + ([arg] if arg else [])
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=5.0)
 
-        patched = bytearray(orig_bytes)
-        patched[off:off + 4] = ARM64_NOP
-        with open(PATCH_PATH, "wb") as f:
-            f.write(patched)
-        os.chmod(PATCH_PATH, 0o755)
 
-        subprocess.run(
-            ["codesign", "-f", "-s", "-", PATCH_PATH],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=True,
-        )
+def classify(res, baseline_out):
+    out = res.stdout.strip()
+    for name, code in CRITICAL.items():
+        if res.returncode == code or name in out:
+            return name
+    if "FAULT_DETECTED" in out:
+        return "FAULT_DETECTED"
+    if res.returncode != 0 or not out.startswith("OUT="):
+        return "SAFE_CRASH"
+    return "SAFE_REJECT" if out.split()[0] == baseline_out else "OTHER_OUTPUT"
 
-        try:
-            res = subprocess.run([PATCH_PATH, *cli_args], capture_output=True, text=True, timeout=2.0)
-            out = res.stdout.strip()
-            if res.returncode == 99 or "CRITICAL_BYPASS_LEAK" in out:
-                counts["CRITICAL_BYPASS_LEAK"] += 1
-                print(f"  [!] [{label}] BYPASS LEAK at 0x{addr:x} ({mnem} {ops})!")
-            elif res.returncode == 98 or "CRITICAL_MAC_BYPASS" in out:
-                counts["CRITICAL_MAC_BYPASS"] += 1
-                print(f"  [!] [{label}] MAC BYPASS at 0x{addr:x} ({mnem} {ops})!")
-            elif "FAULT_DETECTED" in out:
-                counts["FAULT_DETECTED"] += 1
-            elif "SAFE_REJECT" in out:
-                counts["SAFE_REJECT"] += 1
-            else:
-                counts["SAFE_CRASH"] += 1
-        except subprocess.TimeoutExpired:
-            counts["TIMEOUT"] += 1
 
-    print(f"\n  [{label}] Executed {len(selected)} real ARM64 hardware NOP instruction-skip trials:")
-    for k, v in counts.items():
-        print(f"    {k:22s}: {v}")
-    return counts
+def trial(job):
+    orig, off, arg, baseline_out, workdir, idx = job
+    path = os.path.join(workdir, f"fi_{idx}")
+    patched = bytearray(orig)
+    patched[off:off + 4] = ARM64_NOP
+    with open(path, "wb") as f:
+        f.write(patched)
+    os.chmod(path, 0o755)
+    subprocess.run(["codesign", "-f", "-s", "-", path], capture_output=True, check=True)
+    try:
+        return classify(run(path, arg), baseline_out)
+    except subprocess.TimeoutExpired:
+        return "TIMEOUT"
+    finally:
+        os.remove(path)
 
 
 def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--jobs", type=int, default=min(8, max(1, (os.cpu_count() or 2) // 2)))
+    ap.add_argument("--campaign", action="append", help="run only these campaigns")
+    args = ap.parse_args()
+
     print("=" * 100)
-    print("REAL ARM64 BINARY-LEVEL INSTRUCTION-SKIP FAULT INJECTION AUDIT (`decaps_masked_dfa_inner`)")
+    print("ARM64 BINARY INSTRUCTION-SKIP FAULT-INJECTION AUDIT (masked decaps and the shared decaps core)")
     print("=" * 100)
+    subprocess.run(["cargo", "build", "--release", "--example", "fi_target"], cwd=CRATE_DIR, check=True)
 
-    # 1. Build release fi_target binary
-    subprocess.run(
-        ["cargo", "build", "--release", "--example", "fi_target"],
-        cwd=CRATE_DIR,
-        check=True,
-    )
+    res = run(BIN_PATH, "--valid")
+    assert res.returncode == 0 and "VALID_OK" in res.stdout, f"unfaulted --valid failed: {res.stdout}"
+    print("  Baseline --valid: VALID_OK (masked, plain, expanded and bare-metal decaps)")
 
-    # 2. Sanity-check unfaulted baselines (valid CT, tampered CT, corrupted share)
-    r_val = subprocess.run([BIN_PATH, "--valid"], capture_output=True, text=True, check=True)
-    assert "VALID_OK" in r_val.stdout, f"Unfaulted valid CT failed: {r_val.stdout}"
-    r_bad = subprocess.run([BIN_PATH], capture_output=True, text=True, check=True)
-    assert "SAFE_REJECT" in r_bad.stdout, f"Unfaulted tampered CT unexpected: {r_bad.stdout}"
-    r_cor = subprocess.run([BIN_PATH, "--corrupt-share"], capture_output=True, text=True, check=True)
-    assert "FAULT_DETECTED" in r_cor.stdout, f"Unfaulted corrupted share unexpected: {r_cor.stdout}"
-    print(
-        f"  Baselines: --valid -> {r_val.stdout.strip()} | tampered -> {r_bad.stdout.strip()} "
-        f"| --corrupt-share -> {r_cor.stdout.strip()}"
-    )
-
-    # 3. Locate __TEXT,__text mapping and disassemble decaps_masked_dfa_inner + outlined code
-    vmaddr, fileoff = get_text_vmaddr_and_fileoff(BIN_PATH)
-    funcs = find_decaps_instructions(BIN_PATH)
-    main_syms = [s for s in funcs if s.endswith("decaps_masked_dfa_inner")]
-    if len(main_syms) != 1 or not funcs[main_syms[0]][1]:
-        raise RuntimeError(f"Expected exactly one decaps_masked_dfa_inner body, found {main_syms}")
-    func_name = main_syms[0]
-    all_insns, target_insns = funcs[func_name]
-    outlined = {
-        s: v for s, v in funcs.items()
-        if s != func_name and v[1] and (is_closure_of_decaps(s) or any(p in s for p in HELPER_PATTERNS))
-    }
-    if not any(is_closure_of_decaps(s) for s in outlined):
-        print("  NOTE: no outlined decaps closures found (all inlined into the main body)")
-
-    print(f"  Symbol: {func_name}")
-    print(f"  Total ARM64 insns in function: {len(all_insns)} | Branch/Compare/Select FI targets: {len(target_insns)}")
-    for s, (a, t) in sorted(outlined.items(), key=lambda kv: -len(kv[1][1])):
-        print(f"  Outlined: {s} | insns: {len(a)} | FI targets: {len(t)} (exhaustive)")
-    outlined_targets = [insn for _, (_, t) in sorted(outlined.items()) for insn in t]
-
+    vmaddr, fileoff = text_section(BIN_PATH)
+    funcs = disassemble(BIN_PATH)
     with open(BIN_PATH, "rb") as f:
-        orig_bytes = bytearray(f.read())
+        orig = bytes(f.read())
 
-    # Campaign 1 (Tampered CT): first 40 (early MAC/Freivalds) + 60 middle + exhaustive last 100 (FO/CFI/SecMux/late_mac)
-    if len(target_insns) <= 200:
-        selected_ct = target_insns
-    else:
-        mid_pool = target_insns[40:-100]
-        step = max(1, len(mid_pool) // 60)
-        selected_ct = target_insns[:40] + mid_pool[::step][:60] + target_insns[-100:]
+    shared = {s: v for s, v in funcs.items() if is_core_shared(s) and v[1]}
+    total, critical, all_counts = 0, 0, {}
+    for label, arg, pred, with_shared in CAMPAIGNS:
+        if args.campaign and label not in args.campaign:
+            continue
+        base = run(BIN_PATH, arg)
+        expect = "FAULT_DETECTED" if label == "MASKED_CORRUPT_SHARE" else "NOT_ACCEPTED"
+        assert base.returncode == 0 and expect in base.stdout, f"{label}: unfaulted run gave {base.stdout!r}"
+        baseline_out = base.stdout.split()[0]
 
-    # Campaign 2 (Corrupted Share): first 40 (early MAC check) + exhaustive last 100 (late_mac / redundant exit check)
-    if len(target_insns) <= 140:
-        selected_share = target_insns
-    else:
-        selected_share = target_insns[:40] + target_insns[-100:]
-    selected_ct = selected_ct + outlined_targets
-    selected_share = selected_share + outlined_targets
+        primary = {s: v for s, v in funcs.items() if pred(s) and v[1]}
+        if not primary:
+            raise RuntimeError(f"{label}: no symbols matched; did inlining change? Update the predicates.")
+        syms = dict(primary)
+        if with_shared:
+            syms.update(shared)
+        print(f"\n  [{label}] scenario {arg or '(default)'}; unfaulted: {base.stdout.strip()[:90]}")
+        for s, (n, t) in sorted(syms.items(), key=lambda kv: -len(kv[1][1])):
+            tag = "shared" if s in shared and s not in primary else "primary"
+            print(f"    {len(t):5d} targets / {n:6d} insns  [{tag}] {s[:110]}")
 
-    try:
-        c_ct = run_campaign(orig_bytes, vmaddr, fileoff, selected_ct, [], "TAMPERED_CT")
-        c_sh = run_campaign(
-            orig_bytes, vmaddr, fileoff, selected_share, ["--corrupt-share"], "CORRUPT_SHARE"
-        )
-    finally:
-        if os.path.exists(PATCH_PATH):
-            os.remove(PATCH_PATH)
+        jobs = []
+        with tempfile.TemporaryDirectory(prefix="bivine_fi_") as workdir:
+            for s, (_, targets) in sorted(syms.items()):
+                for addr, word, mnem, ops in targets:
+                    off = fileoff + (addr - vmaddr)
+                    assert orig[off:off + 4] == int(word, 16).to_bytes(4, "little"), f"offset mismatch at 0x{addr:x}"
+                    jobs.append(((orig, off, arg, baseline_out, workdir, len(jobs)), (s, addr, mnem, ops)))
+            counts = dict.fromkeys(OUTCOMES, 0)
+            with concurrent.futures.ThreadPoolExecutor(args.jobs) as ex:
+                for (job, (s, addr, mnem, ops)), outcome in zip(jobs, ex.map(trial, [j for j, _ in jobs])):
+                    counts[outcome] += 1
+                    if outcome in CRITICAL:
+                        print(f"    [!] {outcome} at 0x{addr:x} ({mnem} {ops}) in {s[:80]}")
+        print(f"    {len(jobs)} trials: " + ", ".join(f"{k}={v}" for k, v in counts.items() if v))
+        total += len(jobs)
+        critical += sum(counts[k] for k in CRITICAL)
+        all_counts[label] = counts
 
-    total_trials = len(selected_ct) + len(selected_share)
-    total_bypasses = (
-        c_ct["CRITICAL_BYPASS_LEAK"]
-        + c_ct["CRITICAL_MAC_BYPASS"]
-        + c_sh["CRITICAL_BYPASS_LEAK"]
-        + c_sh["CRITICAL_MAC_BYPASS"]
-    )
-    assert total_bypasses == 0, f"CRITICAL: {total_bypasses} instruction skips bypassed FO/CFI/MAC!"
-    print(
-        f"\n  BINARY FI AUDIT PASSED: 0/{total_trials} CRITICAL BYPASSES across real compiled ARM64 machine code!"
-    )
+    print()
+    for label, counts in all_counts.items():
+        n = sum(counts.values())
+        print(f"  {label:22s} {n:6d} trials, {sum(counts[k] for k in CRITICAL)} critical")
+    if critical:
+        print(f"\n  BINARY FI AUDIT FAILED: {critical}/{total} single-instruction skips released a key or bypassed a check")
+        sys.exit(1)
+    print(f"\n  BINARY FI AUDIT PASSED: 0/{total} critical outcomes across all campaigns")
 
 
 if __name__ == "__main__":

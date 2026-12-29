@@ -1351,6 +1351,27 @@ pub fn encaps_deterministic(pk: &PublicKey, m: &[u8; ENCAPS_SEED_BYTES]) -> (Cip
     (Ciphertext { c }, ss)
 }
 
+/// Fault-injection test support only. Like `encaps_deterministic`, but one entry of the error
+/// factor `V` is changed: `C' = sum r_i M_i + U V'^T` still decodes to the same `r`, and the FO
+/// re-encryption check rejects it. Returns `C'` and `H(SS, pk_hash, r, C')`, the key that a
+/// decapsulation would output only if it wrongly accepted `C'` (`scripts/binary_fi_audit.py`
+/// uses it as the bypass oracle).
+#[doc(hidden)]
+pub fn encaps_fo_invalid_for_testing(pk: &PublicKey, m: &[u8; ENCAPS_SEED_BYTES]) -> (Ciphertext, SharedSecret) {
+    let params = pk.params;
+    let pk_hash = pk.hash();
+    let r = ct_derive_r_from_seed(params, &pk_hash, m);
+    let r_bytes: Vec<u8> = r.iter().map(|x| x.value()).collect();
+    let (u, mut v) = ct_derive_e_factors(params, &pk_hash, &r_bytes);
+    v.data[0] += Fp::ONE;
+    let e = u.mul_rhs_transpose(&v);
+    let sum_rm = compute_linear_combination(pk, &r);
+    let c_data = sum_rm.data.iter().zip(&e.data).map(|(&a, &b)| a + b).collect();
+    let c = Matrix::from_vec(params.n, params.n, c_data);
+    let ss = SharedSecret::new(domain::shake256_32(domain::SS, params.id, &[&pk_hash, &r_bytes, &c.to_bytes()]));
+    (Ciphertext { c }, ss)
+}
+
 /// Zero-XOF deterministic encapsulation using a pre-expanded `ExpandedPublicKey`
 /// (100% bit-exact to `encaps_deterministic(&pk, m)`).
 pub fn encaps_expanded_deterministic(
@@ -1498,6 +1519,26 @@ mod tests {
         let ss_m = decaps_masked_dfa(&mut msk, &bad_ct, &[0x70u8; 32])
             .expect("malformed CT yields implicit rejection, not a fault");
         assert_eq!(ss_m, ss, "masked and unmasked implicit rejection must agree");
+    }
+
+    #[test]
+    fn test_fo_invalid_ciphertext_is_rejected() {
+        // The FI-audit oracle: C' decodes to r but fails FO, so every decaps path must return
+        // the implicit-rejection key and never H(SS, pk_hash, r, C').
+        for params in [Params::TOY, Params::BIVINE_128] {
+            let (pk, sk) = keygen_deterministic(params, &[0x3Cu8; KEYGEN_SEED_BYTES]);
+            let (ct, ss_accept) = encaps_fo_invalid_for_testing(&pk, &[0xC3u8; ENCAPS_SEED_BYTES]);
+            let ss_rej = domain::shake256_32(domain::REJ, params.id, &[&sk.pk_hash, &sk.s_rej, &ct.c.to_bytes()]);
+            let ss = decaps(&sk, &ct);
+            assert!(ss != ss_accept, "{}: FO-invalid ciphertext accepted", params.name);
+            assert_eq!(ss.as_bytes(), &ss_rej, "{}", params.name);
+            let ss_exp = decaps_expanded(&ExpandedSecretKey::from_secret_key(&sk), &ct);
+            assert_eq!(ss_exp.as_bytes(), &ss_rej, "{}: expanded", params.name);
+            let mut msk = MaskedSecretKey::from_secret_key(&sk, &[0x11u8; 32]);
+            let ss_m = decaps_masked_dfa(&mut msk, &ct, &[0x22u8; 32]).expect("no fault");
+            assert!(ss_m != ss_accept, "{}: masked accepted", params.name);
+            assert_eq!(ss_m.as_bytes(), &ss_rej, "{}: masked", params.name);
+        }
     }
 
     /// `rows * cols` overflow must be rejected in release builds too, not wrap around.

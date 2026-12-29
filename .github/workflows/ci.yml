@@ -70,10 +70,10 @@ jobs:
           else
             python3 scripts/audit_asm.py
           fi
-      - name: Binary fault-injection audit (instruction-skip campaign on real ARM64 machine code)
+      - name: Binary fault-injection audit (exhaustive ARM64 instruction skips; masked decaps and the shared core)
         if: runner.os == 'macOS'
         working-directory: crates/bivine-kem
-        run: python3 ../../scripts/binary_fi_audit.py
+        run: python3 ../../scripts/binary_fi_audit.py --jobs 3
       - name: Verify NIST-style KAT vectors
         working-directory: crates/bivine-kem
         run: cargo run --release --example gen_kat -- --verify

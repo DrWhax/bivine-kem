@@ -367,14 +367,14 @@ The decapsulation then moved to second-order (3-share, 2-SNI) masking. Its main 
 5. **Validation.** The validation steps are:
    - single-fault, double-fault and stage-skip fault tests;
    - first- and second-order bivariate TVLA with a Hamming-weight model on 4,000 simulated traces ($|t| < 4.5$ for both orders);
-   - an instruction-skip campaign on the compiled ARM64 binary (`scripts/binary_fi_audit.py`), covering the main body and every outlined closure and helper on the decision and MAC paths, with no successful bypass in 2,686 runs.
+   - an exhaustive instruction-skip campaign on the compiled ARM64 binary (`scripts/binary_fi_audit.py`): every branch, compare and select instruction of the main body and of every outlined closure and helper on the decision and MAC paths is replaced by a `NOP` in turn, under an FO-invalid ciphertext and under a corrupted secret share. No run released a key or bypassed the share-MAC in 8,040 runs (see below for the oracle).
 
 **Unmasked decapsulation core** (`crates/bivine-kem/src/decaps_core.rs`). The plain, pre-expanded and bare-metal decapsulations are constant time but not masked. Their shared core has these fault protections:
 
 - a redundant FO decision: two independent re-encryption checks with loop counters, an independent reject selector, two output multiplexers (one driven by each selector) whose results are compared, and an infective fallback to the rejection key;
 - in the bare-metal API, a `ValidatedSecretKey` token issued by `expand_sk_baremetal`, which is checked again on every call and also folded into both fault masks, so skipping its early return does not release the shared secret.
 
-The binary instruction-skip campaign covers the masked decapsulation only; the core's fault protections are tested with injected faults at the source level.
+The same exhaustive campaign runs on the core through all three entry points, with the core's own functions and the shared solver and public passes included in each: 6,181 runs, none of which released the accepted key. The oracle is an FO-invalid ciphertext $C' = \sum_i r_i M_i + U V'^T$: it decodes to the encapsulated $r$ and fails the re-encryption check, so the only key a faulted decapsulation could wrongly release is $H(\mathsf{SS}, \mathit{pk\_hash}, r, C')$, which the harness knows. A run counts as critical if it outputs that key or at least 4 of its bytes in place. (An earlier version compared a tampered ciphertext against the original key; because the shared secret hashes the ciphertext, that oracle could not detect an FO bypass.) As a check of the harness, replacing the core's redundant decision by a single branch makes the campaign report two bypasses, at that branch and its compare. In the masked campaign, 3 of 4,020 skips changed the returned key without matching the accepted key; the campaign records them separately. These are single-instruction skips on one toy-size binary; multi-fault and data faults are covered only by the source-level fault tests.
 
 **Leakage model limits.** The masking proofs and the TVLA use the value (Hamming-weight) probing model. They do not cover these effects:
 
