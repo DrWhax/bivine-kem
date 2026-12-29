@@ -2,7 +2,7 @@
 //! `gauss_jordan_refinement` re-instantiated for the binary field, with the refinement proofs
 //! carried over.
 //!
-//! Two exported functions (45 verified functions in this crate in total):
+//! Two exported functions (46 verified functions in this crate in total):
 //!
 //! * [`gf_ct_right_nullspace_fixed_verified`]: the fixed-schedule RREF with one-hot pivot rows
 //!   and slot placement of up to `t` free-column kernel vectors of `Matrix::ct_right_nullspace_fixed`,

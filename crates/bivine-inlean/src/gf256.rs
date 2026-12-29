@@ -2,7 +2,7 @@
 //! binary-field BiVine-KEM: `GF(2^8) = F_2[x] / (x^8 + x^4 + x^3 + x + 1)` (AES polynomial
 //! `0x11B`), a byte holding the polynomial whose `x^i` coefficient is bit `i`.
 //!
-//! Eight exported functions (45 verified functions in this crate in total), all constant time:
+//! Nine exported functions (46 verified functions in this crate in total), all constant time:
 //! no table, no secret-dependent branch or index.
 //!
 //! * [`gf_add_verified`]: addition (= subtraction), XOR.
@@ -12,6 +12,8 @@
 //! * [`gf_inv_verified`]: inversion `a^254` by an 11-multiplication chain (`0 -> 0`).
 //! * [`gf_row_elim_verified`]: the Gauss–Jordan row-elimination kernel
 //!   `dst[j] ^= f * piv[j]` over a whole row (`piv[j]` read as 0 past its end).
+//! * [`gf_dot_slice_verified`]: whole-slice inner product `Σ a[i] * b[i]` (the `GF(2^8)` form
+//!   of `ct_dot_slice_verified`).
 //! * [`gf_isw_mul_verified`], [`gf_isw_mul3_verified`]: 2- and 3-share ISW multiplication with
 //!   XOR shares, [`gf_isw_refresh_verified`]: 2-share refresh.
 //!
@@ -29,13 +31,14 @@
 //! * `gfInv_exact`: `gfInv 0 = 0` and `a ≠ 0 → gfMul a (gfInv a) = 1`; `gfMul_inv_cancel`.
 //! * `gfRowElim_exact`: the result has the length of `dst` and entry `j` is
 //!   `dst[j] ^ gfMulSpec f piv[j]`; `gfRowElim_clears`: with `f = dst[c] * piv[c]⁻¹` and
-//!   `piv[c] ≠ 0` the result is zero in column `c`.
+//!   `piv[c] ≠ 0` the result is zero in column `c`. `gfDotSlice_exact`: the XOR of the
+//!   `gfMulSpec` products.
 //! * `gfIswMul_exact`, `gfIswMul3_exact`, `gfIswRefresh_exact`: the XOR of the output shares is
 //!   the product (the input) of the XOR of the input shares, for every value of the masks.
 //!
 //! `tests/gf256.rs` checks every function against an independent reference written in the
 //! test (long-division reduction): FIPS-197 vectors, all 65,536 products, the inverse of every
-//! nonzero byte, random rows and random sharings. The masking security statements (uniformity
+//! nonzero byte, random rows, dot products and sharings. The masking security statements (uniformity
 //! of XOR sharings, probing security of the ISW gadgets) are proved in
 //! `lean/BiVineProof/GF256Masking.lean`.
 
@@ -510,6 +513,42 @@ theorem gfRowElim_clears (dst piv : Array UInt8) (c : Nat) (hc : c < dst.size)
   show gfAdd (dst.getD c 0) (gfMul (gfMul (dst.getD c 0) (gfInv (piv.getD c 0))) (piv.getD c 0)) = 0
   rw [gfMul_inv_cancel _ _ hp]
   exact UInt8.xor_self
+
+-- ============================================================================
+-- Whole-slice inner product (the `GF(2^8)` form of `ct_dot_slice_verified`)
+-- ============================================================================
+private def gfDotAux (a b : Array UInt8) (i n : Nat) (acc : UInt8) : UInt8 :=
+  if _ : i < n then
+    gfDotAux a b (i + 1) n (gfAdd acc (gfMul (a.getD i 0) (b.getD i 0)))
+  else
+    acc
+termination_by n - i
+
+/-- Whole-slice inner product `Σ a[i] * b[i]` over the first `min(len a, len b)` entries. -/
+@[export gf_dot_slice_verified]
+def gfDotSlice (a b : Array UInt8) : UInt8 :=
+  gfDotAux a b 0 (min a.size b.size) 0
+
+/-- Specification: `acc` XOR the products `gfMulSpec a[j] b[j]` for `i ≤ j < n`. -/
+def gfDotSpec (a b : Array UInt8) (i n : Nat) (acc : Nat) : Nat :=
+  if _ : i < n then
+    gfDotSpec a b (i + 1) n (acc ^^^ gfMulSpec (a.getD i 0).toNat (b.getD i 0).toNat)
+  else
+    acc
+termination_by n - i
+
+private theorem gfDotAux_exact (a b : Array UInt8) (i n : Nat) (acc : UInt8) :
+    (gfDotAux a b i n acc).toNat = gfDotSpec a b i n acc.toNat := by
+  unfold gfDotAux gfDotSpec
+  by_cases h : i < n
+  · rw [dite_eq_left h, dite_eq_left h, gfDotAux_exact a b (i + 1) n, gfAdd_exact, gfMul_exact]
+  · rw [dite_eq_right h, dite_eq_right h]
+termination_by n - i
+
+/-- **Exactness of `gfDotSlice`.** -/
+theorem gfDotSlice_exact (a b : Array UInt8) :
+    (gfDotSlice a b).toNat = gfDotSpec a b 0 (min a.size b.size) 0 :=
+  gfDotAux_exact a b 0 _ 0
 
 -- ============================================================================
 -- ISW multiplication over GF(2^8) (every `+` and `-` is XOR)

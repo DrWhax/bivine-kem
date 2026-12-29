@@ -5,8 +5,8 @@
 
 use bivine_inlean::{
     gf_add_verified, gf_ct_right_nullspace_fixed_verified, gf_ct_solve_unique_verified,
-    gf_inv_verified, gf_isw_mul_verified, gf_isw_mul3_verified, gf_isw_refresh_verified,
-    gf_mul_verified, gf_row_elim_verified, gf_xtime_verified,
+    gf_dot_slice_verified, gf_inv_verified, gf_isw_mul_verified, gf_isw_mul3_verified,
+    gf_isw_refresh_verified, gf_mul_verified, gf_row_elim_verified, gf_xtime_verified,
 };
 
 const POLY: u16 = 0x11B;
@@ -258,6 +258,21 @@ fn test_gf256_row_elim_kernel() {
                 assert_eq!(gf_row_elim_verified(&dst, factor, &piv)[c], 0);
             }
         }
+    }
+}
+
+#[test]
+fn test_gf256_dot_slice() {
+    let mut rng = Rng(0x6766_646f_745f_736c);
+    for _ in 0..2000 {
+        let la = (rng.next_u64() % 70) as usize;
+        let lb = (rng.next_u64() % 70) as usize;
+        let (a, b) = (rng.bytes(la), rng.bytes(lb));
+        let expect = a
+            .iter()
+            .zip(&b)
+            .fold(0u8, |acc, (&x, &y)| acc ^ mul_ref(x, y));
+        assert_eq!(gf_dot_slice_verified(&a, &b), expect);
     }
 }
 

@@ -2,7 +2,7 @@
 //! of `bivine_kem::linalg::Matrix` and of the FO accept/reject decision of
 //! `bivine_kem::decaps_core` (`inlean::lean!`), plus a decapsulation composition theorem.
 //!
-//! Four exported functions (45 verified functions in this crate in total):
+//! Four exported functions (46 verified functions in this crate in total):
 //!
 //! * [`ct_right_nullspace_fixed_verified`] mirrors `Matrix::ct_right_nullspace_fixed`: the
 //!   fixed-schedule RREF with one-hot pivot rows (`ct_select_into` gather, `ct_elim_or_write`
