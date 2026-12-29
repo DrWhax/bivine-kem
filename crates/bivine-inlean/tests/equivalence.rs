@@ -10,13 +10,14 @@ use bivine_inlean::{
     ct_decaps_masked3_select_ss_verified, ct_dot_slice_verified, ct_eq_slice_verified,
     ct_nonzero_mask_verified, ct_project_y_verified, ct_right_nullspace_fixed_verified,
     ct_row_elim_step_verified, ct_select_slice_verified, ct_select_verified,
-    ct_solve_unique_verified, fo_ct_select_byte_verified,
+    ct_solve_unique_verified, fo_ct_select_byte_verified, fo_decide_verified, fo_output_verified,
     fold16_mod250_verified, fold16_mod251_verified, fp_add_verified, fp_inv_verified,
     fp_mul_verified, fp_sub_verified, independent_selector_fault_check_verified,
     isw_dummy_blend_verified, isw_mul3_verified, isw_mul_verified, isw_refresh3_verified,
     isw_refresh_verified, isw_rref_row_update_verified, keyed_poison3_verified,
     onehot_pivot_update_verified, params_validate_verified, sec_and3_u64_verified,
 };
+use bivine_kem::decaps_core::{CoreFaults, FoDecision, fo_decide, fo_output};
 use bivine_kem::field::{Fp, ct_eq_bytes, ct_select_32_mask};
 use bivine_kem::kem::{
     SecretKey, decaps, encaps_deterministic, expand_public_blocks, keygen_deterministic,
@@ -846,4 +847,127 @@ fn test_ct_gauss_jordan_refinement_on_decaps_systems() {
         solves += 2;
     }
     eprintln!("decaps systems: {solves} solves (TOY + BiVine-KEM-128), {honest_ok}/40 TOY honest solvable");
+}
+
+// ============================================================================
+// FO accept/reject decision of `decaps_core` (`fo_decide`, `fo_output`)
+// ============================================================================
+
+fn hooks(bits: u8) -> CoreFaults {
+    CoreFaults {
+        fo_a_loop_abort: false,
+        fo_b_post_flip: bits & 1 != 0,
+        pre_b_flip: bits & 2 != 0,
+        any_flip: bits & 4 != 0,
+        sel_flip: bits & 8 != 0,
+    }
+}
+
+/// Compare `fo_decide_verified` with `bivine_kem::decaps_core::fo_decide`; returns the Rust result.
+#[allow(clippy::too_many_arguments)]
+fn check_fo_decide(pre: [u8; 4], fo: [u8; 4], cnt: [usize; 4], n: usize, tok: u8, f: CoreFaults) -> FoDecision {
+    let rust = fo_decide(pre[0], pre[1], pre[2], pre[3], fo[0], fo[1], fo[2], fo[3], cnt[0], cnt[1], cnt[2], cnt[3], n, tok, f);
+    let (ok1, (any_ok, (nany, (fm, fm2)))) = fo_decide_verified(
+        pre[0], pre[1], pre[2], pre[3], fo[0], fo[1], fo[2], fo[3], cnt[0], cnt[1], cnt[2], cnt[3], n, tok,
+        f.fo_b_post_flip, f.pre_b_flip, f.any_flip,
+    );
+    let lean = FoDecision { ok1, any_ok, nany, fault_mask: fm, fault_mask2: fm2 };
+    assert_eq!(lean, rust, "fo_decide differs: pre={pre:?} fo={fo:?} cnt={cnt:?} n={n} tok={tok}");
+    rust
+}
+
+/// Compare `fo_output_verified` with `bivine_kem::decaps_core::fo_output`; returns `(ss, fault)`.
+fn check_fo_output(ss_ok: &[u8; 32], ss_rej: &[u8; 32], d: &FoDecision, f: CoreFaults) -> ([u8; 32], bool) {
+    let rust = fo_output(ss_ok, ss_rej, d, f);
+    let (lean_ss, lean_fault) =
+        fo_output_verified(ss_ok, ss_rej, d.any_ok, d.nany, d.fault_mask, d.fault_mask2, f.sel_flip);
+    assert_eq!(lean_ss, rust.ss.to_vec(), "fo_output ss differs: {d:?}");
+    assert_eq!(lean_fault, rust.fault, "fo_output fault differs: {d:?}");
+    (rust.ss, rust.fault)
+}
+
+#[test]
+fn test_fo_decision_refinement() {
+    let mut rng = Rng(0x510E_527F_ADE6_82D1);
+    let mut ss_ok = [0u8; 32];
+    let mut ss_rej = [0u8; 32];
+    ss_ok.iter_mut().for_each(|b| *b = rng.next_u64() as u8);
+    ss_rej.iter_mut().for_each(|b| *b = rng.next_u64() as u8);
+    let n = 30usize;
+
+    // 1. Every mask input (2^8), counter pattern, tok_bad value and hook combination (2^4).
+    let mut cases = 0usize;
+    for bits in 0u16..256 {
+        let m = |k: u16| if bits >> k & 1 == 1 { 0xFFu8 } else { 0x00 };
+        let pre = [m(0), m(1), m(2), m(3)];
+        let fo = [m(4), m(5), m(6), m(7)];
+        for cnt in [[n, n, n, n], [0, n, n, n], [n, n, n, n + 1], [n, 7, n, n]] {
+            for tok in [0x00u8, 0xFF, 0x01] {
+                for h in 0u8..16 {
+                    let f = hooks(h);
+                    let d = check_fo_decide(pre, fo, cnt, n, tok, f);
+                    let (ss, fault) = check_fo_output(&ss_ok, &ss_rej, &d, f);
+                    cases += 1;
+                    // Independent checks against the Lean theorems.
+                    let honest = pre[0] == pre[2] && pre[1] == pre[3] && fo[0] == fo[1] && fo[2] == fo[3];
+                    let accept = (pre[0] & fo[0]) | (pre[1] & fo[2]) == 0xFF;
+                    if tok != 0 {
+                        // foCombine_tokBad_rejects
+                        assert_eq!((ss, fault), (ss_rej, true));
+                    } else if honest && cnt == [n; 4] && h == 0 {
+                        // foCombine_correct
+                        assert_eq!((ss, fault), (if accept { ss_ok } else { ss_rej }, false));
+                    } else if honest && cnt == [n; 4] && h.count_ones() == 1 {
+                        // foCombine_hooks_detected
+                        assert_eq!((ss, fault), (ss_rej, true));
+                    }
+                    if honest && !accept {
+                        // foCombineF_single_fault_rejects / foCombineF_offcone_faults_reject
+                        // (the hooks `fo_b_post_flip` and `pre_b_flip` lie outside the selector cone)
+                        if h & 0b1100 == 0 || h.count_ones() == 1 {
+                            assert_eq!(ss, ss_rej);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Arbitrary (non-mask) bytes everywhere, random counters and hooks: bit-exact agreement.
+    for _ in 0..200_000 {
+        let r = rng.next_u64();
+        let pre = [r as u8, (r >> 8) as u8, (r >> 16) as u8, (r >> 24) as u8];
+        let fo = [(r >> 32) as u8, (r >> 40) as u8, (r >> 48) as u8, (r >> 56) as u8];
+        let r2 = rng.next_u64();
+        let pick = |k: u64| if (r2 >> k) & 3 == 0 { (r2 >> (k + 8)) as usize & 63 } else { n };
+        let cnt = [pick(0), pick(2), pick(4), pick(6)];
+        let tok = if (r2 >> 20) & 3 == 0 { (r2 >> 24) as u8 } else { 0 };
+        let f = hooks((r2 >> 32) as u8 & 15);
+        let d = check_fo_decide(pre, fo, cnt, n, tok, f);
+        check_fo_output(&ss_ok, &ss_rej, &d, f);
+        // fo_output on arbitrary selector / mask bytes too.
+        let r3 = rng.next_u64();
+        let d2 = FoDecision {
+            ok1: r3 as u8,
+            any_ok: (r3 >> 8) as u8,
+            nany: (r3 >> 16) as u8,
+            fault_mask: if (r3 >> 24) & 1 == 0 { 0 } else { (r3 >> 32) as u8 },
+            fault_mask2: if (r3 >> 25) & 1 == 0 { 0 } else { (r3 >> 40) as u8 },
+        };
+        check_fo_output(&ss_ok, &ss_rej, &d2, hooks((r3 >> 48) as u8 & 8));
+        cases += 2;
+    }
+    // ss_ok == ss_rej in one byte only and fully equal: the mux check sees no disagreement.
+    let mut near = ss_rej;
+    near[31] ^= 0x10;
+    for (ok, rej) in [(near, ss_rej), (ss_rej, ss_rej)] {
+        for a in [0x00u8, 0xFF, 0x0F, 0x10] {
+            for f in [hooks(0), hooks(8)] {
+                let d = FoDecision { ok1: a, any_ok: a, nany: !a, fault_mask: 0, fault_mask2: 0 };
+                check_fo_output(&ok, &rej, &d, f);
+                cases += 1;
+            }
+        }
+    }
+    eprintln!("fo_decide / fo_output: {cases} Rust vs Lean comparisons");
 }

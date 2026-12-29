@@ -1,7 +1,8 @@
 //! Whole-function Rust <-> Lean 4.36.0 refinement of the constant-time Gauss–Jordan kernels
-//! of `bivine_kem::linalg::Matrix` (`inlean::lean!`).
+//! of `bivine_kem::linalg::Matrix` and of the FO accept/reject decision of
+//! `bivine_kem::decaps_core` (`inlean::lean!`), plus a decapsulation composition theorem.
 //!
-//! Two exported functions (33 verified functions in this crate in total):
+//! Four exported functions (35 verified functions in this crate in total):
 //!
 //! * [`ct_right_nullspace_fixed_verified`] mirrors `Matrix::ct_right_nullspace_fixed`: the
 //!   fixed-schedule RREF with one-hot pivot rows (`ct_select_into` gather, `ct_elim_or_write`
@@ -10,15 +11,23 @@
 //! * [`ct_solve_unique_verified`] mirrors `Matrix::ct_solve_unique`: augmented `[A | b]`,
 //!   masked row-swap pivot search (`ct_cswap_rows`), row normalization, `ct_row_elim` over the
 //!   active columns, the consistency check on rows `cols..rows`, flag `full_rank & consistent`.
+//! * [`fo_decide_verified`] mirrors `decaps_core::fo_decide` (Step 7): accept selector
+//!   `any_ok`, independent reject selector `nany` from the check-B copies, the duplicate and
+//!   loop-counter syndrome, `tok_bad`, and the two independently evaluated fault masks; the
+//!   `fo_b_post_flip`, `pre_b_flip` and `any_flip` test hooks are Boolean inputs.
+//! * [`fo_output_verified`] mirrors `decaps_core::fo_output` (Step 8): the dual output mux
+//!   (`out` driven by `any_ok`, `out_b` by `nany`), the mux comparison, the two-stage
+//!   infective fallback to `ss_rej`, and the fault flag; `sel_flip` is a Boolean input.
 //!
 //! The row-elimination lanes model the SIMD kernels exactly: lanes in the 16-wide chunks
 //! compute `barrett_u16(d + (-f) * p)` (NEON/AVX2), the tail computes `d - f * p`; the theorem
 //! `gjSimdElim_eq_scalar` proves both agree on canonical inputs. `tests/equivalence.rs` checks
-//! both functions bit-for-bit against `bivine_kem` (random, rank-deficient, zero and real decaps
-//! systems).
+//! all four functions bit-for-bit against `bivine_kem` (random, rank-deficient, zero and real
+//! decaps systems; every mask/counter/`tok_bad`/hook combination and random bytes for the FO
+//! decision).
 //!
 //! Proved in Lean (checked whenever the block is compiled; no `sorry`, only the standard axioms
-//! `propext`, `Classical.choice`, `Quot.sound`):
+//! `propext`, `Classical.choice`, `Quot.sound`; no `native_decide` or `bv_decide`):
 //!
 //! * `ctRightNullspaceFixed_kernel`: for a canonical (`< 251`) row-major `rows × cols` input
 //!   of size `rows * cols`, the result holds exactly `t` vectors, each with `cols` canonical
@@ -29,10 +38,52 @@
 //!   entries, the flag is `0x00`/`0xFF`, and flag `0xFF` implies
 //!   `Σ_j a[i*cols+j] * x[j] ≡ b[i] mod 251` for every row `i < rows`.
 //!
-//! Not proved: completeness (that the flag is `0xFF` whenever a kernel vector, or a unique
-//! solution, exists), the kernel basis property (linear independence / spanning) of the `t`
-//! vectors, and the Rust side of the refinement, which is covered by the differential tests,
-//! not by a proof.
+//! FO decision (`foCombine` = `foDecide` followed by `foOutput`; `foCombineF` is the same
+//! dataflow with an arbitrary function applied to each of its 24 internal wires, to each of the
+//! 5 loop counters, and to the mux comparison result; the identity everywhere is `foCombine`):
+//!
+//! * `foCombine_eq_model`: `foCombineF` with the four test hooks as wire faults is `foCombine`.
+//! * `foCombine_correct`: no fault, mask-valued inputs (`0x00`/`0xFF`), duplicated copies equal,
+//!   counters `n`, `tok_bad = 0`: the output is `ss_ok` iff
+//!   `(pre1 ∧ fo1) ∨ (pre2 ∧ fo2)`, otherwise `ss_rej`, and the fault flag is clear.
+//! * `foCombineF_single_fault_rejects`: if the honest decision is reject
+//!   (`(pre1 & fo1) | (pre2 & fo2) = 0`, any byte values), then any single fault — any function
+//!   on any one wire (including either fault mask forced to 0), counter or the mux comparison —
+//!   outputs `ss_rej`; `ss_ok` is never released.
+//! * `foCombineF_offcone_faults_reject`: the same for any number of simultaneous faults outside
+//!   the selector cone (`pre1a pre2a fo1 fo2 ok1 ok2 any_ok sel`), with the reject-path copies,
+//!   counters and `tok_bad` arbitrary.
+//! * `foCombineF_cone_and_mask_faults_reject`: one selector-cone fault plus one arbitrary fault
+//!   on any of the four fault masks still outputs `ss_rej`.
+//! * `foCombine_tokBad_rejects`, `foCombineF_tokBad_rejects`,
+//!   `foCombineF_tokBad_single_fault_rejects`: `tok_bad ≠ 0` yields `(ss_rej, true)` for all
+//!   inputs and hook settings, and stays `ss_rej` under any single fault.
+//! * `foCombine_hooks_detected`: on mask-valued honest inputs each `CoreFaults` hook alone
+//!   (`fo_a_loop_abort` as `fo1 := 0xFF, c1a := 0` with `n ≠ 0`, `fo_b_post_flip`,
+//!   `pre_b_flip`, `any_flip`, and `sel_flip` when `ss_ok ≠ ss_rej`) yields `(ss_rej, true)`.
+//!
+//! Decapsulation composition (`decapsTail`: the two kernel flags from `ctRightNullspaceFixed`,
+//! both `ctSolveUnique` solves, `e_hat = C - Σ x_i M_i`, the row-major and column-major FO
+//! checks against an abstract `E'(x)`, `foDecide`, the `r_hat` selection and `foOutput` with an
+//! abstract `ss(x)`):
+//!
+//! * `decChecks_spec`, `decCheck_accepts_honest`, `decCheck_sound`: both FO checks run `n`
+//!   iterations and agree; they return `0xFF` iff `E'(x) = e_hat` entrywise, i.e. for canonical
+//!   `C` iff `C = Σ x_i M_i + E'(x) (mod 251)`.
+//! * `decSolve_returns_r`: flag `0xFF` and uniqueness of the canonical solution imply the
+//!   solve returns `r` (from `ctSolveUnique_sound`).
+//! * `decapsTail_returns_key`: if `C` is an honest encapsulation of `r` and the right-kernel
+//!   branch yields the unique solution `r` (or the left-kernel branch does and `r` is the only
+//!   randomness encapsulating to `C`), decapsulation returns `(ss(r), false)`.
+//!
+//! Not proved: completeness of the Gauss–Jordan routines (that the flag is `0xFF` whenever a
+//! kernel vector, or a unique solution, exists; `decapsTail_returns_key` takes the flags and
+//! uniqueness as hypotheses), the kernel basis property of the `t` vectors, that the systems
+//! built in Steps 2-3 from the kernel vectors are satisfied by `r` (proved for the matrix model
+//! in `lean/`, not linked here), the SHAKE256 expansions (`E'`, `ss` are abstract functions),
+//! protection against two simultaneous faults inside the selector cone (for example `sel` and
+//! the mux comparison, or `any_ok` and `nany`), and the Rust side of the refinement, which is
+//! covered by the differential tests, not by a proof.
 
 inlean::lean!(r#"
 -- ============================================================================
@@ -2315,4 +2366,1301 @@ theorem ctSolveUnique_sound (a b : Array UInt8) (rows cols : UInt64)
     have h2 := congrArg Fin.val h1
     rw [toF_val _ (hbc i)] at h2
     simpa [toFN] using h2
+
+-- ############################################################################
+-- FO accept/reject decision of `decaps_core` (`fo_decide`, `fo_output`)
+-- ############################################################################
+-- ============================================================================
+-- Exported mirrors of the Rust functions
+-- ============================================================================
+/-- Rust `bivine_kem::decaps_core::fo_decide`: the redundant FO accept/reject decision.
+Inputs: accept-path precondition copies `pre1a, pre2a`, reject-path copies `pre1b, pre2b`,
+check-A results `fo1, fo2`, check-B results `fo1b, fo2b`, the four check-loop counters, the
+expected count `n`, `tok_bad`, and the `CoreFaults` hooks `fo_b_post_flip`, `pre_b_flip`,
+`any_flip`. Returns `(ok1, any_ok, nany, fault_mask, fault_mask2)`. `gjZeroMask` is
+`ct_u8_is_zero_mask`. -/
+@[export fo_decide_verified]
+def foDecide (pre1a pre2a pre1b pre2b fo1 fo1b fo2 fo2b : UInt8) (c1a c1b c2a c2b n : USize)
+    (tokBad : UInt8) (foBPostFlip preBFlip anyFlip : Bool) :
+    UInt8 × UInt8 × UInt8 × UInt8 × UInt8 :=
+  let fo1b := if foBPostFlip then fo1b ^^^ 255 else fo1b
+  let pre1b := if preBFlip then pre1b ^^^ 255 else pre1b
+  let ok1 := pre1a &&& fo1
+  let ok2 := pre2a &&& fo2
+  let anyOk := if anyFlip then (ok1 ||| ok2) ^^^ 255 else ok1 ||| ok2
+  let nok1 := ~~~(pre1b &&& fo1b)
+  let nok2 := ~~~(pre2b &&& fo2b)
+  let nany := nok1 &&& nok2
+  let cntBad := ((c1a != n) || (c1b != n) || (c2a != n) || (c2b != n)).toUInt8
+  let dupDiff := (fo1 ^^^ fo1b) ||| (fo2 ^^^ fo2b) ||| (pre1a ^^^ pre1b) ||| (pre2a ^^^ pre2b)
+  let fault := ~~~(anyOk ^^^ nany) ||| dupDiff ||| (0 - cntBad) ||| tokBad
+  let fm := ~~~(gjZeroMask fault)
+  let fm2 := ~~~(gjZeroMask (~~~(anyOk ^^^ nany))) ||| ~~~(gjZeroMask dupDiff) |||
+    (0 - cntBad) ||| ~~~(gjZeroMask tokBad)
+  (ok1, anyOk, nany, fm, fm2)
+
+/-- `for i in 0..32 { out[i] = f(a[i], b[i]) }` over `[u8; 32]`. -/
+@[specialize] private def foMap32 (f : UInt8 → UInt8 → UInt8) (a b : Array UInt8) (i : Nat)
+    (out : Array UInt8) : Array UInt8 :=
+  if _ : i < 32 then foMap32 f a b (i + 1) (out.push (f (a.getD i 0) (b.getD i 0))) else out
+termination_by 32 - i
+
+/-- The difference accumulator of `ct_eq_32`: `d |= a[i] ^ b[i]` for `i in 0..32`. -/
+private def foDiff32 (a b : Array UInt8) (i : Nat) (d : UInt8) : UInt8 :=
+  if _ : i < 32 then foDiff32 a b (i + 1) (d ||| (a.getD i 0 ^^^ b.getD i 0)) else d
+termination_by 32 - i
+
+/-- Rust `bivine_kem::decaps_core::fo_output`: the redundant dual mux (`out` driven by the
+accept selector, `out_b` by the independent reject selector), the mux comparison, both fault
+masks and the infective fallback to `ss_rej`, with the `sel_flip` hook. Returns
+`(ss, fault)`. -/
+@[export fo_output_verified]
+def foOutput (ssOk ssRej : Array UInt8) (anyOk nany fm fm2 : UInt8) (selFlip : Bool) :
+    Array UInt8 × Bool :=
+  let sel := if selFlip then anyOk ^^^ 255 else anyOk
+  let nsel := nany
+  let out := foMap32 (fun o r => (o &&& sel) ||| (r &&& ~~~sel)) ssOk ssRej 0 #[]
+  let outB := foMap32 (fun r o => (r &&& nsel) ||| (o &&& ~~~nsel)) ssRej ssOk 0 #[]
+  let muxBad := !(foDiff32 out outB 0 0 == 0)
+  let fmP := fm ||| (0 - muxBad.toUInt8)
+  let fm2P := fm2 ||| (0 - muxBad.toUInt8)
+  let res := foMap32 (fun o r =>
+    (((o &&& ~~~fmP) ||| (r &&& fmP)) &&& ~~~fm2P) ||| (r &&& fm2P)) out ssRej 0 #[]
+  (res, (fmP ||| fm2P) != 0)
+
+/-- `fo_decide` followed by `fo_output`, as `decaps_core` runs them (there `ss_ok` is hashed
+in between from the `r_hat` that `ok1` selects; here it is an argument). Hooks:
+`fo_b_post_flip`, `pre_b_flip`, `any_flip`, `sel_flip`. -/
+def foCombine (pre1a pre2a pre1b pre2b fo1 fo1b fo2 fo2b : UInt8) (c1a c1b c2a c2b n : USize)
+    (tokBad : UInt8) (ssOk ssRej : Array UInt8) (foBPostFlip preBFlip anyFlip selFlip : Bool) :
+    Array UInt8 × Bool :=
+  let d := foDecide pre1a pre2a pre1b pre2b fo1 fo1b fo2 fo2b c1a c1b c2a c2b n tokBad
+    foBPostFlip preBFlip anyFlip
+  foOutput ssOk ssRej d.2.1 d.2.2.1 d.2.2.2.1 d.2.2.2.2 selFlip
+
+-- ============================================================================
+-- Fault model: an arbitrary function applied to any wire of the combinator
+-- ============================================================================
+/-- The `u8` wires of the combinator (inputs, intermediates, selectors and fault masks).
+`syn` is `!(any_ok ^ nany)`; `fmPost`/`fm2Post` are the masks after the mux check. -/
+inductive FoWire where
+  | pre1a | pre2a | pre1b | pre2b | fo1 | fo1b | fo2 | fo2b
+  | ok1 | ok2 | anyOk | nok1 | nok2 | nany | cntBad | dupDiff | syn | fault | fm | fm2
+  | sel | nsel | fmPost | fm2Post
+  deriving DecidableEq
+
+/-- The `usize` wires: the four check-loop counters and the expected count `n_exp`. -/
+inductive FoCtr where
+  | c1a | c1b | c2a | c2b | nExp
+  deriving DecidableEq
+
+/-- A fault injection: a function applied to every wire (`id` = no fault), to every counter,
+and to the mux-comparison bit. A function can force a wire to a constant, flip bits, or
+compute anything from the honest value. -/
+structure FoInj where
+  w : FoWire → UInt8 → UInt8
+  c : FoCtr → USize → USize
+  mux : Bool → Bool
+
+/-- `fo_decide` with fault injection `j`. -/
+private def foDecideF (j : FoInj) (pre1a pre2a pre1b pre2b fo1 fo1b fo2 fo2b : UInt8)
+    (c1a c1b c2a c2b n : USize) (tokBad : UInt8) : UInt8 × UInt8 × UInt8 × UInt8 × UInt8 :=
+  let pre1a := j.w .pre1a pre1a
+  let pre2a := j.w .pre2a pre2a
+  let pre1b := j.w .pre1b pre1b
+  let pre2b := j.w .pre2b pre2b
+  let fo1 := j.w .fo1 fo1
+  let fo1b := j.w .fo1b fo1b
+  let fo2 := j.w .fo2 fo2
+  let fo2b := j.w .fo2b fo2b
+  let ok1 := j.w .ok1 (pre1a &&& fo1)
+  let ok2 := j.w .ok2 (pre2a &&& fo2)
+  let anyOk := j.w .anyOk (ok1 ||| ok2)
+  let nok1 := j.w .nok1 (~~~(pre1b &&& fo1b))
+  let nok2 := j.w .nok2 (~~~(pre2b &&& fo2b))
+  let nany := j.w .nany (nok1 &&& nok2)
+  let nE := j.c .nExp n
+  let cntBad := j.w .cntBad ((j.c .c1a c1a != nE) || (j.c .c1b c1b != nE) ||
+    (j.c .c2a c2a != nE) || (j.c .c2b c2b != nE)).toUInt8
+  let dupDiff := j.w .dupDiff
+    ((fo1 ^^^ fo1b) ||| (fo2 ^^^ fo2b) ||| (pre1a ^^^ pre1b) ||| (pre2a ^^^ pre2b))
+  let syn := j.w .syn (~~~(anyOk ^^^ nany))
+  let fault := j.w .fault (syn ||| dupDiff ||| (0 - cntBad) ||| tokBad)
+  let fm := j.w .fm (~~~(gjZeroMask fault))
+  let fm2 := j.w .fm2 (~~~(gjZeroMask syn) ||| ~~~(gjZeroMask dupDiff) |||
+    (0 - cntBad) ||| ~~~(gjZeroMask tokBad))
+  (ok1, anyOk, nany, fm, fm2)
+
+/-- `fo_output` with fault injection `j`. -/
+private def foOutputF (j : FoInj) (ssOk ssRej : Array UInt8) (anyOk nany fm fm2 : UInt8) :
+    Array UInt8 × Bool :=
+  let sel := j.w .sel anyOk
+  let nsel := j.w .nsel nany
+  let out := foMap32 (fun o r => (o &&& sel) ||| (r &&& ~~~sel)) ssOk ssRej 0 #[]
+  let outB := foMap32 (fun r o => (r &&& nsel) ||| (o &&& ~~~nsel)) ssRej ssOk 0 #[]
+  let muxBad := j.mux (!(foDiff32 out outB 0 0 == 0))
+  let fmP := j.w .fmPost (fm ||| (0 - muxBad.toUInt8))
+  let fm2P := j.w .fm2Post (fm2 ||| (0 - muxBad.toUInt8))
+  let res := foMap32 (fun o r =>
+    (((o &&& ~~~fmP) ||| (r &&& fmP)) &&& ~~~fm2P) ||| (r &&& fm2P)) out ssRej 0 #[]
+  (res, (fmP ||| fm2P) != 0)
+
+/-- The combinator under fault injection `j`. -/
+def foCombineF (j : FoInj) (pre1a pre2a pre1b pre2b fo1 fo1b fo2 fo2b : UInt8)
+    (c1a c1b c2a c2b n : USize) (tokBad : UInt8) (ssOk ssRej : Array UInt8) :
+    Array UInt8 × Bool :=
+  let d := foDecideF j pre1a pre2a pre1b pre2b fo1 fo1b fo2 fo2b c1a c1b c2a c2b n tokBad
+  foOutputF j ssOk ssRej d.2.1 d.2.2.1 d.2.2.2.1 d.2.2.2.2
+
+/-- No fault. -/
+def FoInj.none : FoInj := ⟨fun _ => id, fun _ => id, id⟩
+
+/-- The four `CoreFaults` hooks that act inside the combinator, as an injection. -/
+def FoInj.hooks (foBPostFlip preBFlip anyFlip selFlip : Bool) : FoInj :=
+  ⟨fun l => match l with
+    | .fo1b => if foBPostFlip then (· ^^^ 255) else id
+    | .pre1b => if preBFlip then (· ^^^ 255) else id
+    | .anyOk => if anyFlip then (· ^^^ 255) else id
+    | .sel => if selFlip then (· ^^^ 255) else id
+    | _ => id,
+   fun _ => id, id⟩
+
+/-- A single fault: one wire, one counter, or the mux-comparison bit, under an arbitrary
+function. -/
+inductive FoFault where
+  | wire (l : FoWire) (g : UInt8 → UInt8)
+  | ctr (l : FoCtr) (g : USize → USize)
+  | mux (g : Bool → Bool)
+
+def FoFault.inj : FoFault → FoInj
+  | .wire l g => ⟨fun l' => if l' = l then g else id, fun _ => id, id⟩
+  | .ctr l g => ⟨fun _ => id, fun l' => if l' = l then g else id, id⟩
+  | .mux g => ⟨fun _ => id, fun _ => id, g⟩
+
+/-- The selector cone: the wires that `sel` (and so `out`) depends on. -/
+def FoWire.inSelCone : FoWire → Bool
+  | .pre1a | .pre2a | .fo1 | .fo2 | .ok1 | .ok2 | .anyOk | .sel => true
+  | _ => false
+
+/-- The fault masks, before and after the mux check. -/
+def FoWire.isMask : FoWire → Bool
+  | .fm | .fm2 | .fmPost | .fm2Post => true
+  | _ => false
+
+-- ============================================================================
+-- Byte and array lemmas
+-- ============================================================================
+private theorem fo_not_0 : ~~~(0 : UInt8) = 255 := by decide
+private theorem fo_not_255 : ~~~(255 : UInt8) = 0 := by decide
+private theorem fo_or_255 : ∀ x : UInt8, x ||| 255 = 255 := by decide
+private theorem fo_255_or : ∀ x : UInt8, 255 ||| x = 255 := by decide
+private theorem fo_255_and : ∀ x : UInt8, 255 &&& x = x := by decide
+private theorem fo_0_and : ∀ x : UInt8, 0 &&& x = 0 := by decide
+private theorem fo_not_xor_255 : ∀ x : UInt8, ~~~(x ^^^ 255) = x := by decide
+private theorem fo_zm_ne (x : UInt8) (h : x ≠ 0) : ~~~(gjZeroMask x) = 255 := by
+  rw [gjZeroMask_eq, show (x == 0) = false from beq_false_of_ne h]; decide
+private theorem fo_zm_0 : ~~~(gjZeroMask 0) = 0 := by decide
+private theorem fo_flag_l (x : UInt8) : ((255 : UInt8) ||| x != 0) = true := by
+  rw [fo_255_or]; decide
+private theorem fo_flag_r (x : UInt8) : (x ||| (255 : UInt8) != 0) = true := by
+  rw [fo_or_255]; decide
+private theorem fo_sub_true : (0 : UInt8) - true.toUInt8 = 255 := by decide
+private theorem fo_sub_false : (0 : UInt8) - false.toUInt8 = 0 := by decide
+
+private theorem fo_zero_bit (k : Nat) (hk : k < 8) : (0 : UInt8).toBitVec[k] = false := by
+  revert k; decide
+
+private theorem fo_bit_or_eq_zero (x y : UInt8) : (x ||| y) = 0 ↔ x = 0 ∧ y = 0 := by
+  constructor
+  · intro hxy
+    constructor
+    · apply UInt8.eq_of_toBitVec_eq; apply BitVec.eq_of_getElem_eq; intro k hk
+      have h := congrArg (fun z : UInt8 => z.toBitVec[k]) hxy
+      simp only [UInt8.toBitVec_or, BitVec.getElem_or] at h
+      rw [fo_zero_bit k hk] at h ⊢
+      revert h; cases x.toBitVec[k] <;> cases y.toBitVec[k] <;> decide
+    · apply UInt8.eq_of_toBitVec_eq; apply BitVec.eq_of_getElem_eq; intro k hk
+      have h := congrArg (fun z : UInt8 => z.toBitVec[k]) hxy
+      simp only [UInt8.toBitVec_or, BitVec.getElem_or] at h
+      rw [fo_zero_bit k hk] at h ⊢
+      revert h; cases x.toBitVec[k] <;> cases y.toBitVec[k] <;> decide
+  · rintro ⟨rfl, rfl⟩; decide
+
+private theorem fo_or_ne_l (x y : UInt8) (h : x ≠ 0) : (x ||| y) ≠ 0 :=
+  fun h0 => h ((fo_bit_or_eq_zero x y).mp h0).1
+private theorem fo_or_ne_r (x y : UInt8) (h : y ≠ 0) : (x ||| y) ≠ 0 :=
+  fun h0 => h ((fo_bit_or_eq_zero x y).mp h0).2
+
+private theorem fo_xor_eq_zero (x y : UInt8) : (x ^^^ y) = 0 ↔ x = y := by
+  constructor
+  · intro h
+    have := congrArg (· ^^^ y) h
+    simp only [UInt8.xor_assoc, UInt8.xor_self, UInt8.xor_zero, UInt8.zero_xor] at this
+    exact this
+  · rintro rfl; exact UInt8.xor_self
+
+/-- The final infective mux leaves `r` unchanged whenever its input already is `r`. -/
+private theorem fo_final_rej (r a b : UInt8) :
+    (((r &&& ~~~a) ||| (r &&& a)) &&& ~~~b) ||| (r &&& b) = r := by
+  apply UInt8.eq_of_toBitVec_eq; apply BitVec.eq_of_getElem_eq; intro k hk
+  simp only [UInt8.toBitVec_or, UInt8.toBitVec_and, UInt8.toBitVec_not,
+    BitVec.getElem_or, BitVec.getElem_and, BitVec.getElem_not]
+  cases r.toBitVec[k] <;> cases a.toBitVec[k] <;> cases b.toBitVec[k] <;> rfl
+
+private theorem fo_split (r b : UInt8) : (r &&& ~~~b) ||| (r &&& b) = r := by
+  apply UInt8.eq_of_toBitVec_eq; apply BitVec.eq_of_getElem_eq; intro k hk
+  simp only [UInt8.toBitVec_or, UInt8.toBitVec_and, UInt8.toBitVec_not,
+    BitVec.getElem_or, BitVec.getElem_and, BitVec.getElem_not]
+  cases r.toBitVec[k] <;> cases b.toBitVec[k] <;> rfl
+
+/-- With the first mask `0xFF` the final infective mux outputs `r`. -/
+private theorem fo_final_fm (o r b : UInt8) :
+    (((o &&& ~~~(255 : UInt8)) ||| (r &&& 255)) &&& ~~~b) ||| (r &&& b) = r := by
+  rw [fo_not_255, u8_and_0, u8_and_255, UInt8.zero_or, fo_split]
+
+/-- With the second mask `0xFF` the final infective mux outputs `r`. -/
+private theorem fo_final_fm2 (o r a : UInt8) :
+    (((o &&& ~~~a) ||| (r &&& a)) &&& ~~~(255 : UInt8)) ||| (r &&& 255) = r := by
+  rw [fo_not_255, u8_and_0, u8_and_255, UInt8.zero_or]
+
+/-- With both masks `0x00` the final infective mux is the identity. -/
+private theorem fo_final_00 (o r : UInt8) :
+    (((o &&& ~~~(0 : UInt8)) ||| (r &&& 0)) &&& ~~~(0 : UInt8)) ||| (r &&& 0) = o := by
+  rw [fo_not_0, u8_and_0, u8_and_255, u8_or_0, u8_and_255, u8_or_0]
+
+private theorem fo_mux_0 (o r : UInt8) : (o &&& 0) ||| (r &&& ~~~(0 : UInt8)) = r := by
+  rw [fo_not_0, u8_and_0, u8_and_255, UInt8.zero_or]
+private theorem fo_mux_255 (o r : UInt8) : (o &&& 255) ||| (r &&& ~~~(255 : UInt8)) = o := by
+  rw [fo_not_255, u8_and_0, u8_and_255, u8_or_0]
+
+private theorem foMap32_spec (f : UInt8 → UInt8 → UInt8) (a b : Array UInt8) (i : Nat)
+    (out : Array UInt8) (hi : out.size = i) (hle : i ≤ 32) :
+    (foMap32 f a b i out).size = 32 ∧ ∀ j, (foMap32 f a b i out).getD j 0 =
+      if j < i then out.getD j 0 else if j < 32 then f (a.getD j 0) (b.getD j 0) else 0 := by
+  unfold foMap32
+  split
+  · rename_i h
+    have ih := foMap32_spec f a b (i + 1) (out.push (f (a.getD i 0) (b.getD i 0)))
+      (by simp [hi]) (by omega)
+    refine ⟨ih.1, fun j => ?_⟩
+    rw [ih.2 j, getD_push, hi]
+    by_cases h1 : j < i
+    · have : j < i + 1 := by omega
+      simp [h1, this]
+    · by_cases h2 : j = i
+      · subst h2; simp [h]
+      · have : ¬ j < i + 1 := by omega
+        simp [h1, this]
+  · rename_i h
+    have hi32 : i = 32 := by omega
+    refine ⟨by omega, fun j => ?_⟩
+    by_cases h1 : j < i
+    · simp [h1]
+    · have h2 : ¬ j < 32 := by omega
+      simp only [h1, h2, ite_false]
+      unfold Array.getD; rw [dite_eq_right (by intro h3; omega)]
+termination_by 32 - i
+
+private theorem foMap32_size (f : UInt8 → UInt8 → UInt8) (a b : Array UInt8) :
+    (foMap32 f a b 0 #[]).size = 32 :=
+  (foMap32_spec f a b 0 #[] rfl (by omega)).1
+
+private theorem foMap32_getD (f : UInt8 → UInt8 → UInt8) (a b : Array UInt8) (j : Nat) :
+    (foMap32 f a b 0 #[]).getD j 0 = if j < 32 then f (a.getD j 0) (b.getD j 0) else 0 := by
+  rw [(foMap32_spec f a b 0 #[] rfl (by omega)).2 j]; simp
+
+private theorem foMap32_at (f : UInt8 → UInt8 → UInt8) (a b : Array UInt8) (j : Nat)
+    (hj : j < 32) : (foMap32 f a b 0 #[]).getD j 0 = f (a.getD j 0) (b.getD j 0) := by
+  rw [foMap32_getD]; simp [hj]
+
+private theorem foDiff32_zero_iff (a b : Array UInt8) (i : Nat) (d : UInt8) :
+    foDiff32 a b i d = 0 ↔ d = 0 ∧ ∀ j, i ≤ j → j < 32 → a.getD j 0 = b.getD j 0 := by
+  unfold foDiff32
+  split
+  · rename_i h
+    rw [foDiff32_zero_iff a b (i + 1), fo_bit_or_eq_zero, fo_xor_eq_zero]
+    constructor
+    · rintro ⟨⟨hd, hi⟩, hrest⟩
+      refine ⟨hd, fun j hj1 hj2 => ?_⟩
+      by_cases heq : j = i
+      · subst heq; exact hi
+      · exact hrest j (by omega) hj2
+    · rintro ⟨hd, hall⟩
+      exact ⟨⟨hd, hall i (Nat.le_refl _) h⟩, fun j hj1 hj2 => hall j (by omega) hj2⟩
+  · rename_i h
+    constructor
+    · intro hd; exact ⟨hd, fun j hj1 hj2 => by omega⟩
+    · rintro ⟨hd, _⟩; exact hd
+termination_by 32 - i
+
+private theorem fo_arr_ext (x y : Array UInt8) (hs : x.size = y.size)
+    (h : ∀ j, x.getD j 0 = y.getD j 0) : x = y := by
+  apply Array.ext hs
+  intro i h1 h2
+  have := h i
+  simp only [Array.getD, h1, h2, ↓reduceDIte] at this
+  exact this
+
+private theorem fo_getD_ge (x : Array UInt8) (j : Nat) (h : x.size ≤ j) : x.getD j 0 = 0 := by
+  unfold Array.getD; rw [dite_eq_right (by intro h3; omega)]
+
+/-- The final infective mux applied to `out` and `ssRej` gives `ssRej` when every byte of
+`out` that is not already the `ssRej` byte is covered by a byte function `F` that returns
+`r`. Stated per byte: `F (out j) (rej j) = rej j`. -/
+private theorem fo_res_eq_rej (F : UInt8 → UInt8 → UInt8) (out ssRej : Array UInt8)
+    (hrej : ssRej.size = 32) (h : ∀ j, j < 32 → F (out.getD j 0) (ssRej.getD j 0) = ssRej.getD j 0) :
+    foMap32 F out ssRej 0 #[] = ssRej := by
+  apply fo_arr_ext _ _ (by rw [foMap32_size, hrej])
+  intro j
+  rw [foMap32_getD]
+  split
+  · rename_i hj; exact h j hj
+  · rename_i hj; rw [fo_getD_ge _ _ (by omega)]
+
+-- ============================================================================
+-- `fo_output` lemmas (under any fault injection)
+-- ============================================================================
+/-- Accept-mux selector `0`: `fo_output` returns `ss_rej`, whatever else is faulted (the reject
+mux, the mux check and both masks may be arbitrary). -/
+private theorem foOutputF_sel0 (j : FoInj) (ssOk ssRej : Array UInt8) (anyOk nany fm fm2 : UInt8)
+    (hrej : ssRej.size = 32) (hsel : j.w .sel anyOk = 0) :
+    (foOutputF j ssOk ssRej anyOk nany fm fm2).1 = ssRej := by
+  unfold foOutputF
+  dsimp only
+  simp only [hsel]
+  apply fo_res_eq_rej _ _ _ hrej
+  intro i hi
+  rw [foMap32_at _ _ _ _ hi, fo_mux_0]
+  exact fo_final_rej _ _ _
+
+/-- First fault mask `0xFF` (and its post-mux copy not faulted): `(ss_rej, true)`. -/
+private theorem foOutputF_fm (j : FoInj) (ssOk ssRej : Array UInt8) (anyOk nany fm2 : UInt8)
+    (hrej : ssRej.size = 32) (hP : ∀ x, j.w .fmPost x = x) :
+    foOutputF j ssOk ssRej anyOk nany 255 fm2 = (ssRej, true) := by
+  unfold foOutputF
+  dsimp only
+  simp only [hP, fo_255_or]
+  refine Prod.ext (fo_res_eq_rej _ _ _ hrej (fun i _ => fo_final_fm _ _ _)) ?_
+  rfl
+
+/-- Second fault mask `0xFF` (and its post-mux copy not faulted): `(ss_rej, true)`. -/
+private theorem foOutputF_fm2 (j : FoInj) (ssOk ssRej : Array UInt8) (anyOk nany fm : UInt8)
+    (hrej : ssRej.size = 32) (hP : ∀ x, j.w .fm2Post x = x) :
+    foOutputF j ssOk ssRej anyOk nany fm 255 = (ssRej, true) := by
+  unfold foOutputF
+  dsimp only
+  simp only [hP, fo_255_or]
+  refine Prod.ext (fo_res_eq_rej _ _ _ hrej (fun i _ => fo_final_fm2 _ _ _)) ?_
+  exact fo_flag_r _
+
+/-- Reject selector `0xFF` with the reject mux, the mux check and at least one post-mux mask
+unfaulted: `ss_rej` for every accept selector and every pair of incoming masks. -/
+private theorem foOutputF_nsel255 (j : FoInj) (ssOk ssRej : Array UInt8) (anyOk fm fm2 : UInt8)
+    (hrej : ssRej.size = 32) (hn : j.w .nsel 255 = 255) (hmux : ∀ b, j.mux b = b)
+    (hP : (∀ x, j.w .fmPost x = x) ∨ (∀ x, j.w .fm2Post x = x)) :
+    (foOutputF j ssOk ssRej anyOk 255 fm fm2).1 = ssRej := by
+  unfold foOutputF
+  dsimp only
+  simp only [hn, hmux]
+  generalize j.w .sel anyOk = s
+  have houtB : ∀ i, i < 32 →
+      (foMap32 (fun r o => (r &&& 255) ||| (o &&& ~~~(255 : UInt8))) ssRej ssOk 0 #[]).getD i 0 =
+        ssRej.getD i 0 := by
+    intro i hi; rw [foMap32_at _ _ _ _ hi, fo_mux_255]
+  by_cases hd : foDiff32 (foMap32 (fun o r => (o &&& s) ||| (r &&& ~~~s)) ssOk ssRej 0 #[])
+      (foMap32 (fun r o => (r &&& 255) ||| (o &&& ~~~(255 : UInt8))) ssRej ssOk 0 #[]) 0 0 = 0
+  · have heq := ((foDiff32_zero_iff _ _ 0 0).mp hd).2
+    apply fo_res_eq_rej _ _ _ hrej
+    intro i hi
+    rw [heq i (Nat.zero_le _) hi, houtB i hi]
+    exact fo_final_rej _ _ _
+  · rw [beq_false_of_ne hd, Bool.not_false, fo_sub_true, fo_or_255, fo_or_255]
+    apply fo_res_eq_rej _ _ _ hrej
+    intro i _
+    rcases hP with hP | hP
+    · rw [hP]; exact fo_final_fm _ _ _
+    · rw [hP]; exact fo_final_fm2 _ _ _
+
+/-- The two muxes disagree (mux check, both post-mux masks unfaulted): `(ss_rej, true)`. -/
+private theorem foOutputF_mux_bad (j : FoInj) (ssOk ssRej : Array UInt8) (anyOk nany fm fm2 : UInt8)
+    (hrej : ssRej.size = 32) (hmux : ∀ b, j.mux b = b) (hP : ∀ x, j.w .fmPost x = x)
+    (hd : foDiff32
+      (foMap32 (fun o r => (o &&& j.w .sel anyOk) ||| (r &&& ~~~(j.w .sel anyOk))) ssOk ssRej 0 #[])
+      (foMap32 (fun r o => (r &&& j.w .nsel nany) ||| (o &&& ~~~(j.w .nsel nany))) ssRej ssOk 0 #[])
+      0 0 ≠ 0) :
+    foOutputF j ssOk ssRej anyOk nany fm fm2 = (ssRej, true) := by
+  unfold foOutputF
+  dsimp only
+  simp only [hmux, hP]
+  rw [beq_false_of_ne hd, Bool.not_false, fo_sub_true, fo_or_255]
+  refine Prod.ext (fo_res_eq_rej _ _ _ hrej (fun i _ => fo_final_fm _ _ _)) ?_
+  exact fo_flag_l _
+
+-- ============================================================================
+-- `fo_decide` lemmas for an honest reject (`pre_i & fo_i = 0` for both branches)
+-- ============================================================================
+/-- The accept selector stays `0` when no wire of its cone is faulted. -/
+private theorem foDecideF_any0 (j : FoInj) (p1 p2 q1 q2 f1 g1 f2 g2 : UInt8)
+    (c1 c2 c3 c4 n : USize) (tok : UInt8)
+    (h1 : ∀ x, j.w .pre1a x = x) (h2 : ∀ x, j.w .pre2a x = x) (h3 : ∀ x, j.w .fo1 x = x)
+    (h4 : ∀ x, j.w .fo2 x = x) (h5 : ∀ x, j.w .ok1 x = x) (h6 : ∀ x, j.w .ok2 x = x)
+    (h7 : ∀ x, j.w .anyOk x = x) (hrej : (p1 &&& f1) ||| (p2 &&& f2) = 0) :
+    (foDecideF j p1 p2 q1 q2 f1 g1 f2 g2 c1 c2 c3 c4 n tok).2.1 = 0 := by
+  unfold foDecideF
+  dsimp only
+  simp only [h1, h2, h3, h4, h5, h6, h7]
+  exact hrej
+
+/-- The reject selector stays `0xFF` when no wire of its cone is faulted. -/
+private theorem foDecideF_nany255 (j : FoInj) (a1 a2 p1 p2 b1 f1 b2 f2 : UInt8)
+    (c1 c2 c3 c4 n : USize) (tok : UInt8)
+    (h1 : ∀ x, j.w .pre1b x = x) (h2 : ∀ x, j.w .pre2b x = x) (h3 : ∀ x, j.w .fo1b x = x)
+    (h4 : ∀ x, j.w .fo2b x = x) (h5 : ∀ x, j.w .nok1 x = x) (h6 : ∀ x, j.w .nok2 x = x)
+    (h7 : ∀ x, j.w .nany x = x) (hrej : (p1 &&& f1) ||| (p2 &&& f2) = 0) :
+    (foDecideF j a1 a2 p1 p2 b1 f1 b2 f2 c1 c2 c3 c4 n tok).2.2.1 = 255 := by
+  have hz := (fo_bit_or_eq_zero _ _).mp hrej
+  unfold foDecideF
+  dsimp only
+  simp only [h1, h2, h3, h4, h5, h6, h7, hz.1, hz.2, fo_not_0]
+  decide
+
+/-- Honest reject selector and unfaulted syndrome, fault word and first mask: a nonzero
+accept selector forces the first fault mask to `0xFF` (the selectors are no longer
+complementary). Holds for any faults on the accept cone, the counters, `dup_diff`,
+`cnt_bad` and `fault_mask2`. -/
+private theorem foDecideF_any_fm (j : FoInj) (a1 a2 p1 p2 b1 f1 b2 f2 : UInt8)
+    (c1 c2 c3 c4 n : USize) (tok : UInt8)
+    (h1 : ∀ x, j.w .pre1b x = x) (h2 : ∀ x, j.w .pre2b x = x) (h3 : ∀ x, j.w .fo1b x = x)
+    (h4 : ∀ x, j.w .fo2b x = x) (h5 : ∀ x, j.w .nok1 x = x) (h6 : ∀ x, j.w .nok2 x = x)
+    (h7 : ∀ x, j.w .nany x = x) (hs : ∀ x, j.w .syn x = x) (hf : ∀ x, j.w .fault x = x)
+    (hm : ∀ x, j.w .fm x = x) (hrej : (p1 &&& f1) ||| (p2 &&& f2) = 0) :
+    (foDecideF j a1 a2 p1 p2 b1 f1 b2 f2 c1 c2 c3 c4 n tok).2.1 = 0 ∨
+    (foDecideF j a1 a2 p1 p2 b1 f1 b2 f2 c1 c2 c3 c4 n tok).2.2.2.1 = 255 := by
+  have hz := (fo_bit_or_eq_zero _ _).mp hrej
+  unfold foDecideF
+  dsimp only
+  simp only [h1, h2, h3, h4, h5, h6, h7, hs, hf, hm, hz.1, hz.2, fo_not_0]
+  rw [show ((255 : UInt8) &&& 255) = 255 from rfl, fo_not_xor_255]
+  generalize j.w .anyOk (j.w .ok1 (j.w .pre1a a1 &&& j.w .fo1 b1) |||
+    j.w .ok2 (j.w .pre2a a2 &&& j.w .fo2 b2)) = A
+  by_cases hA : A = 0
+  · exact Or.inl hA
+  · exact Or.inr (fo_zm_ne _ (fo_or_ne_l _ _ (fo_or_ne_l _ _ (fo_or_ne_l _ _ hA))))
+
+/-- Same with the second fault mask: a nonzero accept selector forces `fault_mask2 = 0xFF`
+when the reject cone, the syndrome and `fault_mask2` are unfaulted. -/
+private theorem foDecideF_any_fm2 (j : FoInj) (a1 a2 p1 p2 b1 f1 b2 f2 : UInt8)
+    (c1 c2 c3 c4 n : USize) (tok : UInt8)
+    (h1 : ∀ x, j.w .pre1b x = x) (h2 : ∀ x, j.w .pre2b x = x) (h3 : ∀ x, j.w .fo1b x = x)
+    (h4 : ∀ x, j.w .fo2b x = x) (h5 : ∀ x, j.w .nok1 x = x) (h6 : ∀ x, j.w .nok2 x = x)
+    (h7 : ∀ x, j.w .nany x = x) (hs : ∀ x, j.w .syn x = x) (hm : ∀ x, j.w .fm2 x = x)
+    (hrej : (p1 &&& f1) ||| (p2 &&& f2) = 0) :
+    (foDecideF j a1 a2 p1 p2 b1 f1 b2 f2 c1 c2 c3 c4 n tok).2.1 = 0 ∨
+    (foDecideF j a1 a2 p1 p2 b1 f1 b2 f2 c1 c2 c3 c4 n tok).2.2.2.2 = 255 := by
+  have hz := (fo_bit_or_eq_zero _ _).mp hrej
+  unfold foDecideF
+  dsimp only
+  simp only [h1, h2, h3, h4, h5, h6, h7, hs, hm, hz.1, hz.2, fo_not_0]
+  rw [show ((255 : UInt8) &&& 255) = 255 from rfl, fo_not_xor_255]
+  generalize j.w .anyOk (j.w .ok1 (j.w .pre1a a1 &&& j.w .fo1 b1) |||
+    j.w .ok2 (j.w .pre2a a2 &&& j.w .fo2 b2)) = A
+  by_cases hA : A = 0
+  · exact Or.inl hA
+  · right; rw [fo_zm_ne _ hA, fo_255_or, fo_255_or, fo_255_or]
+
+-- ============================================================================
+-- Single-fault bookkeeping
+-- ============================================================================
+/-- The accept-selector cone: every wire that `any_ok` depends on. -/
+def FoWire.inAnyCone : FoWire → Bool
+  | .pre1a | .pre2a | .fo1 | .fo2 | .ok1 | .ok2 | .anyOk => true
+  | _ => false
+
+/-- The reject-selector cone: every wire that `nany` depends on. -/
+def FoWire.inNanyCone : FoWire → Bool
+  | .pre1b | .pre2b | .fo1b | .fo2b | .nok1 | .nok2 | .nany => true
+  | _ => false
+
+private theorem fo_ne_of_pred (P : FoWire → Bool) (L l : FoWire) (hL : P L = true)
+    (hl : P l = false) : l ≠ L := by
+  intro h; subst h; rw [hl] at hL; exact absurd hL (by decide)
+
+private theorem fo_wire_ne (L l : FoWire) (g : UInt8 → UInt8) (h : l ≠ L) (x : UInt8) :
+    (FoFault.wire L g).inj.w l x = x := by
+  simp [FoFault.inj, h]
+
+private theorem fo_wire_clean (L : FoWire) (g : UInt8 → UInt8) (P : FoWire → Bool)
+    (hL : P L = false) : ∀ l, P l = true → ∀ x, (FoFault.wire L g).inj.w l x = x := by
+  intro l hl x
+  exact fo_wire_ne L l g (Ne.symm (fo_ne_of_pred P l L hl hL)) x
+
+private theorem foDecideF_any0' (j : FoInj) (p1 p2 q1 q2 f1 g1 f2 g2 : UInt8)
+    (c1 c2 c3 c4 n : USize) (tok : UInt8)
+    (hc : ∀ l, l.inAnyCone = true → ∀ x, j.w l x = x) (hrej : (p1 &&& f1) ||| (p2 &&& f2) = 0) :
+    (foDecideF j p1 p2 q1 q2 f1 g1 f2 g2 c1 c2 c3 c4 n tok).2.1 = 0 :=
+  foDecideF_any0 j p1 p2 q1 q2 f1 g1 f2 g2 c1 c2 c3 c4 n tok (hc .pre1a rfl) (hc .pre2a rfl)
+    (hc .fo1 rfl) (hc .fo2 rfl) (hc .ok1 rfl) (hc .ok2 rfl) (hc .anyOk rfl) hrej
+
+private theorem foDecideF_nany255' (j : FoInj) (a1 a2 p1 p2 b1 f1 b2 f2 : UInt8)
+    (c1 c2 c3 c4 n : USize) (tok : UInt8)
+    (hc : ∀ l, l.inNanyCone = true → ∀ x, j.w l x = x) (hrej : (p1 &&& f1) ||| (p2 &&& f2) = 0) :
+    (foDecideF j a1 a2 p1 p2 b1 f1 b2 f2 c1 c2 c3 c4 n tok).2.2.1 = 255 :=
+  foDecideF_nany255 j a1 a2 p1 p2 b1 f1 b2 f2 c1 c2 c3 c4 n tok (hc .pre1b rfl) (hc .pre2b rfl)
+    (hc .fo1b rfl) (hc .fo2b rfl) (hc .nok1 rfl) (hc .nok2 rfl) (hc .nany rfl) hrej
+
+-- ============================================================================
+-- Main results of the FO decision combinator
+-- ============================================================================
+/-- **The exported functions are the fault model under the `CoreFaults` hooks.** -/
+theorem foCombine_eq_model (pre1a pre2a pre1b pre2b fo1 fo1b fo2 fo2b : UInt8)
+    (c1a c1b c2a c2b n : USize) (tokBad : UInt8) (ssOk ssRej : Array UInt8)
+    (fB pB aF sF : Bool) :
+    foCombine pre1a pre2a pre1b pre2b fo1 fo1b fo2 fo2b c1a c1b c2a c2b n tokBad ssOk ssRej
+      fB pB aF sF =
+    foCombineF (FoInj.hooks fB pB aF sF) pre1a pre2a pre1b pre2b fo1 fo1b fo2 fo2b
+      c1a c1b c2a c2b n tokBad ssOk ssRej := by
+  cases fB <;> cases pB <;> cases aF <;> cases sF <;> rfl
+
+/-- **Single-fault safety of the reject decision.** If the honest decision is reject
+(`(pre1 & fo1) | (pre2 & fo2) = 0`, the two copies of every duplicated input agree), then
+ANY single fault -- an arbitrary function applied to one of the 24 wires (inputs, both
+copies of every duplicated signal, `ok1`, `ok2`, `any_ok`, `nok1`, `nok2`, `nany`, `cnt_bad`,
+`dup_diff`, the syndrome, the fault word, both fault masks before and after the mux check,
+`sel`, `nsel`), to one of the five counters, or to the mux-check bit -- leaves the output at
+`ss_rej`. The counters, `n` and `tok_bad` are arbitrary. -/
+theorem foCombineF_single_fault_rejects (f : FoFault) (p1 p2 f1 f2 : UInt8)
+    (c1a c1b c2a c2b n : USize) (tok : UInt8) (ssOk ssRej : Array UInt8)
+    (hreject : (p1 &&& f1) ||| (p2 &&& f2) = 0) (hrej : ssRej.size = 32) :
+    (foCombineF f.inj p1 p2 p1 p2 f1 f1 f2 f2 c1a c1b c2a c2b n tok ssOk ssRej).1 = ssRej := by
+  unfold foCombineF
+  dsimp only
+  cases f with
+  | wire L g =>
+    by_cases hA : L.inAnyCone = true
+    · rcases foDecideF_any_fm (FoFault.wire L g).inj p1 p2 p1 p2 f1 f1 f2 f2 c1a c1b c2a c2b n tok
+        (fo_wire_ne L .pre1b g (fo_ne_of_pred _ _ _ hA rfl))
+        (fo_wire_ne L .pre2b g (fo_ne_of_pred _ _ _ hA rfl))
+        (fo_wire_ne L .fo1b g (fo_ne_of_pred _ _ _ hA rfl))
+        (fo_wire_ne L .fo2b g (fo_ne_of_pred _ _ _ hA rfl))
+        (fo_wire_ne L .nok1 g (fo_ne_of_pred _ _ _ hA rfl))
+        (fo_wire_ne L .nok2 g (fo_ne_of_pred _ _ _ hA rfl))
+        (fo_wire_ne L .nany g (fo_ne_of_pred _ _ _ hA rfl))
+        (fo_wire_ne L .syn g (fo_ne_of_pred _ _ _ hA rfl))
+        (fo_wire_ne L .fault g (fo_ne_of_pred _ _ _ hA rfl))
+        (fo_wire_ne L .fm g (fo_ne_of_pred _ _ _ hA rfl)) hreject with h | h
+      · rw [h]
+        exact foOutputF_sel0 _ _ _ _ _ _ _ hrej
+          (fo_wire_ne L .sel g (fo_ne_of_pred _ _ _ hA rfl) 0)
+      · rw [h, foOutputF_fm _ _ _ _ _ _ hrej (fo_wire_ne L .fmPost g (fo_ne_of_pred _ _ _ hA rfl))]
+    · have hA' : L.inAnyCone = false := by simpa using hA
+      rw [foDecideF_any0' _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ (fo_wire_clean L g _ hA') hreject]
+      by_cases hS : L = .sel
+      · subst hS
+        rw [foDecideF_nany255' _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ (fo_wire_clean _ g _ rfl) hreject]
+        exact foOutputF_nsel255 _ _ _ _ _ _ hrej (fo_wire_ne _ _ g (by decide) 255)
+          (fun _ => rfl) (Or.inl (fo_wire_ne _ _ g (by decide)))
+      · exact foOutputF_sel0 _ _ _ _ _ _ _ hrej (fo_wire_ne L .sel g (Ne.symm hS) 0)
+  | ctr L g =>
+    rw [foDecideF_any0' _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ (fun _ _ _ => rfl) hreject]
+    exact foOutputF_sel0 _ _ _ _ _ _ _ hrej rfl
+  | mux g =>
+    rw [foDecideF_any0' _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ (fun _ _ _ => rfl) hreject]
+    exact foOutputF_sel0 _ _ _ _ _ _ _ hrej rfl
+
+/-- `fo_output` as the fault model with only the `sel_flip` hook. -/
+private theorem foOutput_eq_F (ssOk ssRej : Array UInt8) (a b c d : UInt8) (s : Bool) :
+    foOutput ssOk ssRej a b c d s = foOutputF (FoInj.hooks false false false s) ssOk ssRej a b c d := by
+  cases s <;> rfl
+
+/-- Honest `fo_decide`: masks in, no fault, counters equal to `n`, `tok_bad = 0`. -/
+private theorem foDecide_honest (p1 p2 f1 f2 : UInt8) (n : USize)
+    (hp1 : p1 = 0 ∨ p1 = 255) (hp2 : p2 = 0 ∨ p2 = 255)
+    (hf1 : f1 = 0 ∨ f1 = 255) (hf2 : f2 = 0 ∨ f2 = 255) :
+    foDecide p1 p2 p1 p2 f1 f1 f2 f2 n n n n n 0 false false false =
+      (p1 &&& f1, (p1 &&& f1) ||| (p2 &&& f2), ~~~((p1 &&& f1) ||| (p2 &&& f2)), 0, 0) := by
+  unfold foDecide
+  simp only [bne_self_eq_false, Bool.or_false, Bool.false_eq_true, ite_false]
+  rcases hp1 with rfl | rfl <;> rcases hp2 with rfl | rfl <;>
+    rcases hf1 with rfl | rfl <;> rcases hf2 with rfl | rfl <;> decide
+
+/-- Honest `fo_output`: accept selector `a` (a mask), reject selector `~a`, masks `0`. -/
+private theorem foOutput_honest (a : UInt8) (ssOk ssRej : Array UInt8) (ha : a = 0 ∨ a = 255)
+    (hok : ssOk.size = 32) (hrej : ssRej.size = 32) :
+    foOutput ssOk ssRej a (~~~a) 0 0 false = (if a = 255 then ssOk else ssRej, false) := by
+  unfold foOutput
+  dsimp only
+  simp only [Bool.false_eq_true, ite_false]
+  -- both muxes agree, so the masks stay 0 and the final mux is the identity
+  have key : ∀ (o r : UInt8), (a = 255 → (o &&& a) ||| (r &&& ~~~a) = o) ∧
+      (a = 0 → (o &&& a) ||| (r &&& ~~~a) = r) ∧
+      ((r &&& ~~~a) ||| (o &&& ~~~~~~a)) = (o &&& a) ||| (r &&& ~~~a) := by
+    intro o r
+    rcases ha with rfl | rfl
+    · refine ⟨fun h => absurd h (by decide), fun _ => fo_mux_0 o r, ?_⟩
+      simp only [fo_not_0, fo_not_255, u8_and_255, u8_and_0, u8_or_0, UInt8.zero_or]
+    · refine ⟨fun _ => fo_mux_255 o r, fun h => absurd h (by decide), ?_⟩
+      simp only [fo_not_0, fo_not_255, u8_and_255, u8_and_0, u8_or_0, UInt8.zero_or]
+  have hd : foDiff32 (foMap32 (fun o r => (o &&& a) ||| (r &&& ~~~a)) ssOk ssRej 0 #[])
+      (foMap32 (fun r o => (r &&& ~~~a) ||| (o &&& ~~~~~~a)) ssRej ssOk 0 #[]) 0 0 = 0 := by
+    refine (foDiff32_zero_iff _ _ 0 0).mpr ⟨rfl, fun i _ hi => ?_⟩
+    rw [foMap32_at _ _ _ _ hi, foMap32_at _ _ _ _ hi, (key _ _).2.2]
+  rw [show (foDiff32 (foMap32 (fun o r => (o &&& a) ||| (r &&& ~~~a)) ssOk ssRej 0 #[])
+      (foMap32 (fun r o => (r &&& ~~~a) ||| (o &&& ~~~~~~a)) ssRej ssOk 0 #[]) 0 0 == 0) = true
+      from beq_iff_eq.mpr hd]
+  simp only [Bool.not_true, fo_sub_false, u8_or_0]
+  refine Prod.ext ?_ rfl
+  dsimp only
+  apply fo_arr_ext _ _ (by rw [foMap32_size]; split <;> omega)
+  intro i
+  rw [foMap32_getD]
+  split
+  · rename_i hi
+    rw [fo_final_00, foMap32_at _ _ _ _ hi]
+    split
+    · rename_i h; exact (key _ _).1 h
+    · rename_i h
+      have h0 : a = 0 := by rcases ha with h' | h'; exact h'; exact absurd h' h
+      exact (key _ _).2.1 h0
+  · rename_i hi
+    split <;> (rw [fo_getD_ge _ _ (by omega)])
+
+/-- **Correctness of the FO decision.** Masks in (`0x00`/`0xFF`), duplicated copies equal,
+every check loop ran `n` times, `tok_bad = 0`, no fault: the output is `ss_ok` iff
+`(pre1 ∧ fo1) ∨ (pre2 ∧ fo2)`, otherwise `ss_rej`, and no fault is reported. -/
+theorem foCombine_correct (p1 p2 f1 f2 : UInt8) (n : USize) (ssOk ssRej : Array UInt8)
+    (hp1 : p1 = 0 ∨ p1 = 255) (hp2 : p2 = 0 ∨ p2 = 255)
+    (hf1 : f1 = 0 ∨ f1 = 255) (hf2 : f2 = 0 ∨ f2 = 255)
+    (hok : ssOk.size = 32) (hrej : ssRej.size = 32) :
+    foCombine p1 p2 p1 p2 f1 f1 f2 f2 n n n n n 0 ssOk ssRej false false false false =
+      (if (p1 = 255 ∧ f1 = 255) ∨ (p2 = 255 ∧ f2 = 255) then ssOk else ssRej, false) := by
+  unfold foCombine
+  rw [foDecide_honest p1 p2 f1 f2 n hp1 hp2 hf1 hf2]
+  dsimp only
+  have hmask : ((p1 &&& f1) ||| (p2 &&& f2)) = 0 ∨ ((p1 &&& f1) ||| (p2 &&& f2)) = 255 := by
+    rcases hp1 with rfl | rfl <;> rcases hp2 with rfl | rfl <;>
+      rcases hf1 with rfl | rfl <;> rcases hf2 with rfl | rfl <;> decide
+  rw [foOutput_honest _ ssOk ssRej hmask hok hrej]
+  have hiff : ((p1 &&& f1) ||| (p2 &&& f2)) = 255 ↔ ((p1 = 255 ∧ f1 = 255) ∨ (p2 = 255 ∧ f2 = 255)) := by
+    rcases hp1 with rfl | rfl <;> rcases hp2 with rfl | rfl <;>
+      rcases hf1 with rfl | rfl <;> rcases hf2 with rfl | rfl <;> decide
+  by_cases h : (p1 = 255 ∧ f1 = 255) ∨ (p2 = 255 ∧ f2 = 255)
+  · simp only [h, hiff.mpr h, ite_true]
+  · have h2 : ¬ ((p1 &&& f1) ||| (p2 &&& f2)) = 255 := fun h' => h (hiff.mp h')
+    simp only [h, h2, ite_false]
+
+private theorem foDecideF_tok_fm (j : FoInj) (a1 a2 q1 q2 b1 g1 b2 g2 : UInt8)
+    (c1 c2 c3 c4 n : USize) (tok : UInt8) (htok : tok ≠ 0)
+    (hf : ∀ x, j.w .fault x = x) (hm : ∀ x, j.w .fm x = x) :
+    (foDecideF j a1 a2 q1 q2 b1 g1 b2 g2 c1 c2 c3 c4 n tok).2.2.2.1 = 255 := by
+  unfold foDecideF
+  dsimp only
+  rw [hm, hf]
+  exact fo_zm_ne _ (fo_or_ne_r _ _ htok)
+
+private theorem foDecideF_tok_fm2 (j : FoInj) (a1 a2 q1 q2 b1 g1 b2 g2 : UInt8)
+    (c1 c2 c3 c4 n : USize) (tok : UInt8) (htok : tok ≠ 0) (hm : ∀ x, j.w .fm2 x = x) :
+    (foDecideF j a1 a2 q1 q2 b1 g1 b2 g2 c1 c2 c3 c4 n tok).2.2.2.2 = 255 := by
+  unfold foDecideF
+  dsimp only
+  rw [hm, fo_zm_ne _ htok, fo_or_255]
+
+/-- **`tok_bad ≠ 0` always rejects.** For ANY inputs (no honesty assumed) and any faults that
+leave one of the two mask paths intact -- `fault`, `fault_mask`, its post-mux copy, or
+`fault_mask2` and its post-mux copy -- the output is `ss_rej` and a fault is reported. -/
+theorem foCombineF_tokBad_rejects (j : FoInj) (pre1a pre2a pre1b pre2b fo1 fo1b fo2 fo2b : UInt8)
+    (c1a c1b c2a c2b n : USize) (tok : UInt8) (ssOk ssRej : Array UInt8)
+    (hpath : ((∀ x, j.w .fault x = x) ∧ (∀ x, j.w .fm x = x) ∧ (∀ x, j.w .fmPost x = x)) ∨
+      ((∀ x, j.w .fm2 x = x) ∧ (∀ x, j.w .fm2Post x = x)))
+    (htok : tok ≠ 0) (hrej : ssRej.size = 32) :
+    foCombineF j pre1a pre2a pre1b pre2b fo1 fo1b fo2 fo2b c1a c1b c2a c2b n tok ssOk ssRej =
+      (ssRej, true) := by
+  unfold foCombineF
+  dsimp only
+  rcases hpath with ⟨hf, hm, hP⟩ | ⟨hm, hP⟩
+  · rw [foDecideF_tok_fm j _ _ _ _ _ _ _ _ _ _ _ _ _ tok htok hf hm]
+    exact foOutputF_fm _ _ _ _ _ _ hrej hP
+  · rw [foDecideF_tok_fm2 j _ _ _ _ _ _ _ _ _ _ _ _ _ tok htok hm]
+    exact foOutputF_fm2 _ _ _ _ _ _ hrej hP
+
+/-- **`tok_bad ≠ 0` always rejects (exported functions).** Any inputs, any `CoreFaults`
+hooks: `(ss_rej, true)`. -/
+theorem foCombine_tokBad_rejects (pre1a pre2a pre1b pre2b fo1 fo1b fo2 fo2b : UInt8)
+    (c1a c1b c2a c2b n : USize) (tok : UInt8) (ssOk ssRej : Array UInt8) (fB pB aF sF : Bool)
+    (htok : tok ≠ 0) (hrej : ssRej.size = 32) :
+    foCombine pre1a pre2a pre1b pre2b fo1 fo1b fo2 fo2b c1a c1b c2a c2b n tok ssOk ssRej
+      fB pB aF sF = (ssRej, true) := by
+  rw [foCombine_eq_model]
+  exact foCombineF_tokBad_rejects _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+    (Or.inl ⟨fun _ => rfl, fun _ => rfl, fun _ => rfl⟩) htok hrej
+
+/-- **`tok_bad ≠ 0` rejects under any single fault.** -/
+theorem foCombineF_tokBad_single_fault_rejects (f : FoFault)
+    (pre1a pre2a pre1b pre2b fo1 fo1b fo2 fo2b : UInt8) (c1a c1b c2a c2b n : USize) (tok : UInt8)
+    (ssOk ssRej : Array UInt8) (htok : tok ≠ 0) (hrej : ssRej.size = 32) :
+    foCombineF f.inj pre1a pre2a pre1b pre2b fo1 fo1b fo2 fo2b c1a c1b c2a c2b n tok ssOk ssRej =
+      (ssRej, true) := by
+  apply foCombineF_tokBad_rejects _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ htok hrej
+  cases f with
+  | wire L g =>
+    by_cases h : L = .fault ∨ L = .fm ∨ L = .fmPost
+    · right
+      refine ⟨fo_wire_ne L .fm2 g ?_, fo_wire_ne L .fm2Post g ?_⟩ <;>
+        (rcases h with rfl | rfl | rfl <;> decide)
+    · left
+      refine ⟨fo_wire_ne L .fault g ?_, fo_wire_ne L .fm g ?_, fo_wire_ne L .fmPost g ?_⟩ <;>
+        (intro h'; exact h (by simp [← h']))
+  | ctr L g => exact Or.inl ⟨fun _ => rfl, fun _ => rfl, fun _ => rfl⟩
+  | mux g => exact Or.inl ⟨fun _ => rfl, fun _ => rfl, fun _ => rfl⟩
+
+private theorem fo_anyCone_selCone (l : FoWire) (h : l.inAnyCone = true) : l.inSelCone = true := by
+  revert h; cases l <;> decide
+
+/-- **Faults outside the selector cone never release `ss_ok`.** Honest reject on the
+accept-path inputs (`(pre1a & fo1) | (pre2a & fo2) = 0`): any number of simultaneous faults,
+each an arbitrary function, on every wire outside the selector cone (`pre1a`, `pre2a`, `fo1`,
+`fo2`, `ok1`, `ok2`, `any_ok`, `sel`), on every counter and on the mux-check bit, with arbitrary
+reject-path copies, counters, `n` and `tok_bad`, still give `ss_rej`. -/
+theorem foCombineF_offcone_faults_reject (j : FoInj) (p1 p2 q1 q2 f1 g1 f2 g2 : UInt8)
+    (c1a c1b c2a c2b n : USize) (tok : UInt8) (ssOk ssRej : Array UInt8)
+    (hcone : ∀ l, l.inSelCone = true → ∀ x, j.w l x = x)
+    (hreject : (p1 &&& f1) ||| (p2 &&& f2) = 0) (hrej : ssRej.size = 32) :
+    (foCombineF j p1 p2 q1 q2 f1 g1 f2 g2 c1a c1b c2a c2b n tok ssOk ssRej).1 = ssRej := by
+  unfold foCombineF
+  dsimp only
+  rw [foDecideF_any0' j _ _ _ _ _ _ _ _ _ _ _ _ _ _
+    (fun l hl => hcone l (fo_anyCone_selCone l hl)) hreject]
+  exact foOutputF_sel0 _ _ _ _ _ _ _ hrej (hcone .sel rfl 0)
+
+/-- Two simultaneous faults: an arbitrary function on wire `l1` and another on wire `l2`. -/
+def FoInj.two (l1 : FoWire) (g1 : UInt8 → UInt8) (l2 : FoWire) (g2 : UInt8 → UInt8) : FoInj :=
+  ⟨fun l => if l = l1 then g1 else if l = l2 then g2 else id, fun _ => id, id⟩
+
+private theorem fo_two_ne (l1 l2 l : FoWire) (g1 g2 : UInt8 → UInt8) (h1 : l ≠ l1) (h2 : l ≠ l2)
+    (x : UInt8) : (FoInj.two l1 g1 l2 g2).w l x = x := by
+  simp [FoInj.two, h1, h2]
+
+/-- **A selector fault together with a fault on one fault mask never releases `ss_ok`.**
+Honest reject; one arbitrary fault on a wire of the selector cone (`pre1a`, `pre2a`, `fo1`,
+`fo2`, `ok1`, `ok2`, `any_ok`, `sel`) and a second arbitrary fault (for example forcing it to
+`0`) on any one of the four fault masks (`fault_mask`, `fault_mask2`, before or after the
+mux check): the output is `ss_rej`. This is what the second mask is for. -/
+theorem foCombineF_cone_and_mask_faults_reject (l1 l2 : FoWire) (g1 g2 : UInt8 → UInt8)
+    (h1 : l1.inSelCone = true) (h2 : l2.isMask = true) (p1 p2 f1 f2 : UInt8)
+    (c1a c1b c2a c2b n : USize) (tok : UInt8) (ssOk ssRej : Array UInt8)
+    (hreject : (p1 &&& f1) ||| (p2 &&& f2) = 0) (hrej : ssRej.size = 32) :
+    (foCombineF (FoInj.two l1 g1 l2 g2) p1 p2 p1 p2 f1 f1 f2 f2 c1a c1b c2a c2b n tok ssOk
+      ssRej).1 = ssRej := by
+  unfold foCombineF
+  dsimp only
+  have hm2 : ∀ l, l.isMask = false → l ≠ l2 := fun l hl => fo_ne_of_pred _ _ _ h2 hl
+  by_cases hs : l1 = .sel
+  · subst hs
+    have hcA : ∀ l, l.inAnyCone = true → ∀ x, (FoInj.two .sel g1 l2 g2).w l x = x :=
+      fun l hl => fo_two_ne _ _ _ _ _ (by intro h; subst h; exact absurd hl (by decide))
+        (hm2 l (by revert hl; cases l <;> decide))
+    have hcN : ∀ l, l.inNanyCone = true → ∀ x, (FoInj.two .sel g1 l2 g2).w l x = x :=
+      fun l hl => fo_two_ne _ _ _ _ _ (by intro h; subst h; exact absurd hl (by decide))
+        (hm2 l (by revert hl; cases l <;> decide))
+    rw [foDecideF_any0' _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hcA hreject,
+      foDecideF_nany255' _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hcN hreject]
+    refine foOutputF_nsel255 _ _ _ _ _ _ hrej
+      (fo_two_ne _ _ _ _ _ (by decide) (hm2 _ rfl) 255) (fun _ => rfl) ?_
+    by_cases hP : l2 = .fmPost
+    · subst hP; exact Or.inr (fo_two_ne _ _ _ _ _ (by decide) (by decide))
+    · exact Or.inl (fo_two_ne _ _ _ _ _ (by decide) (Ne.symm hP))
+  · have hA : l1.inAnyCone = true := by revert h1 hs; cases l1 <;> decide
+    have ne1 : ∀ l, l.inAnyCone = false → l ≠ l1 := fun l hl => fo_ne_of_pred _ _ _ hA hl
+    by_cases hF : l2 = .fm2 ∨ l2 = .fm2Post
+    · have ne2 : ∀ l, l = .pre1b ∨ l = .pre2b ∨ l = .fo1b ∨ l = .fo2b ∨ l = .nok1 ∨ l = .nok2 ∨
+          l = .nany ∨ l = .syn ∨ l = .fault ∨ l = .fm ∨ l = .sel ∨ l = .fmPost → l ≠ l2 := by
+        intro l hl h; subst h
+        rcases hF with hF | hF <;> rw [hF] at hl <;> simp at hl
+      rcases foDecideF_any_fm (FoInj.two l1 g1 l2 g2) p1 p2 p1 p2 f1 f1 f2 f2 c1a c1b c2a c2b n tok
+        (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp)))
+        (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp)))
+        (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp)))
+        (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp)))
+        (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp)))
+        (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp)))
+        (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp)))
+        (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp)))
+        (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp)))
+        (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp))) hreject with h | h
+      · rw [h]
+        exact foOutputF_sel0 _ _ _ _ _ _ _ hrej
+          (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp)) 0)
+      · rw [h, foOutputF_fm _ _ _ _ _ _ hrej (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp)))]
+    · have hF' : l2 = .fm ∨ l2 = .fmPost := by revert h2 hF; cases l2 <;> decide
+      have ne2 : ∀ l, l = .pre1b ∨ l = .pre2b ∨ l = .fo1b ∨ l = .fo2b ∨ l = .nok1 ∨ l = .nok2 ∨
+          l = .nany ∨ l = .syn ∨ l = .fm2 ∨ l = .sel ∨ l = .fm2Post → l ≠ l2 := by
+        intro l hl h; subst h
+        rcases hF' with hF' | hF' <;> rw [hF'] at hl <;> simp at hl
+      rcases foDecideF_any_fm2 (FoInj.two l1 g1 l2 g2) p1 p2 p1 p2 f1 f1 f2 f2 c1a c1b c2a c2b n tok
+        (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp)))
+        (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp)))
+        (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp)))
+        (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp)))
+        (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp)))
+        (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp)))
+        (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp)))
+        (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp)))
+        (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp))) hreject with h | h
+      · rw [h]
+        exact foOutputF_sel0 _ _ _ _ _ _ _ hrej
+          (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp)) 0)
+      · rw [h, foOutputF_fm2 _ _ _ _ _ _ hrej (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp)))]
+
+/-- **Every `CoreFaults` hook of `decaps_core` is detected.** Masks in, duplicated copies equal,
+counters `n`, `tok_bad = 0`, accept or reject: each hook alone gives `(ss_rej, true)`.
+`fo_a_loop_abort` makes check A of branch 1 run zero rows, so it returns `fo_ok1 = 0xFF` and
+counter `0` (`n ≠ 0`); `sel_flip` is detected when `ss_ok` and `ss_rej` differ in some byte
+(otherwise the output is `ss_rej` = `ss_ok` anyway). -/
+theorem foCombine_hooks_detected (p1 p2 f1 f2 : UInt8) (n : USize) (ssOk ssRej : Array UInt8)
+    (hp1 : p1 = 0 ∨ p1 = 255) (hp2 : p2 = 0 ∨ p2 = 255)
+    (hf1 : f1 = 0 ∨ f1 = 255) (hf2 : f2 = 0 ∨ f2 = 255) (hrej : ssRej.size = 32) :
+    (n ≠ 0 → foCombine p1 p2 p1 p2 255 f1 f2 f2 0 n n n n 0 ssOk ssRej
+      false false false false = (ssRej, true)) ∧
+    foCombine p1 p2 p1 p2 f1 f1 f2 f2 n n n n n 0 ssOk ssRej true false false false =
+      (ssRej, true) ∧
+    foCombine p1 p2 p1 p2 f1 f1 f2 f2 n n n n n 0 ssOk ssRej false true false false =
+      (ssRej, true) ∧
+    foCombine p1 p2 p1 p2 f1 f1 f2 f2 n n n n n 0 ssOk ssRej false false true false =
+      (ssRej, true) ∧
+    ((∃ i, i < 32 ∧ ssOk.getD i 0 ≠ ssRej.getD i 0) →
+      foCombine p1 p2 p1 p2 f1 f1 f2 f2 n n n n n 0 ssOk ssRej false false false true =
+        (ssRej, true)) := by
+  have hfm : ∀ (a b c d e : UInt8) (s : Bool), foOutput ssOk ssRej a b 255 e s = (ssRej, true) :=
+    fun a b c d e s => by rw [foOutput_eq_F]; exact foOutputF_fm _ _ _ _ _ _ hrej (fun _ => rfl)
+  refine ⟨fun hn => ?_, ?_, ?_, ?_, fun ⟨i, hi, hne⟩ => ?_⟩
+  · unfold foCombine
+    have hc : ((0 : USize) != n) = true := bne_iff_ne.mpr (Ne.symm hn)
+    have h : (foDecide p1 p2 p1 p2 255 f1 f2 f2 0 n n n n 0 false false false).2.2.2.1 = 255 := by
+      unfold foDecide
+      simp only [hc, Bool.true_or, Bool.false_eq_true, ite_false, fo_sub_true]
+      exact fo_zm_ne _ (fo_or_ne_l _ _ (fo_or_ne_r _ _ (by decide)))
+    dsimp only; rw [h]; exact hfm _ _ 0 0 _ _
+  · unfold foCombine
+    have h : (foDecide p1 p2 p1 p2 f1 f1 f2 f2 n n n n n 0 true false false).2.2.2.1 = 255 := by
+      unfold foDecide
+      simp only [bne_self_eq_false, Bool.or_false, Bool.false_eq_true, ite_false, ite_true]
+      rcases hp1 with rfl | rfl <;> rcases hp2 with rfl | rfl <;>
+        rcases hf1 with rfl | rfl <;> rcases hf2 with rfl | rfl <;> decide
+    dsimp only; rw [h]; exact hfm _ _ 0 0 _ _
+  · unfold foCombine
+    have h : (foDecide p1 p2 p1 p2 f1 f1 f2 f2 n n n n n 0 false true false).2.2.2.1 = 255 := by
+      unfold foDecide
+      simp only [bne_self_eq_false, Bool.or_false, Bool.false_eq_true, ite_false, ite_true]
+      rcases hp1 with rfl | rfl <;> rcases hp2 with rfl | rfl <;>
+        rcases hf1 with rfl | rfl <;> rcases hf2 with rfl | rfl <;> decide
+    dsimp only; rw [h]; exact hfm _ _ 0 0 _ _
+  · unfold foCombine
+    have h : (foDecide p1 p2 p1 p2 f1 f1 f2 f2 n n n n n 0 false false true).2.2.2.1 = 255 := by
+      unfold foDecide
+      simp only [bne_self_eq_false, Bool.or_false, Bool.false_eq_true, ite_false, ite_true]
+      rcases hp1 with rfl | rfl <;> rcases hp2 with rfl | rfl <;>
+        rcases hf1 with rfl | rfl <;> rcases hf2 with rfl | rfl <;> decide
+    dsimp only; rw [h]; exact hfm _ _ 0 0 _ _
+  · unfold foCombine
+    rw [foDecide_honest p1 p2 f1 f2 n hp1 hp2 hf1 hf2]
+    dsimp only
+    rw [foOutput_eq_F]
+    have hmask : ((p1 &&& f1) ||| (p2 &&& f2)) = 0 ∨ ((p1 &&& f1) ||| (p2 &&& f2)) = 255 := by
+      rcases hp1 with rfl | rfl <;> rcases hp2 with rfl | rfl <;>
+        rcases hf1 with rfl | rfl <;> rcases hf2 with rfl | rfl <;> decide
+    generalize ((p1 &&& f1) ||| (p2 &&& f2)) = a at hmask ⊢
+    apply foOutputF_mux_bad _ _ _ _ _ _ _ hrej (fun _ => rfl) (fun _ => rfl)
+    intro hd
+    have heq := ((foDiff32_zero_iff _ _ 0 0).mp hd).2 i (Nat.zero_le _) hi
+    rw [foMap32_at _ _ _ _ hi, foMap32_at _ _ _ _ hi] at heq
+    show False
+    rcases hmask with rfl | rfl
+    · change (ssOk.getD i 0 &&& ((0 : UInt8) ^^^ 255)) ||| (ssRej.getD i 0 &&& ~~~((0 : UInt8) ^^^ 255)) =
+        (ssRej.getD i 0 &&& ~~~(0 : UInt8)) ||| (ssOk.getD i 0 &&& ~~~~~~(0 : UInt8)) at heq
+      rw [show ((0 : UInt8) ^^^ 255) = 255 from rfl, fo_mux_255, fo_not_0, fo_not_255,
+        u8_and_255, u8_and_0, u8_or_0] at heq
+      exact hne heq
+    · change (ssOk.getD i 0 &&& ((255 : UInt8) ^^^ 255)) ||| (ssRej.getD i 0 &&& ~~~((255 : UInt8) ^^^ 255)) =
+        (ssRej.getD i 0 &&& ~~~(255 : UInt8)) ||| (ssOk.getD i 0 &&& ~~~~~~(255 : UInt8)) at heq
+      rw [show ((255 : UInt8) ^^^ 255) = 0 from rfl, fo_mux_0, fo_not_255, fo_not_0,
+        u8_and_0, u8_and_255, UInt8.zero_or] at heq
+      exact hne heq.symm
+
+-- ############################################################################
+-- Decapsulation composition: kernel flags -> solve -> FO re-encryption check ->
+-- FO decision -> output (hashes abstract)
+-- ############################################################################
+/-- Entry `p` of `Σ_{i<k} x_i M_i` over `ℕ` (unreduced); `Ms[i]` is `M_i` as a flat array. -/
+def decLin (Ms : Array (Array UInt8)) (x : Array UInt8) : Nat → Nat → Nat
+  | 0, _ => 0
+  | k + 1, p => decLin Ms x k p + (x.getD k 0).toNat * ((Ms.getD k #[]).getD p 0).toNat
+
+/-- `e_hat = C - Σ_i x_i M_i (mod 251)` over the `nn` ciphertext entries (Step 5 and the
+`e_hat` side of the FO check). -/
+def decEhat (C : Array UInt8) (Ms : Array (Array UInt8)) (x : Array UInt8) (K nn : Nat) :
+    Array UInt8 :=
+  Array.ofFn (n := nn) fun p =>
+    (((C.getD p.1 0).toNat + 251 - decLin Ms x K p.1 % 251) % 251).toUInt8
+
+/-- Check A, inner loop: row `i`, `diff |= e'_{ij} ^ e_hat_{ij}`. -/
+private def decRowA (eh ep : Array UInt8) (n i j : Nat) (d : UInt8) : UInt8 :=
+  if _ : j < n then
+    decRowA eh ep n i (j + 1) (d ||| (ep.getD (i * n + j) 0 ^^^ eh.getD (i * n + j) 0))
+  else d
+termination_by n - j
+
+/-- Check A, outer loop over rows, counting rows. -/
+private def decRowsA (eh ep : Array UInt8) (n i : Nat) (d : UInt8) (cnt : Nat) : UInt8 × Nat :=
+  if _ : i < n then decRowsA eh ep n (i + 1) (decRowA eh ep n i 0 d) (cnt + 1) else (d, cnt)
+termination_by n - i
+
+/-- Check B, inner loop: column `j`, `diff_b |= e'_{ij} ^ e_hat_{ij}`. -/
+private def decColB (eh ep : Array UInt8) (n j i : Nat) (d : UInt8) : UInt8 :=
+  if _ : i < n then
+    decColB eh ep n j (i + 1) (d ||| (ep.getD (i * n + j) 0 ^^^ eh.getD (i * n + j) 0))
+  else d
+termination_by n - i
+
+/-- Check B, outer loop over columns, counting columns. -/
+private def decColsB (eh ep : Array UInt8) (n j : Nat) (d : UInt8) (cnt : Nat) : UInt8 × Nat :=
+  if _ : j < n then decColsB eh ep n (j + 1) (decColB eh ep n j 0 d) (cnt + 1) else (d, cnt)
+termination_by n - j
+
+/-- FO check A of `verify_branch` (row-major): `(ct_u8_is_zero_mask(diff), cnt_a)`. -/
+def decCheckA (eh ep : Array UInt8) (n : Nat) : UInt8 × USize :=
+  let r := decRowsA eh ep n 0 0 0
+  (gjZeroMask r.1, r.2.toUSize)
+
+/-- FO check B of `verify_branch` (column-major): `(ct_u8_is_zero_mask(diff_b), cnt_b)`. -/
+def decCheckB (eh ep : Array UInt8) (n : Nat) : UInt8 × USize :=
+  let r := decColsB eh ep n 0 0 0
+  (gjZeroMask r.1, r.2.toUSize)
+
+/-- `r_hat1[i] = Fp::ct_select(r_hat1[i], r_hat2[i], ok1_sel)` for `i < K`. -/
+def decSelR (r1 r2 : Array UInt8) (m : UInt8) (K : Nat) : Array UInt8 :=
+  Array.ofFn (n := K) fun i => (r1.getD i.1 0 &&& m) ||| (r2.getD i.1 0 &&& ~~~m)
+
+/-- Steps 2 and 4-8 of `decaps_core` with the hashes abstract. `Y`, `Yt` are `Y` and `Y^T`
+(`o × o`); `(A1, b1)`, `(A2, b2)` are the two `rows × K` linear systems that Steps 2-3 build
+from the returned kernel vectors (their construction is not modeled). `errOf x` stands for the
+`n × n` error `E' = U' V'^T` that SHAKE256(E, pk_hash, x) expands to, `ssOf x` for
+SHAKE256(SS, pk_hash, x, ct). The decision and output are the verified `foDecide` /
+`foOutput`, without faults. -/
+def decapsTail (n : Nat) (K rows o t : UInt64) (C : Array UInt8) (Ms : Array (Array UInt8))
+    (errOf ssOf : Array UInt8 → Array UInt8) (ssRej : Array UInt8)
+    (Y Yt A1 b1 A2 b2 : Array UInt8) (tok : UInt8) : Array UInt8 × Bool :=
+  let hk1 := (ctRightNullspaceFixed Y o o t).2
+  let hk2 := (ctRightNullspaceFixed Yt o o t).2
+  let s1 := ctSolveUnique A1 b1 rows K
+  let s2 := ctSolveUnique A2 b2 rows K
+  let e1 := decEhat C Ms s1.1 K.toNat (n * n)
+  let e2 := decEhat C Ms s2.1 K.toNat (n * n)
+  let ca1 := decCheckA e1 (errOf s1.1) n
+  let cb1 := decCheckB e1 (errOf s1.1) n
+  let ca2 := decCheckA e2 (errOf s2.1) n
+  let cb2 := decCheckB e2 (errOf s2.1) n
+  let pre1 := hk1 &&& s1.2
+  let pre2 := hk2 &&& s2.2
+  let d := foDecide pre1 pre2 pre1 pre2 ca1.1 cb1.1 ca2.1 cb2.1 ca1.2 cb1.2 ca2.2 cb2.2
+    n.toUSize tok false false false
+  let rSel := decSelR s1.1 s2.1 d.1 K.toNat
+  foOutput (ssOf rSel) ssRej d.2.1 d.2.2.1 d.2.2.2.1 d.2.2.2.2 false
+
+/-- `C` is an honest encapsulation of `x`: `C = Σ_i x_i M_i + E(x) (mod 251)` on the `n × n`
+entries. -/
+def DecEnc (n K : Nat) (C : Array UInt8) (Ms : Array (Array UInt8))
+    (errOf : Array UInt8 → Array UInt8) (x : Array UInt8) : Prop :=
+  ∀ i j, i < n → j < n → (C.getD (i * n + j) 0).toNat =
+    (decLin Ms x K (i * n + j) + ((errOf x).getD (i * n + j) 0).toNat) % 251
+
+/-- A kernel branch that yields the unique solution `r`: the nullspace flag and the solver flag
+are set, `r` solves the system, and every canonical solution of length `K` is `r`. -/
+def DecBranch (Y : Array UInt8) (o t : UInt64) (A b : Array UInt8) (rows K : UInt64)
+    (r : Array UInt8) : Prop :=
+  (ctRightNullspaceFixed Y o o t).2 = 255 ∧ (ctSolveUnique A b rows K).2 = 255 ∧
+  (∀ i, i < rows.toNat → gjDot A r K.toNat i K.toNat % 251 = (b.getD i 0).toNat) ∧
+  (∀ x : Array UInt8, x.size = K.toNat → (∀ j, (x.getD j 0).toNat < 251) →
+    (∀ i, i < rows.toNat → gjDot A x K.toNat i K.toNat % 251 = (b.getD i 0).toNat) → x = r)
+
+-- ============================================================================
+-- Composition lemmas
+-- ============================================================================
+private theorem decRowA_zero (eh ep : Array UInt8) (n i j : Nat) (d : UInt8) :
+    decRowA eh ep n i j d = 0 ↔
+      d = 0 ∧ ∀ j', j ≤ j' → j' < n → ep.getD (i * n + j') 0 = eh.getD (i * n + j') 0 := by
+  unfold decRowA
+  split
+  · rename_i h
+    rw [decRowA_zero eh ep n i (j + 1), fo_bit_or_eq_zero, fo_xor_eq_zero]
+    constructor
+    · rintro ⟨⟨hd, hj⟩, hr⟩
+      refine ⟨hd, fun j' h1 h2 => ?_⟩
+      by_cases he : j' = j
+      · subst he; exact hj
+      · exact hr j' (by omega) h2
+    · rintro ⟨hd, hall⟩
+      exact ⟨⟨hd, hall j (Nat.le_refl _) h⟩, fun j' h1 h2 => hall j' (by omega) h2⟩
+  · exact ⟨fun hd => ⟨hd, fun j' h1 h2 => by omega⟩, fun ⟨hd, _⟩ => hd⟩
+termination_by n - j
+
+private theorem decRowsA_spec (eh ep : Array UInt8) (n i : Nat) (d : UInt8) (cnt : Nat) :
+    (decRowsA eh ep n i d cnt).2 = cnt + (n - i) ∧
+    ((decRowsA eh ep n i d cnt).1 = 0 ↔ d = 0 ∧ ∀ i' j, i ≤ i' → i' < n → j < n →
+      ep.getD (i' * n + j) 0 = eh.getD (i' * n + j) 0) := by
+  unfold decRowsA
+  split
+  · rename_i h
+    have ih := decRowsA_spec eh ep n (i + 1) (decRowA eh ep n i 0 d) (cnt + 1)
+    refine ⟨by rw [ih.1]; omega, ?_⟩
+    rw [ih.2, decRowA_zero]
+    constructor
+    · rintro ⟨⟨hd, hrow⟩, hr⟩
+      refine ⟨hd, fun i' j h1 h2 h3 => ?_⟩
+      by_cases he : i' = i
+      · subst he; exact hrow j (Nat.zero_le _) h3
+      · exact hr i' j (by omega) h2 h3
+    · rintro ⟨hd, hall⟩
+      exact ⟨⟨hd, fun j _ h3 => hall i j (Nat.le_refl _) h h3⟩,
+        fun i' j h1 h2 h3 => hall i' j (by omega) h2 h3⟩
+  · rename_i h
+    exact ⟨by omega, fun hd => ⟨hd, fun i' j h1 h2 _ => by omega⟩, fun ⟨hd, _⟩ => hd⟩
+termination_by n - i
+
+private theorem decColB_zero (eh ep : Array UInt8) (n j i : Nat) (d : UInt8) :
+    decColB eh ep n j i d = 0 ↔
+      d = 0 ∧ ∀ i', i ≤ i' → i' < n → ep.getD (i' * n + j) 0 = eh.getD (i' * n + j) 0 := by
+  unfold decColB
+  split
+  · rename_i h
+    rw [decColB_zero eh ep n j (i + 1), fo_bit_or_eq_zero, fo_xor_eq_zero]
+    constructor
+    · rintro ⟨⟨hd, hi⟩, hr⟩
+      refine ⟨hd, fun i' h1 h2 => ?_⟩
+      by_cases he : i' = i
+      · subst he; exact hi
+      · exact hr i' (by omega) h2
+    · rintro ⟨hd, hall⟩
+      exact ⟨⟨hd, hall i (Nat.le_refl _) h⟩, fun i' h1 h2 => hall i' (by omega) h2⟩
+  · exact ⟨fun hd => ⟨hd, fun i' h1 h2 => by omega⟩, fun ⟨hd, _⟩ => hd⟩
+termination_by n - i
+
+private theorem decColsB_spec (eh ep : Array UInt8) (n j : Nat) (d : UInt8) (cnt : Nat) :
+    (decColsB eh ep n j d cnt).2 = cnt + (n - j) ∧
+    ((decColsB eh ep n j d cnt).1 = 0 ↔ d = 0 ∧ ∀ i j', j ≤ j' → j' < n → i < n →
+      ep.getD (i * n + j') 0 = eh.getD (i * n + j') 0) := by
+  unfold decColsB
+  split
+  · rename_i h
+    have ih := decColsB_spec eh ep n (j + 1) (decColB eh ep n j 0 d) (cnt + 1)
+    refine ⟨by rw [ih.1]; omega, ?_⟩
+    rw [ih.2, decColB_zero]
+    constructor
+    · rintro ⟨⟨hd, hcol⟩, hr⟩
+      refine ⟨hd, fun i j' h1 h2 h3 => ?_⟩
+      by_cases he : j' = j
+      · subst he; exact hcol i (Nat.zero_le _) h3
+      · exact hr i j' (by omega) h2 h3
+    · rintro ⟨hd, hall⟩
+      exact ⟨⟨hd, fun i _ h3 => hall i j (Nat.le_refl _) h h3⟩,
+        fun i j' h1 h2 h3 => hall i j' (by omega) h2 h3⟩
+  · rename_i h
+    exact ⟨by omega, fun hd => ⟨hd, fun i j' h1 h2 _ => by omega⟩, fun ⟨hd, _⟩ => hd⟩
+termination_by n - j
+
+/-- Both FO checks run `n` iterations, return a mask, and agree: `0xFF` iff
+`e'_{ij} = e_hat_{ij}` for all `i, j < n`. -/
+theorem decChecks_spec (eh ep : Array UInt8) (n : Nat) :
+    (decCheckA eh ep n).2 = n.toUSize ∧ (decCheckB eh ep n).2 = n.toUSize ∧
+    (decCheckB eh ep n).1 = (decCheckA eh ep n).1 ∧
+    ((decCheckA eh ep n).1 = 0 ∨ (decCheckA eh ep n).1 = 255) ∧
+    ((decCheckA eh ep n).1 = 255 ↔
+      ∀ i j, i < n → j < n → ep.getD (i * n + j) 0 = eh.getD (i * n + j) 0) := by
+  have hA := decRowsA_spec eh ep n 0 0 0
+  have hB := decColsB_spec eh ep n 0 0 0
+  have hAB : (decRowsA eh ep n 0 0 0).1 = 0 ↔ (decColsB eh ep n 0 0 0).1 = 0 := by
+    rw [hA.2, hB.2]
+    exact ⟨fun ⟨h0, h⟩ => ⟨h0, fun i j' _ h2 h3 => h i j' (Nat.zero_le _) h3 h2⟩,
+      fun ⟨h0, h⟩ => ⟨h0, fun i' j _ h2 h3 => h i' j (Nat.zero_le _) h3 h2⟩⟩
+  unfold decCheckA decCheckB
+  dsimp only
+  refine ⟨by rw [hA.1]; simp, by rw [hB.1]; simp, ?_, ?_, ?_⟩
+  · rw [gjZeroMask_eq, gjZeroMask_eq]
+    congr 1
+    by_cases h : (decRowsA eh ep n 0 0 0).1 = 0
+    · rw [beq_iff_eq.mpr h, beq_iff_eq.mpr (hAB.mp h)]
+    · rw [beq_false_of_ne h, beq_false_of_ne (fun h' => h (hAB.mpr h'))]
+  · rw [gjZeroMask_eq]; exact IsM_gjM _
+  · rw [gjZeroMask_eq, gjM_eq_255, beq_iff_eq, hA.2]
+    exact ⟨fun ⟨_, h⟩ i j h1 h2 => h i j (Nat.zero_le _) h1 h2,
+      fun h => ⟨rfl, fun i j _ h2 h3 => h i j h2 h3⟩⟩
+
+private theorem fo_getD_ofFn {nn : Nat} (f : Fin nn → UInt8) (p : Nat) (hp : p < nn) :
+    (Array.ofFn f).getD p 0 = f ⟨p, hp⟩ := by
+  unfold Array.getD; simp [hp]
+
+private theorem fo_toUInt8_toNat (v : Nat) (hv : v < 256) : (v.toUInt8).toNat = v := by
+  simp; omega
+
+private theorem decEhat_getD (C : Array UInt8) (Ms : Array (Array UInt8)) (x : Array UInt8)
+    (K nn p : Nat) (hp : p < nn) :
+    ((decEhat C Ms x K nn).getD p 0).toNat =
+      ((C.getD p 0).toNat + 251 - decLin Ms x K p % 251) % 251 := by
+  unfold decEhat
+  rw [fo_getD_ofFn _ _ hp]
+  exact fo_toUInt8_toNat _ (Nat.lt_of_lt_of_le (Nat.mod_lt _ (by decide)) (by decide))
+
+/-- **The FO check accepts an honest ciphertext.** If `C` is an honest encapsulation of `x`
+(with `E(x)` canonical), both FO checks on `e_hat = C - Σ x_i M_i` return `0xFF` and
+count `n`. -/
+theorem decCheck_accepts_honest (n K : Nat) (C : Array UInt8) (Ms : Array (Array UInt8))
+    (errOf : Array UInt8 → Array UInt8) (x : Array UInt8) (henc : DecEnc n K C Ms errOf x)
+    (hE : ∀ i j, i < n → j < n → ((errOf x).getD (i * n + j) 0).toNat < 251) :
+    decCheckA (decEhat C Ms x K (n * n)) (errOf x) n = (255, n.toUSize) ∧
+    decCheckB (decEhat C Ms x K (n * n)) (errOf x) n = (255, n.toUSize) := by
+  obtain ⟨cA, cB, hBA, _, hiff⟩ := decChecks_spec (decEhat C Ms x K (n * n)) (errOf x) n
+  have h255 : (decCheckA (decEhat C Ms x K (n * n)) (errOf x) n).1 = 255 := by
+    rw [hiff]
+    intro i j hi hj
+    apply UInt8.toNat_inj.mp
+    rw [decEhat_getD _ _ _ _ _ _ (idx_lt i j n n hi hj), henc i j hi hj]
+    have := hE i j hi hj
+    omega
+  exact ⟨Prod.ext h255 cA, Prod.ext (by rw [hBA, h255]) cB⟩
+
+/-- **A passing FO check means `C` encapsulates the solver output.** If check A on
+`e_hat = C - Σ x_i M_i` returns `0xFF` and `C` is canonical, then
+`C = Σ x_i M_i + E(x) (mod 251)`. -/
+theorem decCheck_sound (n K : Nat) (C : Array UInt8) (Ms : Array (Array UInt8))
+    (errOf : Array UInt8 → Array UInt8) (x : Array UInt8)
+    (hC : ∀ i j, i < n → j < n → (C.getD (i * n + j) 0).toNat < 251)
+    (h : (decCheckA (decEhat C Ms x K (n * n)) (errOf x) n).1 = 255) :
+    DecEnc n K C Ms errOf x := by
+  have hiff := (decChecks_spec (decEhat C Ms x K (n * n)) (errOf x) n).2.2.2.2
+  intro i j hi hj
+  have he := congrArg UInt8.toNat ((hiff.mp h) i j hi hj)
+  rw [decEhat_getD _ _ _ _ _ _ (idx_lt i j n n hi hj)] at he
+  rw [he]
+  have := hC i j hi hj
+  omega
+
+/-- **The solve returns the encapsulated `r`.** If the solver flag is set and every canonical
+solution is `r`, `ct_solve_unique` returns `r` (from `ctSolveUnique_sound`). -/
+theorem decSolve_returns_r (A b : Array UInt8) (rows K : UInt64) (r : Array UInt8)
+    (hac : ∀ k, (A.getD k 0).toNat < 251) (hbc : ∀ k, (b.getD k 0).toNat < 251)
+    (hflag : (ctSolveUnique A b rows K).2 = 255)
+    (huniq : ∀ x : Array UInt8, x.size = K.toNat → (∀ j, (x.getD j 0).toNat < 251) →
+      (∀ i, i < rows.toNat → gjDot A x K.toNat i K.toNat % 251 = (b.getD i 0).toNat) → x = r) :
+    (ctSolveUnique A b rows K).1 = r := by
+  obtain ⟨h1, h2, _, h4⟩ := ctSolveUnique_sound A b rows K hac hbc
+  exact huniq _ h1 h2 (h4 hflag)
+
+private theorem decSelR_255 (r1 r2 : Array UInt8) (K : Nat) (h : r1.size = K) :
+    decSelR r1 r2 255 K = r1 := by
+  apply fo_arr_ext _ _ (by simp [decSelR, h])
+  intro p
+  unfold decSelR
+  by_cases hp : p < K
+  · rw [fo_getD_ofFn _ _ hp]; exact fo_mux_255 _ _
+  · rw [fo_getD_ge _ _ (by simp; omega), fo_getD_ge _ _ (by omega)]
+
+private theorem decSelR_0 (r1 r2 : Array UInt8) (K : Nat) (h : r2.size = K) :
+    decSelR r1 r2 0 K = r2 := by
+  apply fo_arr_ext _ _ (by simp [decSelR, h])
+  intro p
+  unfold decSelR
+  by_cases hp : p < K
+  · rw [fo_getD_ofFn _ _ hp]; exact fo_mux_0 _ _
+  · rw [fo_getD_ge _ _ (by simp; omega), fo_getD_ge _ _ (by omega)]
+
+/-- **Decapsulation returns the encapsulated key.** Let `C` be an honest encapsulation of `r`
+(`C = Σ r_i M_i + E(r)`, `E(r)` canonical), with canonical well-formed inputs from Steps 1-3.
+If the right-kernel branch yields the unique solution `r` (`DecBranch` for `Y, A1, b1`), or the
+left-kernel branch does (`DecBranch` for `Y^T, A2, b2`) and `r` is the only randomness that
+encapsulates to `C`, then the solve returns `r`, its FO check accepts, the FO decision accepts
+without a fault, and decapsulation returns `ssOf r`, the key that encapsulation output. Built
+from `ctRightNullspaceFixed_kernel`, `ctSolveUnique_sound`, `decCheck_accepts_honest`,
+`decCheck_sound` and `foDecide` / `foOutput` correctness. Completeness of the two
+Gauss–Jordan routines (that the flags are set) is an assumption here (`DecBranch`). -/
+theorem decapsTail_returns_key (n : Nat) (K rows o t : UInt64) (C : Array UInt8)
+    (Ms : Array (Array UInt8)) (errOf ssOf : Array UInt8 → Array UInt8) (ssRej : Array UInt8)
+    (Y Yt A1 b1 A2 b2 r : Array UInt8)
+    (hY : Y.size = o.toNat * o.toNat) (hYc : ∀ k, (Y.getD k 0).toNat < 251)
+    (hYt : Yt.size = o.toNat * o.toNat) (hYtc : ∀ k, (Yt.getD k 0).toNat < 251)
+    (hA1 : ∀ k, (A1.getD k 0).toNat < 251) (hb1 : ∀ k, (b1.getD k 0).toNat < 251)
+    (hA2 : ∀ k, (A2.getD k 0).toNat < 251) (hb2 : ∀ k, (b2.getD k 0).toNat < 251)
+    (henc : DecEnc n K.toNat C Ms errOf r)
+    (hE : ∀ i j, i < n → j < n → ((errOf r).getD (i * n + j) 0).toNat < 251)
+    (hss : (ssOf r).size = 32) (hrej : ssRej.size = 32)
+    (hbranch : DecBranch Y o t A1 b1 rows K r ∨
+      (DecBranch Yt o t A2 b2 rows K r ∧
+        ∀ x : Array UInt8, x.size = K.toNat → (∀ j, (x.getD j 0).toNat < 251) →
+          DecEnc n K.toNat C Ms errOf x → x = r)) :
+    decapsTail n K rows o t C Ms errOf ssOf ssRej Y Yt A1 b1 A2 b2 0 = (ssOf r, false) := by
+  have hCc : ∀ i j, i < n → j < n → (C.getD (i * n + j) 0).toNat < 251 := by
+    intro i j hi hj; rw [henc i j hi hj]; exact Nat.mod_lt _ (by decide)
+  obtain ⟨s1sz, s1c, s1m, _⟩ := ctSolveUnique_sound A1 b1 rows K hA1 hb1
+  obtain ⟨s2sz, s2c, s2m, _⟩ := ctSolveUnique_sound A2 b2 rows K hA2 hb2
+  have hk1m := (ctRightNullspaceFixed_kernel Y o o t hY hYc).2.1
+  have hk2m := (ctRightNullspaceFixed_kernel Yt o o t hYt hYtc).2.1
+  unfold decapsTail
+  dsimp only
+  obtain ⟨cA1, cB1, hBA1, mA1, iff1⟩ :=
+    decChecks_spec (decEhat C Ms (ctSolveUnique A1 b1 rows K).1 K.toNat (n * n))
+      (errOf (ctSolveUnique A1 b1 rows K).1) n
+  obtain ⟨cA2, cB2, hBA2, mA2, iff2⟩ :=
+    decChecks_spec (decEhat C Ms (ctSolveUnique A2 b2 rows K).1 K.toNat (n * n))
+      (errOf (ctSolveUnique A2 b2 rows K).1) n
+  rw [cA1, cB1, cA2, cB2, hBA1, hBA2]
+  -- the two solves, their checks and the kernel flags, as opaque values
+  generalize hS1 : ctSolveUnique A1 b1 rows K = S1 at *
+  generalize hS2 : ctSolveUnique A2 b2 rows K = S2 at *
+  generalize hF1 : (decCheckA (decEhat C Ms S1.1 K.toNat (n * n)) (errOf S1.1) n).1 = F1 at *
+  generalize hF2 : (decCheckA (decEhat C Ms S2.1 K.toNat (n * n)) (errOf S2.1) n).1 = F2 at *
+  generalize hH1 : (ctRightNullspaceFixed Y o o t).2 = H1 at *
+  generalize hH2 : (ctRightNullspaceFixed Yt o o t).2 = H2 at *
+  have hp1 : (H1 &&& S1.2) = 0 ∨ (H1 &&& S1.2) = 255 := by
+    rcases hk1m with rfl | rfl <;> rcases s1m with h | h <;> rw [h] <;> decide
+  have hp2 : (H2 &&& S2.2) = 0 ∨ (H2 &&& S2.2) = 255 := by
+    rcases hk2m with rfl | rfl <;> rcases s2m with h | h <;> rw [h] <;> decide
+  rw [foDecide_honest _ _ _ _ _ hp1 hp2 mA1 mA2]
+  dsimp only
+  -- a branch accepts with the solution `r`
+  have hacc1 : ∀ (hb : DecBranch Y o t A1 b1 rows K r), S1.1 = r ∧ (H1 &&& S1.2) = 255 ∧ F1 = 255 := by
+    intro ⟨hh, hf, _, hu⟩
+    rw [hS1] at hf
+    have hr1 : S1.1 = r := by
+      have := decSolve_returns_r A1 b1 rows K r hA1 hb1 (by rw [hS1]; exact hf) hu
+      rwa [hS1] at this
+    refine ⟨hr1, by rw [← hH1, hh, hf]; decide, ?_⟩
+    rw [← hF1, hr1, (decCheck_accepts_honest n K.toNat C Ms errOf r henc hE).1]
+  have hacc2 : ∀ (hb : DecBranch Yt o t A2 b2 rows K r), S2.1 = r ∧ (H2 &&& S2.2) = 255 ∧ F2 = 255 := by
+    intro ⟨hh, hf, _, hu⟩
+    rw [hS2] at hf
+    have hr2 : S2.1 = r := by
+      have := decSolve_returns_r A2 b2 rows K r hA2 hb2 (by rw [hS2]; exact hf) hu
+      rwa [hS2] at this
+    refine ⟨hr2, by rw [← hH2, hh, hf]; decide, ?_⟩
+    rw [← hF2, hr2, (decCheck_accepts_honest n K.toNat C Ms errOf r henc hE).1]
+  -- the accept selector is 0xFF and the selected `r_hat` is `r`
+  have hsel : ((H1 &&& S1.2) &&& F1 ||| (H2 &&& S2.2) &&& F2) = 255 ∧
+      decSelR S1.1 S2.1 ((H1 &&& S1.2) &&& F1) K.toNat = r := by
+    rcases hbranch with hb | ⟨hb, huenc⟩
+    · obtain ⟨hr1, hpre, hfo⟩ := hacc1 hb
+      rw [hpre, hfo, show ((255 : UInt8) &&& 255) = 255 from rfl, fo_255_or]
+      exact ⟨rfl, by rw [decSelR_255 _ _ _ s1sz, hr1]⟩
+    · obtain ⟨hr2, hpre, hfo⟩ := hacc2 hb
+      rw [hpre, hfo, show ((255 : UInt8) &&& 255) = 255 from rfl, fo_or_255]
+      refine ⟨rfl, ?_⟩
+      have hok1 : ((H1 &&& S1.2) &&& F1) = 0 ∨ ((H1 &&& S1.2) &&& F1) = 255 := by
+        rcases hp1 with h | h <;> rcases mA1 with h' | h' <;> rw [h, h'] <;> decide
+      rcases hok1 with h | h
+      · rw [h, decSelR_0 _ _ _ s2sz, hr2]
+      · rw [h, decSelR_255 _ _ _ s1sz]
+        have hF : F1 = 255 := by
+          rcases hp1 with h1 | h1 <;> rcases mA1 with h2 | h2 <;> rw [h1, h2] at h <;>
+            first | exact h2 | exact absurd h (by decide)
+        apply huenc _ s1sz s1c
+        apply decCheck_sound n K.toNat C Ms errOf S1.1 hCc
+        rw [hF1, hF]
+  rw [hsel.1, hsel.2, foOutput_honest 255 (ssOf r) ssRej (Or.inr rfl) hss hrej]
+  rfl
 "#);

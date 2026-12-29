@@ -1,4 +1,4 @@
-//! Compile-time Lean 4 verified Rust primitives via `inlean::lean!` for BiVine-KEM v2.
+//! Compile-time Lean 4 verified Rust primitives via `inlean::lean!` for BiVine-KEM.
 //!
 //! During `cargo build`, the real Lean 4.36.0 kernel checks every theorem below (rejecting
 //! any failing proof, `sorry`, custom axiom, or `native_decide` as a Rust compile error),
@@ -9,8 +9,9 @@
 //! code-equivalence gap for all F_251 arithmetic, Barrett reductions, Fermat inversion,
 //! constant-time selection, ISW 2-share masked multiplication, and parameter validation.
 //! `decaps_refinement` and `gauss_jordan_refinement` add whole-function refinements of the
-//! decapsulation steps and of the constant-time Gauss–Jordan nullspace / unique-solve kernels
-//! (33 verified functions in total).
+//! decapsulation steps, of the constant-time Gauss–Jordan nullspace / unique-solve kernels and
+//! of the fault-checked FO accept/reject decision of `decaps_core` (35 verified functions in
+//! total).
 
 #![allow(clippy::too_many_arguments)]
 
@@ -21,7 +22,9 @@ pub use decaps_refinement::{
     ct_eq_slice_verified, ct_project_y_verified, ct_select_slice_verified, fold16_mod250_verified,
     fold16_mod251_verified, independent_selector_fault_check_verified, keyed_poison3_verified,
 };
-pub use gauss_jordan_refinement::{ct_right_nullspace_fixed_verified, ct_solve_unique_verified};
+pub use gauss_jordan_refinement::{
+    ct_right_nullspace_fixed_verified, ct_solve_unique_verified, fo_decide_verified, fo_output_verified,
+};
 
 inlean::lean!(r#"
 /-- Constant-time canonical F_251 addition matching `bivine_kem::field::Fp::add`. -/

@@ -478,6 +478,120 @@ fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
     opaque(d) == 0
 }
 
+/// The redundant FO accept/reject decision of [`decaps_core`], before the output mux.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct FoDecision {
+    /// `pre1a & fo_ok1`: selects which branch's `r_hat` is hashed into `ss_ok`.
+    pub ok1: u8,
+    /// Accept selector (after the `any_flip` hook).
+    pub any_ok: u8,
+    /// Independent reject selector, computed from the check-B results.
+    pub nany: u8,
+    /// First fault mask.
+    pub fault_mask: u8,
+    /// Second, independently evaluated fault mask.
+    pub fault_mask2: u8,
+}
+
+/// Step 7 of [`decaps_core`]: the redundant FO accept/reject decision.
+///
+/// `pre1a`/`pre2a` are the accept-path precondition copies (`has_ker & solve_ok`) and
+/// `pre1b`/`pre2b` the independently recomputed reject-path copies; `fo_ok1`/`fo_ok2` are the
+/// check-A results and `fo_ok1b`/`fo_ok2b` the check-B results; `c1a..c2b` are the four
+/// check-loop counters and `n` their expected value. Applies the `fo_b_post_flip`,
+/// `pre_b_flip` and `any_flip` hooks of `faults`. All masks are `0x00`/`0xFF` in an honest run.
+///
+/// Lean model `foDecide` in `crates/bivine-inlean/src/gauss_jordan_refinement.rs`
+/// (correctness, single-fault safety and `tok_bad` rejection are proved there).
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+pub fn fo_decide(
+    pre1a: u8,
+    pre2a: u8,
+    pre1b: u8,
+    pre2b: u8,
+    fo_ok1: u8,
+    fo_ok1b: u8,
+    fo_ok2: u8,
+    fo_ok2b: u8,
+    c1a: usize,
+    c1b: usize,
+    c2a: usize,
+    c2b: usize,
+    n: usize,
+    tok_bad: u8,
+    faults: CoreFaults,
+) -> FoDecision {
+    let mut fo_ok1b = fo_ok1b;
+    if faults.fo_b_post_flip {
+        fo_ok1b ^= 0xFF;
+    }
+    let mut pre1b = pre1b;
+    if faults.pre_b_flip {
+        pre1b ^= 0xFF;
+    }
+    let ok1 = pre1a & fo_ok1;
+    let ok2 = pre2a & fo_ok2;
+    let mut any_ok = opaque(ok1 | ok2);
+    if faults.any_flip {
+        any_ok ^= 0xFF;
+    }
+    // Independent reject selector from check B (not the complement of `any_ok`).
+    let nok1 = !(pre1b & fo_ok1b);
+    let nok2 = !(pre2b & fo_ok2b);
+    let nany = opaque(nok1 & nok2);
+    // Fault syndrome: the selectors must be complementary, every duplicated selector input
+    // must agree with its twin (compared directly, so whether a fault aborts never depends on
+    // the kernel/solve bits or on whether re-encryption succeeded), and every check loop must
+    // have run to completion.
+    let n_exp = opaque(n);
+    let cnt_bad = ((c1a != n_exp) | (c1b != n_exp) | (c2a != n_exp) | (c2b != n_exp)) as u8;
+    let dup_diff = (fo_ok1 ^ fo_ok1b) | (fo_ok2 ^ fo_ok2b) | (pre1a ^ pre1b) | (pre2a ^ pre2b);
+    let fault = !(any_ok ^ nany) | dup_diff | 0u8.wrapping_sub(cnt_bad) | tok_bad;
+    let fault_mask = opaque(!ct_u8_is_zero_mask(fault));
+    // Second, independently evaluated fault mask, so forcing one mask to zero does not by
+    // itself release `ss_ok`.
+    let fault_mask2 = opaque(
+        !ct_u8_is_zero_mask(!(any_ok ^ nany))
+            | !ct_u8_is_zero_mask(dup_diff)
+            | 0u8.wrapping_sub(opaque(cnt_bad))
+            | !ct_u8_is_zero_mask(opaque(tok_bad)),
+    );
+    FoDecision { ok1, any_ok, nany, fault_mask, fault_mask2 }
+}
+
+/// Step 8 of [`decaps_core`]: the redundant dual output mux and the infective fallback.
+///
+/// `out` is driven by the accept selector, `out_b` by the independent reject selector; a
+/// single fault on either selector copy makes the outputs disagree, which sets both fault
+/// masks. On any detected fault the output is `ss_rej`. Applies the `sel_flip` hook.
+///
+/// Lean model `foOutput` in `crates/bivine-inlean/src/gauss_jordan_refinement.rs`.
+#[inline(always)]
+pub fn fo_output(ss_ok: &[u8; 32], ss_rej: &[u8; 32], d: &FoDecision, faults: CoreFaults) -> CoreOutput {
+    let mut sel = opaque(d.any_ok);
+    if faults.sel_flip {
+        sel ^= 0xFF;
+    }
+    let nsel = opaque(d.nany);
+    let mut out = [0u8; 32];
+    let mut out_b = [0u8; 32];
+    for i in 0..32 {
+        out[i] = (ss_ok[i] & sel) | (ss_rej[i] & !sel);
+        out_b[i] = (ss_rej[i] & nsel) | (ss_ok[i] & !nsel);
+    }
+    let mux_bad = opaque(!ct_eq_32(&out, &out_b));
+    zeroize_bytes(&mut out_b);
+    let fault_mask = opaque(d.fault_mask | 0u8.wrapping_sub(mux_bad as u8));
+    let fault_mask2 = opaque(d.fault_mask2 | 0u8.wrapping_sub(opaque(mux_bad) as u8));
+    for i in 0..32 {
+        // Infective fallback: on any detected fault the output is the implicit-rejection key.
+        out[i] = (out[i] & !fault_mask) | (ss_rej[i] & fault_mask);
+        out[i] = (out[i] & !fault_mask2) | (ss_rej[i] & fault_mask2);
+    }
+    CoreOutput { ss: out, fault: (opaque(fault_mask) | opaque(fault_mask2)) != 0 }
+}
+
 /// Decapsulate `ct_bytes` (`n*n` canonical bytes, already validated by the caller).
 ///
 /// `tok_bad` is `0xFF` if the caller's own key-binding check failed (bare metal); it is folded
@@ -663,50 +777,22 @@ pub fn decaps_core<P: PublicPasses>(
         (ct_u8_is_zero_mask(diff), ct_u8_is_zero_mask(diff_b), cnt_a, cnt_b)
     };
 
-    let (fo_ok1, mut fo_ok1b, c1a, c1b) = verify_branch(r_hat1, acc1, work_fp, faults.fo_a_loop_abort);
+    let (fo_ok1, fo_ok1b, c1a, c1b) = verify_branch(r_hat1, acc1, work_fp, faults.fo_a_loop_abort);
     let (fo_ok2, fo_ok2b, c2a, c2b) = verify_branch(r_hat2, acc2, work_fp, false);
-    if faults.fo_b_post_flip {
-        fo_ok1b ^= 0xFF;
-    }
 
     // Precondition copies: one for the accept path, one recomputed for the reject path.
     let pre1a = has_ker_r & solve_ok1;
     let pre2a = has_ker_l & solve_ok2;
-    let mut pre1b = opaque(has_ker_r & solve_ok1);
+    let pre1b = opaque(has_ker_r & solve_ok1);
     let pre2b = opaque(has_ker_l & solve_ok2);
-    if faults.pre_b_flip {
-        pre1b ^= 0xFF;
-    }
-    let ok1 = pre1a & fo_ok1;
-    let ok2 = pre2a & fo_ok2;
-    let mut any_ok = opaque(ok1 | ok2);
-    if faults.any_flip {
-        any_ok ^= 0xFF;
-    }
-    // Independent reject selector from check B (not the complement of `any_ok`).
-    let nok1 = !(pre1b & fo_ok1b);
-    let nok2 = !(pre2b & fo_ok2b);
-    let nany = opaque(nok1 & nok2);
-    // Fault syndrome: the selectors must be complementary, every duplicated selector input
-    // must agree with its twin (compared directly, so whether a fault aborts never depends on
-    // the kernel/solve bits or on whether re-encryption succeeded), and every check loop must
-    // have run to completion.
-    let n_exp = opaque(n);
-    let cnt_bad = ((c1a != n_exp) | (c1b != n_exp) | (c2a != n_exp) | (c2b != n_exp)) as u8;
-    let dup_diff = (fo_ok1 ^ fo_ok1b) | (fo_ok2 ^ fo_ok2b) | (pre1a ^ pre1b) | (pre2a ^ pre2b);
-    let fault = !(any_ok ^ nany) | dup_diff | 0u8.wrapping_sub(cnt_bad) | tok_bad;
-    let fault_mask = opaque(!ct_u8_is_zero_mask(fault));
-    // Second, independently evaluated fault mask, so forcing one mask to zero does not by
-    // itself release `ss_ok`.
-    let fault_mask2 = opaque(
-        !ct_u8_is_zero_mask(!(any_ok ^ nany))
-            | !ct_u8_is_zero_mask(dup_diff)
-            | 0u8.wrapping_sub(opaque(cnt_bad))
-            | !ct_u8_is_zero_mask(opaque(tok_bad)),
+    // Step 7: redundant accept/reject decision (applies the `fo_b_post_flip`, `pre_b_flip`
+    // and `any_flip` hooks).
+    let d = fo_decide(
+        pre1a, pre2a, pre1b, pre2b, fo_ok1, fo_ok1b, fo_ok2, fo_ok2b, c1a, c1b, c2a, c2b, n, tok_bad, faults,
     );
 
     // Select the winning r_hat into r_hat1 and hash it.
-    let ok1_sel = opaque(ok1);
+    let ok1_sel = opaque(d.ok1);
     for i in 0..k {
         r_hat1[i] = Fp::ct_select(r_hat1[i], r_hat2[i], ok1_sel);
     }
@@ -718,33 +804,13 @@ pub fn decaps_core<P: PublicPasses>(
     xof_ss.update(ct_bytes);
     let mut ss_ok = xof_ss.squeeze_32();
 
-    // Redundant dual mux: `out` is driven by the accept selector, `out_b` by the independent
-    // reject selector. A single fault on either selector copy makes the outputs disagree.
-    let mut sel = opaque(any_ok);
-    if faults.sel_flip {
-        sel ^= 0xFF;
-    }
-    let nsel = opaque(nany);
-    let mut out = [0u8; 32];
-    let mut out_b = [0u8; 32];
-    for i in 0..32 {
-        out[i] = (ss_ok[i] & sel) | (ss_rej[i] & !sel);
-        out_b[i] = (ss_rej[i] & nsel) | (ss_ok[i] & !nsel);
-    }
-    let mux_bad = opaque(!ct_eq_32(&out, &out_b));
-    zeroize_bytes(&mut out_b);
-    let fault_mask = opaque(fault_mask | 0u8.wrapping_sub(mux_bad as u8));
-    let fault_mask2 = opaque(fault_mask2 | 0u8.wrapping_sub(opaque(mux_bad) as u8));
-    for i in 0..32 {
-        // Infective fallback: on any detected fault the output is the implicit-rejection key.
-        out[i] = (out[i] & !fault_mask) | (ss_rej[i] & fault_mask);
-        out[i] = (out[i] & !fault_mask2) | (ss_rej[i] & fault_mask2);
-    }
+    // Step 8: redundant dual mux and infective fallback (applies the `sel_flip` hook).
+    let res = fo_output(&ss_ok, &ss_rej, &d, faults);
 
     zeroize_bytes(&mut ss_rej);
     zeroize_bytes(&mut ss_ok);
     zeroize_fp(scratch_fp);
     zeroize_u32(scratch_u32);
     zeroize_bytes(scratch_u8);
-    CoreOutput { ss: out, fault: (opaque(fault_mask) | opaque(fault_mask2)) != 0 }
+    res
 }
