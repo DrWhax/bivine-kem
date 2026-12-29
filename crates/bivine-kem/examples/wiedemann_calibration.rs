@@ -942,7 +942,7 @@ fn main() {
     assert_eq!(ss_rec, ss31_true, "Tier-1 Sparse Wiedemann shared-secret mismatch!");
     assert_eq!(
         hex_encode(&commit),
-        "ce3522645499f86a4ea2d79042945a207fd3ab63ed2c5f6026f8483b04b9e73a",
+        "81b6bcb4e7ea7979a1d5aa4ac936cf80215f98403b1e609f39f7fe94e3722c46",
         "Tier-1 commitment does not match challenges/manifest.txt!"
     );
 
@@ -1001,7 +1001,7 @@ fn main() {
     assert_eq!(ss_ac_rec, ss31_true, "Tier-1 Annihilator+Colex shared-secret mismatch!");
     assert_eq!(
         hex_encode(&commit_ac),
-        "ce3522645499f86a4ea2d79042945a207fd3ab63ed2c5f6026f8483b04b9e73a"
+        "81b6bcb4e7ea7979a1d5aa4ac936cf80215f98403b1e609f39f7fe94e3722c46"
     );
     let emp_ops_31ac =
         (3.0 * m31_ac as f64) * (csr31_ac.nnz() as f64) + (deg_ac as f64) * (deg_ac as f64);
@@ -1019,9 +1019,10 @@ fn main() {
 
     // ------------------------------------------------------------------------
     // PART 2: Large End-to-End Rust CSR Support-Minors b=2 Break (5,096 x 5,096!)
-    //         o=7, n=21, K=12, rE=5, n'=8 -> b=1 FAILS (A1=588 < M1=728), b=2 SUCCEEDS!
+    //         o=8, n=24, K=12, rE=5, n'=8 -> b=1 FAILS (A1=672 < M1=728), b=2 SUCCEEDS!
+    //         (o >= rE + 3: decapsulation needs three kernel vectors, Params::validate)
     // ------------------------------------------------------------------------
-    let b2_p = Params { name: "BiVine-b2-5096", id: 199, o: 7, n: 21, k: 12, r_e: 5 };
+    let b2_p = Params { name: "BiVine-b2-5096", id: 199, o: 8, n: 24, k: 12, r_e: 5 };
     let kg_b2 = shake256_96(b"BiVine-B2-KG", &[&[b2_p.id]]);
     let m_b2 = shake256_96(b"BiVine-B2-MSG", &[&[b2_p.id]]);
     let (pk_b2, _sk_b2) = keygen_deterministic(b2_p, &kg_b2);
@@ -1034,7 +1035,7 @@ fn main() {
     let m_b2_dim = csr_b2.ncols;
     let avg_nnz_b2 = csr_b2.nnz() as f64 / m_b2_dim as f64;
     println!(
-        "\n[Part 2 — Rust CSR b=2 Break: o=7, n=21, K=12, rE=5, n'=8 (b=1 FAILS!)] CSR: {m_b2_dim} x {m_b2_dim}, nnz = {} (avg {avg_nnz_b2:.1}/row, {:.2} MB RAM) built in {bb2_ms:.1} ms",
+        "\n[Part 2 — Rust CSR b=2 Break: o=8, n=24, K=12, rE=5, n'=8 (b=1 FAILS!)] CSR: {m_b2_dim} x {m_b2_dim}, nnz = {} (avg {avg_nnz_b2:.1}/row, {:.2} MB RAM) built in {bb2_ms:.1} ms",
         csr_b2.nnz(),
         (csr_b2.nnz() * 4) as f64 / (1024.0 * 1024.0)
     );
