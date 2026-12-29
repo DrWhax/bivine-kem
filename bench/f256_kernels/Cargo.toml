@@ -9,6 +9,10 @@ f256_cm3 = { path = "cortex_m3" }
 # the e2e mode and the solve rows call the real crate (single thread: no `parallel`)
 bivine-kem = { path = "../../crates/bivine-kem", default-features = false, features = ["std"] }
 
+[lints.rust]
+# --cfg f256_emulate_gfni: run the GFNI backend's logic on CPUs without GFNI (see gf_x86.rs)
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(f256_emulate_gfni)"] }
+
 [profile.release]
 opt-level = 3
 codegen-units = 1

@@ -106,6 +106,10 @@ RUSTFLAGS="-C target-cpu=native" cargo build --release --target-dir target/nativ
   - its kernels can inline;
   - plain loops (conversions, copies, XORs) auto-vectorize with AVX2 in both fields.
 - Report the default build. Use the native run to see how much the F₂₅₁ side gains from inlining.
+- **Checking the GFNI backend without GFNI hardware:** build with `RUSTFLAGS="--cfg f256_emulate_gfni"`.
+  - `vgf2p8mulb` then becomes a byte-wise multiply, and the backend is selected on any AVX2 CPU.
+  - The self-test and the e2e checks then cover the rest of its code.
+  - Use this for correctness only, never for timings. It runs under `qemu-x86_64 -cpu max`, which has AVX2 but no GFNI.
 
 ### Cortex-M3 (static estimate)
 

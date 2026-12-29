@@ -337,19 +337,42 @@ impl GfOps for Avx2 {
 }
 
 // ---------------------------------------------------------------- GFNI
+// `--cfg f256_emulate_gfni` (correctness checks only, e.g. under QEMU, which has no GFNI):
+// the two multiply intrinsics become a byte-wise mul_ct, the backend is compiled for AVX2 only
+// (with `gfni` enabled LLVM also uses vgf2p8affineqb for byte shifts), and e2e selects it on
+// any AVX2 CPU, so everything else in it (tails, masked dot3, solver, decaps) runs.
+#[cfg(not(f256_emulate_gfni))]
+use core::arch::x86_64::{_mm_gf2p8mul_epi8, _mm256_gf2p8mul_epi8};
+
+#[cfg(f256_emulate_gfni)]
+#[inline(always)]
+unsafe fn _mm256_gf2p8mul_epi8(a: __m256i, b: __m256i) -> __m256i {
+    let (x, y) = unsafe { (core::mem::transmute::<__m256i, [u8; 32]>(a), core::mem::transmute::<__m256i, [u8; 32]>(b)) };
+    unsafe { core::mem::transmute(core::array::from_fn::<u8, 32, _>(|i| crate::gf::mul_ct(x[i], y[i]))) }
+}
+
+#[cfg(f256_emulate_gfni)]
+#[inline(always)]
+unsafe fn _mm_gf2p8mul_epi8(a: __m128i, b: __m128i) -> __m128i {
+    let (x, y) = unsafe { (core::mem::transmute::<__m128i, [u8; 16]>(a), core::mem::transmute::<__m128i, [u8; 16]>(b)) };
+    unsafe { core::mem::transmute(core::array::from_fn::<u8, 16, _>(|i| crate::gf::mul_ct(x[i], y[i]))) }
+}
+
 impl GfOps for Gfni {
     const NAME: &'static str = "GFNI";
     const NATIVE_VV: bool = true;
     type Tab = __m256i;
 
     #[inline(always)]
-    #[target_feature(enable = "avx2,gfni")]
+    #[cfg_attr(not(f256_emulate_gfni), target_feature(enable = "avx2,gfni"))]
+    #[cfg_attr(f256_emulate_gfni, target_feature(enable = "avx2"))]
     unsafe fn tab(c: u8) -> __m256i {
         _mm256_set1_epi8(c as i8)
     }
 
     #[inline(always)]
-    #[target_feature(enable = "avx2,gfni")]
+    #[cfg_attr(not(f256_emulate_gfni), target_feature(enable = "avx2,gfni"))]
+    #[cfg_attr(f256_emulate_gfni, target_feature(enable = "avx2"))]
     unsafe fn tabs(cs: &[u8], out: &mut [__m256i]) {
         for (o, &c) in out.iter_mut().zip(cs) {
             *o = _mm256_set1_epi8(c as i8);
@@ -357,7 +380,8 @@ impl GfOps for Gfni {
     }
 
     #[inline(always)]
-    #[target_feature(enable = "avx2,gfni")]
+    #[cfg_attr(not(f256_emulate_gfni), target_feature(enable = "avx2,gfni"))]
+    #[cfg_attr(f256_emulate_gfni, target_feature(enable = "avx2"))]
     unsafe fn madd(dst: &mut [u8], t: __m256i, src: &[u8]) {
         unsafe {
             let c = _mm256_castsi256_si128(t);
@@ -366,7 +390,8 @@ impl GfOps for Gfni {
     }
 
     #[inline(always)]
-    #[target_feature(enable = "avx2,gfni")]
+    #[cfg_attr(not(f256_emulate_gfni), target_feature(enable = "avx2,gfni"))]
+    #[cfg_attr(f256_emulate_gfni, target_feature(enable = "avx2"))]
     unsafe fn madd3(d0: &mut [u8], d1: &mut [u8], d2: &mut [u8], t: [__m256i; 3], src: &[u8]) {
         unsafe {
             Self::madd(d0, t[0], src);
@@ -376,7 +401,8 @@ impl GfOps for Gfni {
     }
 
     #[inline(always)]
-    #[target_feature(enable = "avx2,gfni")]
+    #[cfg_attr(not(f256_emulate_gfni), target_feature(enable = "avx2,gfni"))]
+    #[cfg_attr(f256_emulate_gfni, target_feature(enable = "avx2"))]
     unsafe fn mul(dst: &mut [u8], t: __m256i, src: &[u8]) {
         unsafe {
             let c = _mm256_castsi256_si128(t);
@@ -385,7 +411,8 @@ impl GfOps for Gfni {
     }
 
     #[inline(always)]
-    #[target_feature(enable = "avx2,gfni")]
+    #[cfg_attr(not(f256_emulate_gfni), target_feature(enable = "avx2,gfni"))]
+    #[cfg_attr(f256_emulate_gfni, target_feature(enable = "avx2"))]
     unsafe fn dot3(a: &[u8], b0: &[u8], b1: &[u8], b2: &[u8]) -> [u8; 3] {
         let len = a.len();
         assert!(b0.len() == len && b1.len() == len && b2.len() == len);
@@ -436,13 +463,15 @@ impl GfOps for Gfni {
     }
 
     #[inline(always)]
-    #[target_feature(enable = "avx2,gfni")]
+    #[cfg_attr(not(f256_emulate_gfni), target_feature(enable = "avx2,gfni"))]
+    #[cfg_attr(f256_emulate_gfni, target_feature(enable = "avx2"))]
     unsafe fn transpose(src: &[u8], rows: usize, cols: usize, ss: usize, dst: &mut [u8], ds: usize) {
         unsafe { crate::gf::transpose_tiled(src, rows, cols, ss, dst, ds, |s, ss, d, ds| tile16(s, ss, d, ds)) }
     }
 
     #[inline(always)]
-    #[target_feature(enable = "avx2,gfni")]
+    #[cfg_attr(not(f256_emulate_gfni), target_feature(enable = "avx2,gfni"))]
+    #[cfg_attr(f256_emulate_gfni, target_feature(enable = "avx2"))]
     unsafe fn and_or(a: &[u8], m: &[u8]) -> u8 {
         unsafe { and_or_avx2(a, m) }
     }

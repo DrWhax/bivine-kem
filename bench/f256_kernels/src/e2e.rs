@@ -1472,6 +1472,10 @@ pub fn gf_impls() -> Vec<GfImpl> {
         if !no_gfni && std::arch::is_x86_feature_detected!("gfni") && std::arch::is_x86_feature_detected!("avx2") {
             v.push(gf_impl!("GF(2^8) GFNI (AVX2)", Gfni, true, "avx2,gfni"));
         }
+        #[cfg(f256_emulate_gfni)] // correctness checks only: see gf_x86.rs
+        if !no_gfni && !std::arch::is_x86_feature_detected!("gfni") && std::arch::is_x86_feature_detected!("avx2") {
+            v.push(gf_impl!("GF(2^8) GFNI (AVX2), vgf2p8mulb EMULATED", Gfni, true, "avx2"));
+        }
         if std::arch::is_x86_feature_detected!("avx2") {
             v.push(gf_impl!("GF(2^8) PSHUFB (AVX2)", Avx2, true, "avx2"));
         }
