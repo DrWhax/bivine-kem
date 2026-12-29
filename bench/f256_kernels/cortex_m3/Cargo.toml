@@ -1,0 +1,11 @@
+[package]
+name = "f256_cm3"
+version = "0.1.0"
+edition = "2024"
+description = "Constant-time F_251 and GF(2^8) kernels for Cortex-M3 (no_std), for the static cycle estimate in cm3_cycles.py"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+codegen-units = 1

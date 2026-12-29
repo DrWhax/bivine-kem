@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+# portable constant-time kernels (Cortex-M3 candidates), checked by the self-test
+f256_cm3 = { path = "cortex_m3" }
 
 [profile.release]
 opt-level = 3

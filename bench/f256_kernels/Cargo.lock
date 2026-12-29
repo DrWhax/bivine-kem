@@ -3,5 +3,12 @@
 version = 4
 
 [[package]]
+name = "f256_cm3"
+version = "0.1.0"
+
+[[package]]
 name = "f256_kernels"
 version = "0.1.0"
+dependencies = [
+ "f256_cm3",
+]
