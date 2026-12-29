@@ -38,19 +38,29 @@ See [paper section 3](paper/main.md#3-construction-of-bivine-kem-and-bivine-pke)
 
 | Parameter set | KeyGen | Encaps | Decaps | Decaps (masked) | Decaps (bare metal) |
 |---|---:|---:|---:|---:|---:|
-| `BiVine-KEM-128` | 3.91 ms | 2.02 ms | 5.89 ms | 132.1 ms | 15.5 ms |
-| `BiVine-KEM-192` | 9.50 ms | 4.56 ms | 12.61 ms | 299.9 ms | 43.5 ms |
-| `BiVine-KEM-256` | 18.13 ms | 9.81 ms | 25.86 ms | 609.2 ms | 102.2 ms |
+| `BiVine-KEM-128` | 2.96 ms | 1.55 ms | 4.29 ms | 90.8 ms | 10.7 ms |
+| `BiVine-KEM-192` | 7.22 ms | 3.55 ms | 9.65 ms | 220.1 ms | 32.3 ms |
+| `BiVine-KEM-256` | 15.64 ms | 6.97 ms | 18.52 ms | 441.0 ms | 74.2 ms |
 
 How the numbers were measured:
 
 - **Setup:** Rust 1.101 with `--release` and the default features. The `parallel` feature spreads keygen, encaps and decaps work across threads. Bare-metal decaps uses one core.
-- **Load:** the machine was running other jobs at the time. Each figure is the best of four runs. Run-to-run variation was up to about 25%.
-- **Encaps and decaps:** these stream the public matrices from the seed. With a pre-expanded key they are faster. At level 1, encaps takes 0.61 ms and decaps 5.29 ms.
+- **Load:** each figure is the best of six runs, at a load average of about 5.5 (another application was using two to three cores). Run-to-run variation was up to about 39%.
+- **Encaps and decaps:** these stream the public matrices from the seed. With a pre-expanded key they are faster. At level 1, encaps takes 0.41 ms and decaps 3.62 ms.
 - **Masked decaps:** 3-share masking with fault checks (`decaps_masked_dfa`).
 - **Bare-metal decaps:** the `no_std`, no-allocation API (`decaps_baremetal`) on one core. It runs in constant time but is not masked.
-- **Reproduce:** `cargo run --release` in `crates/bivine-kem` prints every column. `python3 bench/compare.py --runs 4` gives the best of four runs, and `--baseline REV` compares against another revision ([bench/README.md](bench/README.md)).
-- **x86-64:** the AVX2 figures for the earlier parameter sets have not been measured again for v3.
+- **Reproduce:** `cargo run --release` in `crates/bivine-kem` prints every column. `python3 bench/compare.py --runs 6` gives the best of six runs, and `--baseline REV` compares against another revision ([bench/README.md](bench/README.md)).
+- **x86-64:** see below.
+
+### x86-64: GitHub Actions runner, AMD EPYC 9V45 (4 vCPUs, AVX2)
+
+| Parameter set | KeyGen | Encaps | Decaps | Decaps (masked) | Decaps (bare metal) |
+|---|---:|---:|---:|---:|---:|
+| `BiVine-KEM-128` | 7.40 ms | 2.80 ms | 7.60 ms | 268.9 ms | 15.9 ms |
+| `BiVine-KEM-192` | 24.21 ms | 7.88 ms | 19.70 ms | 655.2 ms | 46.5 ms |
+| `BiVine-KEM-256` | 67.48 ms | 17.35 ms | 40.94 ms | 1,312.3 ms | 108.6 ms |
+
+Best of four runs of `bench/compare.py` on a shared 4-vCPU VM ([run 52446377931](https://github.com/DrWhax/bivine-kem/actions/runs/52446377931)), so the figures are indicative. The runner type varies between runs. At level 1 with a pre-expanded key, encaps takes 0.80 ms and decaps 4.88 ms. To reproduce, run the manual workflow `Benchmarks (x86-64)` ([.github/workflows/bench.yml](.github/workflows/bench.yml)), for example with `gh workflow run bench.yml`.
 
 **Security and correctness:**
 
@@ -88,7 +98,7 @@ See [.github/workflows/ci.yml](.github/workflows/ci.yml) for every check that CI
 | [crates/bivine-kem/](crates/bivine-kem/) | Rust implementation of the KEM and of the PKE (HPKE with in-crate SHA-256, HKDF and ChaCha20-Poly1305). |
 | [crates/bivine-inlean/](crates/bivine-inlean/) | Rust primitives checked against Lean definitions at compile time ([inlean](https://github.com/shergin/inlean)). |
 | [lean/](lean/) | Lean 4 formalization (`BiVineProof`): correctness, security composition, masking gadgets. No `sorry`, no custom axioms. |
-| [analysis/](analysis/) | Python security estimator, attack experiments, and a reference implementation for differential testing. |
+| [analysis/](analysis/) | Python security estimator, attack experiments, a reference implementation for differential testing, and the [F₂₅₆ evaluation](analysis/f256_evaluation.md) (switching fields: no-go for now). |
 | [scripts/](scripts/) | Assembly audits (x86-64, ARM64, Cortex-M3) and a binary fault-injection audit. |
 | [bench/](bench/) | Benchmark harness (best-of-N and A/B against a git revision), profile parser, and the F₂₅₁ against GF(2⁸) kernel benchmark. |
 

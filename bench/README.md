@@ -2,7 +2,7 @@
 
 | Path | What it measures | Feeds |
 |---|---|---|
-| [compare.py](compare.py) | Best-of-N timings of the crate's benchmark binary, and an interleaved A/B run against any git revision | README benchmark table, paper Table 7 and the core-vs-v2 comparison in paper Section 5.2 |
+| [compare.py](compare.py) | Best-of-N timings of the crate's benchmark binary, and an interleaved A/B run against any git revision | README benchmark table, paper Table 7 and the shared-core comparison in paper Section 5.2 |
 | [profile_attribution.py](profile_attribution.py) | Inclusive time per function from a macOS `sample` call graph | The profile in [analysis/f256_evaluation.md](../analysis/f256_evaluation.md) |
 | [f256_kernels/](f256_kernels/) | F₂₅₁ against GF(2⁸) kernels (axpy, row elimination, dot product, Σ rᵢMᵢ, Gauss–Jordan): NEON on aarch64; scalar, AVX2, PSHUFB and GFNI on x86_64 | The kernel tables in [analysis/f256_evaluation.md](../analysis/f256_evaluation.md); the x86 section of [f256_kernels/condition4.md](f256_kernels/condition4.md) |
 | [f256_kernels/cm3_cycles.py](f256_kernels/cm3_cycles.py) | Static Cortex-M3 cycle estimate (instruction counts × TRM timings, not a measurement) of the portable kernels in [f256_kernels/cortex_m3/](f256_kernels/cortex_m3/) | The Cortex-M3 section of [f256_kernels/condition4.md](f256_kernels/condition4.md) |
