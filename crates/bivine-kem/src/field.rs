@@ -31,6 +31,13 @@ impl Fp {
         }
     }
 
+    /// Construct from bits that are already a canonical value (used only by `ct::opaque`,
+    /// which returns the bits it was given).
+    #[inline(always)]
+    pub(crate) const fn from_canonical_unchecked(v: u8) -> Self {
+        Self(v)
+    }
+
     /// Construct directly from a canonical `v < 251` (panics if `v >= 251`, in all build profiles).
     #[inline]
     pub const fn new_checked(v: u8) -> Self {
@@ -252,14 +259,14 @@ pub fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {
     }
     // Opaque to LLVM, so the accumulate loop cannot be turned into an early exit on the first
     // differing byte (e.g. when inlined into the DEM tag check `if valid`).
-    core::hint::black_box(diff) == 0
+    crate::ct::opaque(diff) == 0
 }
 
 /// Constant-time selection between two 32-byte arrays using an explicit `0x00`/`0xFF` mask.
-/// Uses `core::hint::black_box` on the mask to prevent LLVM from introducing secret-dependent branches.
+/// Passes the mask through `ct::opaque` so LLVM cannot turn the selection into a branch.
 #[inline]
 pub fn ct_select_32_mask(if_true: &[u8; 32], if_false: &[u8; 32], mask: u8) -> [u8; 32] {
-    let m = core::hint::black_box(mask);
+    let m = crate::ct::opaque(mask);
     let inv_m = !m;
     let mut out = [0u8; 32];
     for i in 0..32 {
@@ -271,7 +278,7 @@ pub fn ct_select_32_mask(if_true: &[u8; 32], if_false: &[u8; 32], mask: u8) -> [
 /// Constant-time selection between two 32-byte arrays from a `bool`.
 #[inline]
 pub fn ct_select_32(if_true: &[u8; 32], if_false: &[u8; 32], cond: bool) -> [u8; 32] {
-    let mask = 0u8.wrapping_sub(core::hint::black_box(cond) as u8);
+    let mask = 0u8.wrapping_sub(crate::ct::opaque(cond) as u8);
     ct_select_32_mask(if_true, if_false, mask)
 }
 

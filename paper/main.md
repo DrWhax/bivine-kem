@@ -15,8 +15,8 @@ This work studies the open problems of the note. We do not add algebraic structu
 
 1. **Analysis of the secret subspace assumption.** We compare the symmetric, alternating and bipartite ($O_L^T M_i O_R = 0$) variants. We give two attacks: a Schur-complement attack on single-product bilinear operators, and a bilinear dual attack on noisy tensor codes. We show that the bipartite variant removes $d = 1$ reconciliation and Pfaffian MinRank, and that it squares the dimension of the exterior and Schur–Macaulay contraction systems.
 2. **Post-quantum version of Note 000067.** The theorem holds against uniform QPT, $\mathsf{QPT/poly}$ and $\mathsf{QPT/qpoly}$ adversaries. We extend it to perfectly correct multi-bit encryption with an IND-CCA2 Fujisaki–Okamoto transform in the quantum random oracle model (QROM). The public key size drops from $\lambda^{18}$ to $\lambda^{6+\varepsilon}$ entries, and the mosaic threshold drops from $2^{10^{22}}$ to $2^{2.6 \times 10^{13}}$.
-3. **`BiVine-KEM` and `BiVine-PKE`.** The KEM works over $\mathbb{F}_{251}$ with a bipartite secret subspace. A ciphertext is one matrix $C = \sum_i r_i M_i + E$, where $E$ has low rank. Decryption recovers $r$ from the right kernel and from the left kernel of $O_L^T C O_R$. Either kernel is sufficient, so the decryption failure rate (DFR) is below $2^{-398.6}$, $2^{-526.1}$ and $2^{-653.7}$ for NIST levels 1, 3 and 5. This makes the decryption-failure term of the concrete QROM bound at most $2^{-\lambda}$ at $2^{64}$ queries. At level 1, the public key is 465.5 KB and the ciphertext is 33.8 KB. On a 15-core Apple M5 Pro, key generation takes 4.83 ms, encapsulation 2.21 ms and decapsulation 6.16 ms. The Rust implementation has no dependencies. It includes a `no_std` API without allocation, and a decapsulation with 3-share masking and fault countermeasures.
-4. **Machine-checked proofs.** A Lean 4 formalization proves 85 theorems in 15 modules, with no `sorry` and no custom axioms. A companion crate checks 21 Rust primitives against their Lean definitions at compile time.
+3. **`BiVine-KEM` and `BiVine-PKE`.** The KEM works over $\mathbb{F}_{251}$ with a bipartite secret subspace. A ciphertext is one matrix $C = \sum_i r_i M_i + E$, where $E$ has low rank. Decryption recovers $r$ from the right kernel and from the left kernel of $O_L^T C O_R$. Either kernel is sufficient, so the decryption failure rate (DFR) is below $2^{-207.2}$, $2^{-271.0}$ and $2^{-334.8}$ for NIST levels 1, 3 and 5. Parameters follow one design rule: $\mathrm{DFR} \le 2^{-(\lambda + 64)}$, and the cheapest known attack at least $\lambda + 10$ bits. At level 1, the public key is 266.7 KB, the ciphertext 23.8 KB and the secret key a 97-byte seed. On a 15-core Apple M5 Pro, key generation takes 3.91 ms, encapsulation 2.02 ms and decapsulation 5.89 ms. The Rust implementation has no dependencies. It includes a `no_std` API without allocation, one decapsulation core shared by all unmasked entry points, a decapsulation with 3-share masking and fault countermeasures, and `BiVine-PKE` as HPKE (RFC 9180).
+4. **Machine-checked proofs.** A Lean 4 formalization proves 87 theorems in 15 modules, with no `sorry` and no custom axioms. A companion crate defines 33 Rust functions in Lean and checks them at compile time: 21 primitives and 12 whole-function refinements, including the constant-time Gauss–Jordan routines of the decapsulation core.
 5. **Limitations.** We discuss the limits of oil-and-vinegar assumptions compared with lattices and codes.
 
 ---
@@ -136,36 +136,36 @@ This reduces the double exponent by almost 9 orders of magnitude. It also shows 
 
 ### 3.1 Algorithms
 
-We work over the prime field $\mathbb{F}_{251}$: one byte per element, odd characteristic, and constant-time Barrett reduction. The parameters are $(o, n, K, r_E)$ with $n = 3o$, $v = n - o = 2o$, even $K \le v$, and $r_E < o$. [SPEC.md](../SPEC.md) gives the byte-level specification.
+We work over the prime field $\mathbb{F}_{251}$: one byte per element, odd characteristic, and constant-time Barrett reduction. The parameters are $(o, n, K, r_E)$ with $n = 3o$, $v = n - o = 2o$, $K \le v$, and $r_E < o$. Every XOF input starts with the header $H(\mathit{tag}) = \mathrm{LE8}(|\mathit{tag}|) \| \mathit{tag} \| \mathit{id}$, which makes the inputs of different calls prefix-free; below, `"X"` stands for $H(\text{"BiVine3/X"})$. [SPEC.md](../SPEC.md) gives the byte-level specification.
 
 **`KeyGen(seed)`**
 
-1. Parse the 96-byte seed as `pk_seed_in (32B) || sk_seed (64B)`. Derive `pk_seed = SHAKE256("BiVine-PKSEED" || id || pk_seed_in, 32)` independently of `sk_seed`, and derive the 96-byte (768-bit) rejection secret `s_rej` and the secret matrices $S_L, S_R \in \mathbb{F}_{251}^{v \times o}$ from `SHAKE256("BiVine-KEYGEN" || id || pk_seed || sk_seed)`. Decoupling `pk_seed` from `sk_seed` and salting `sk_seed` with `pk_seed` prevents single-hash Grover inversion of `pk_seed` and multi-user key-seed amortization. Sampling uses a constant-time 64-bit reduction, with statistical distance below $2^{-56}$ per entry. The secret $o$-dimensional subspaces are $O_L = \binom{S_L}{I_o}$ and $O_R = \binom{S_R}{I_o} \in \mathbb{F}_{251}^{n \times o}$.
-2. For each $i \in \lbrace 0, \dots, K-1 \rbrace$, expand uniform blocks $L_i \in \mathbb{F}_{251}^{v \times v}$, $P_i \in \mathbb{F}_{251}^{v \times o}$ and $Q_i \in \mathbb{F}_{251}^{o \times v}$ from `SHAKE128("BiVine2-PUB" || id || pk_seed || i)`. This matches the public matrix expansion of FIPS 203 (ML-KEM). Then compute the $o \times o$ corner
+1. Parse the 96-byte seed as `pk_seed_in (32B) || sk_seed (64B)`. Derive `pk_seed = SHAKE256("PKSEED" || pk_seed_in, 32)` independently of `sk_seed`, and derive the 96-byte (768-bit) rejection secret `s_rej` and the secret matrices $S_L, S_R \in \mathbb{F}_{251}^{v \times o}$ from `SHAKE256("KEYGEN" || pk_seed || sk_seed)`. Decoupling `pk_seed` from `sk_seed` and salting `sk_seed` with `pk_seed` prevents single-hash Grover inversion of `pk_seed` and multi-user key-seed amortization. Sampling uses a constant-time 64-bit reduction, with statistical distance below $2^{-56}$ per entry. The secret $o$-dimensional subspaces are $O_L = \binom{S_L}{I_o}$ and $O_R = \binom{S_R}{I_o} \in \mathbb{F}_{251}^{n \times o}$.
+2. For each $i \in \lbrace 0, \dots, K-1 \rbrace$, expand uniform blocks $L_i \in \mathbb{F}_{251}^{v \times v}$, $P_i \in \mathbb{F}_{251}^{v \times o}$ and $Q_i \in \mathbb{F}_{251}^{o \times v}$ from `SHAKE128("PUB" || pk_seed || i)`. This matches the public matrix expansion of FIPS 203 (ML-KEM). Then compute the $o \times o$ corner
    $$R_i = -\big((S_L^T L_i + Q_i) S_R + S_L^T P_i\big) \in \mathbb{F}_{251}^{o \times o}$$
    and set $M_i = \begin{pmatrix} L_i & P_i \\ Q_i & R_i \end{pmatrix} \in \mathbb{F}_{251}^{n \times n}$. Then $O_L^T M_i O_R = 0$ for all $i$ (Lean: `BiVineProof.Mat.bivine_keygen_orthogonality`).
-3. The public key is `id`, `pk_seed` and $R_0, \dots, R_{K-1}$. This seed compression follows Petzoldt. The secret key is $(S_L, S_R)$, `s_rej`, the public key, and its hash `pk_hash`. Servers can expand $M_0, \dots, M_{K-1}$ once in memory (`ExpandedPublicKey`, `ExpandedSecretKey`). The expanded and streaming versions give identical outputs.
+3. The public key is `id`, `pk_seed` and $R_0, \dots, R_{K-1}$. This seed compression follows Petzoldt. The secret key is stored as `id` and the 96-byte seed, and loading it re-runs `KeyGen` (as in FIPS 203). The in-memory key is $(S_L, S_R)$, `s_rej`, the public key, and its hash `pk_hash`; because it is always derived from the seed, the trapdoor and the public key agree by construction, and no consistency check is needed when a key is loaded. Servers can expand $M_0, \dots, M_{K-1}$ once in memory (`ExpandedPublicKey`, `ExpandedSecretKey`). The expanded and streaming versions give identical outputs.
 
 **`Encaps(pk)`**
 
-1. Sample a 768-bit (96-byte) seed $m$. Expand the message vector $r \in \mathbb{F}_{251}^K$ from `SHAKE256("BiVine2-R" || id || pk_hash || m)`. At level 1, $K \log_2 251 \ge 988$ bits, so $r$ retains the full 768 bits of seed entropy, keeping the QROM $G_0$ O2H loss $2q\sqrt{2^{-768}} = 2^{-319} \ll 2^{-\lambda}$ at $q = 2^{64}$ queries (avoiding the $2^{-63}$ QROM floor of a 256-bit seed).
-2. Derive the noise factors $(U, V) \in (\mathbb{F}_{251}^{n \times r_E})^2$ from `SHAKE256("BiVine2-E" || id || pk_hash || r)`. They have full rank $r_E$ with probability greater than $1 - 2^{-790}$ at level 1.
+1. Sample a 768-bit (96-byte) seed $m$. Expand the message vector $r \in \mathbb{F}_{251}^K$ from `SHAKE256("R" || pk_hash || m)`. At level 1, $K \log_2 251 \ge 805$ bits, so $r$ retains the full 768 bits of seed entropy.
+2. Derive the noise factors $(U, V) \in (\mathbb{F}_{251}^{n \times r_E})^2$ from `SHAKE256("E" || pk_hash || r)`. They have full rank $r_E$ with overwhelming probability.
 3. Set $E = U V^T$, so $\mathrm{rank}(E) \le r_E$, and $C = \sum_{i=0}^{K-1} r_i M_i + E \in \mathbb{F}_{251}^{n \times n}$.
-4. Output the ciphertext $C$ and the shared secret `ss = SHAKE256("BiVine2-SS" || id || pk_hash || r || C)[0..32]`. The ciphertext is a single matrix. It needs no separate FO mask, because $E$ is a deterministic function of $r$.
+4. Output the ciphertext $C$ and the shared secret `ss = SHAKE256("SS" || pk_hash || r || C)[0..32]`. The ciphertext is a single matrix. It needs no separate FO mask, because $E$ is a deterministic function of $r$.
 
 **`Decaps(sk, C)`**
 
-1. Compute the implicit rejection key `ss_rej = SHAKE256("BiVine2-REJ" || id || pk_hash || s_rej || C)[0..32]`.
+1. Compute the implicit rejection key `ss_rej = SHAKE256("REJ" || pk_hash || s_rej || C)[0..32]`.
 2. Compute $Y = O_L^T C O_R \in \mathbb{F}_{251}^{o \times o}$. The public part cancels, so $Y = O_L^T E O_R = (O_L^T U)(V^T O_R)$ (Lean: `BiVineProof.Mat.bivine_projection_cancels_signal`).
 3. Run both branches, always:
    - **Branch 1 (right kernel).** Find $w_1, \dots, w_t \in \ker(Y)$, set $x_j = O_R w_j$, and solve $\sum_i \hat{r}_i (M_i x_j) = C x_j$ for $\hat{r}$.
    - **Branch 2 (left kernel).** Find $z_1, \dots, z_t \in \ker(Y^T)$, set $y_j = O_L z_j$, and solve $\sum_i \hat{r}_i (y_j^T M_i) = y_j^T C$ for $\hat{r}$.
 
-   Both branches use constant-time Gauss–Jordan elimination without early exits. One pass over the public matrices builds both linear systems. A second pass computes both sums $\sum_i \hat{r}_i M_i$.
+   Both branches use constant-time Gauss–Jordan elimination without early exits. One pass over the public matrices builds both linear systems. A second pass computes both sums $\sum_i \hat{r}_i M_i$. The plain, pre-expanded and bare-metal decapsulations run one implementation of these steps (`decaps_core.rs`), which allocates nothing; they differ only in where the public matrices come from.
 4. For each branch, compute $\hat{E} = C - \sum_i \hat{r}_i M_i$, derive $(U', V')$ from $\hat{r}$ as in encapsulation, and check in constant time that $U'(V')^T = \hat{E}$. This check is equivalent to full re-encryption (Lean: `BiVineProof.fo_reencryption_equivalence`).
-5. If either branch passes the check, return `SHAKE256("BiVine2-SS" || id || pk_hash || r_hat || C)`. Otherwise return `ss_rej`. The selection uses a constant-time mask, and all intermediate values are erased.
+5. If either branch passes the check, return `SHAKE256("SS" || pk_hash || r_hat || C)`. Otherwise return `ss_rej`. The selection uses a constant-time mask, and all intermediate values are erased.
 
-**`BiVine-PKE`** is the standard KEM-DEM composition (Cramer–Shoup) over `BiVine-KEM`. It uses a SHAKE256 keystream for encryption, and a keyed SHAKE256 MAC over the KEM ciphertext, the associated data, the length and the body.
+**`BiVine-PKE`** is HPKE (RFC 9180) in base mode over `BiVine-KEM`, with HKDF-SHA256 and ChaCha20-Poly1305: the KEM's shared secret enters the HPKE key schedule, and the KEM ciphertext is `enc`. This is a KEM-DEM composition (Cramer–Shoup) with a standard, separately analyzed DEM instead of a custom one. The `kem_id` is an unregistered placeholder.
 
 ### 3.2 Correctness and Decryption Failure Rate
 
@@ -178,21 +178,25 @@ The following bounds hold (Lean: `BiVineProof.bivine_end_to_end_correctness`):
 
 For $q = 251$ this gives:
 
-| Parameter set | $o - r_E$ | DFR | $4q\sqrt{\mathrm{DFR}}$ at $q = 2^{64}$ | ML-KEM DFR at the same level |
+| Parameter set | $o - r_E$ | DFR | $2^{64} \cdot \mathrm{DFR}$ | ML-KEM DFR at the same level |
 |---|---:|---:|---:|---:|
-| `BiVine-KEM-128` | 24 | $< 2^{-398.6}$ | $< 2^{-133.3}$ | ML-KEM-512: $2^{-139}$ |
-| `BiVine-KEM-192` | 32 | $< 2^{-526.1}$ | $< 2^{-197.1}$ | ML-KEM-768: $2^{-164}$ |
-| `BiVine-KEM-256` | 40 | $< 2^{-653.7}$ | $< 2^{-260.8}$ | ML-KEM-1024: $2^{-174}$ |
+| `BiVine-KEM-128` | 12 | $< 2^{-207.2}$ | $< 2^{-143.2}$ | ML-KEM-512: $2^{-139}$ |
+| `BiVine-KEM-192` | 16 | $< 2^{-271.0}$ | $< 2^{-207.0}$ | ML-KEM-768: $2^{-164}$ |
+| `BiVine-KEM-256` | 20 | $< 2^{-334.8}$ | $< 2^{-270.8}$ | ML-KEM-1024: $2^{-174}$ |
 
-We choose the gap $o - r_E$ so that the decryption-failure term $4q\sqrt{\mathrm{DFR}}$ of the concrete QROM bound (Section 3.3) is at most $2^{-\lambda}$ at $q = 2^{64}$ queries. This needs $\mathrm{DFR} \le 2^{-(2\lambda + 132)}$, which is far below the DFR of ML-KEM. The cost is larger keys and ciphertexts than with a smaller gap (Table 6). Test 5 checks the DFR formula experimentally for $q = 3$ and $q = 5$.
+We choose the gap $o - r_E$ so that $\mathrm{DFR} \le 2^{-(\lambda + 64)}$. In the classical random oracle model, the decryption-failure term of the $\mathsf{FO}^{\not\perp}$ bound is about $q_H \cdot \mathrm{DFR}$, which is then at most $2^{-\lambda}$ for $q_H \le 2^{64}$ queries. The DFR is still far below that of ML-KEM.
+
+We do not size the gap with the generic QROM term $4q\sqrt{\mathrm{DFR}}$. Making that term small at $q = 2^{64}$ needs $\mathrm{DFR} \le 2^{-(2\lambda + 132)}$, about $2^{-388}$ at level 1. That doubles the gap and almost doubles the public key (the v2 parameter sets did this: 465.5 KB at level 1), to protect against a loss in the proof rather than against a known attack. The same bound also loses a square root on the OW-CPA advantage, so it is not tight at any DFR. The QROM statement of Section 3.3 still holds at the new parameters, with a weaker concrete bound. Test 5 checks the DFR formula experimentally for $q = 3$ and $q = 5$.
 
 ### 3.3 Security
 
 - **IND-CPA and ciphertext pseudorandomness** (Lean: `BiVineProof.bivine_kem_cpa_composition`). A 2-step hybrid gives, for every classical or quantum adversary $D$:
   $$\mathrm{Adv}_{\text{IND-CPA}}^{\text{BiVine}}(D) \le \mathrm{Adv}_{\text{Dec-BipSS}}(D_1) + \mathrm{Adv}_{\text{Dec-MinRank}}(D_2).$$
   For $Q$ challenge ciphertexts the bound is $\mathrm{Adv}_{\text{Dec-BipSS}} + Q \cdot \mathrm{Adv}_{\text{Dec-MinRank}}$ (Lean: `BiVineProof.bivine_kem_multi_challenge_composition`).
-- **IND-CCA2 in the QROM.** The underlying PKE is uniquely decodable. Conditioned on $(O_L, O_R)$, each $M_i$ is uniform on the $(n^2 - o^2)$-dimensional space $\lbrace M : O_L^T M O_R = 0 \rbrace$, so the map $(r, E) \mapsto \sum_i r_i M_i + E$ is injective except with probability at most $2 \cdot q^{K + 2 r_E (2n - 2 r_E) - (n^2 - o^2)}$, which is below $2^{-64{,}800}$ at level 1. The DFR is given in Section 3.2. The $\mathsf{FO}^{\not\perp}$ transform with implicit rejection therefore gives IND-CCA2 security in the QROM (Hofheinz–Hövelmanns–Kiltz 2017; Jiang et al. 2018). [proofs/qrom_fo_and_s2d.md](proofs/qrom_fo_and_s2d.md) gives the concrete bound. With the gaps of Section 3.2 and 768-bit encapsulation and rejection seeds ($m, s_{\text{rej}}$), both the decryption-failure term $4q\sqrt{\delta_{\text{DFR}}}$ ($< 2^{-133.3}, 2^{-197.1}, 2^{-260.8}$) and the seed/rejection O2H terms ($4q \cdot 2^{-384} = 2^{-318}$) are below $2^{-\lambda}$ at $q = 2^{64}$ queries. The bound still loses a square root on the OW-CPA advantage, as all generic QROM $\mathsf{FO}$ bounds do.
-- **`BiVine-PKE`** (Lean: `BiVineProof.bivine_pke_end_to_end_security`). One bound combines KEM pseudorandomness and DEM security.
+
+  **What the assumptions are.** `Dec-BipSS` says that $K \approx 2o$ random $n \times n$ matrices with a planted pair of $o$-dimensional subspaces satisfying $O_L^T M_i O_R = 0$, at $n = 3o$, are indistinguishable from uniform. It is a *new* assumption. It is related to the UOV assumption, but it is not the UOV assumption: UOV is a search problem about $o$ symmetric quadratic forms sharing one isotropic subspace, while `Dec-BipSS` is a decision problem about $K \approx 2o$ unrestricted bilinear forms with two different subspaces. More than two decades of UOV cryptanalysis therefore do not transfer to it automatically. The attacks in Section 4 are the ones we know how to adapt, and no search-to-decision reduction is known at $r = 3$ (Section 4.5). `Dec-MinRank` is a decisional MinRank problem with the specific noise distribution $E = UV^T$; MinRank itself is well studied, but this distribution and its multi-ciphertext use have only been analyzed here.
+- **IND-CCA2 in the QROM.** The underlying PKE is uniquely decodable. Conditioned on $(O_L, O_R)$, each $M_i$ is uniform on the $(n^2 - o^2)$-dimensional space $\lbrace M : O_L^T M O_R = 0 \rbrace$, so the map $(r, E) \mapsto \sum_i r_i M_i + E$ is injective except with probability at most $2 \cdot q^{K + 2 r_E (2n - 2 r_E) - (n^2 - o^2)}$, which is below $2^{-23{,}600}$ at level 1. The DFR is given in Section 3.2. The $\mathsf{FO}^{\not\perp}$ transform with implicit rejection therefore gives IND-CCA2 security in the QROM (Hofheinz–Hövelmanns–Kiltz 2017; Jiang et al. 2018). [proofs/qrom_fo_and_s2d.md](proofs/qrom_fo_and_s2d.md) gives the concrete bound. With 768-bit encapsulation and rejection seeds ($m, s_{\text{rej}}$), the seed and rejection O2H terms ($4q \cdot 2^{-384} = 2^{-318}$) are below $2^{-\lambda}$ at $q = 2^{64}$ queries. The decryption-failure term $4q\sqrt{\delta_{\text{DFR}}}$ is $2^{-37.6}$, $2^{-69.5}$ and $2^{-101.4}$ at $q = 2^{64}$; Section 3.2 explains why we size the parameters with the classical-ROM term $q \cdot \delta_{\text{DFR}} \le 2^{-\lambda}$ instead. The bound also loses a square root on the OW-CPA advantage, as all generic QROM $\mathsf{FO}$ bounds do.
+- **`BiVine-PKE`** (Lean: `BiVineProof.bivine_pke_end_to_end_security`). One bound combines KEM pseudorandomness and DEM security. The DEM is the HPKE key schedule with ChaCha20-Poly1305, whose security is analyzed in the HPKE literature (Alwen et al., EUROCRYPT 2021).
 
 ---
 
@@ -200,15 +204,15 @@ We choose the gap $o - r_E$ so that the decryption-failure term $4q\sqrt{\mathrm
 
 ### 4.1 Security Estimates
 
-`analysis/security_estimator.py` computes all estimates in this section. For Support Minors (Bardet et al., ASIACRYPT 2020; Bardet–Gilard 2025) it searches all column projections $n' \in [r_E + b, n]$, degrees $b \in \lbrace 1, \dots, 5 \rbrace$, and hybrid guesses $a \ge 0$. Quantum attackers get a Grover speedup of $q^{a/2}$ on the guesses. We report a conservative Wiedemann cost $3(r_E+1) M_b^2$, which ignores $K_{\text{eff}}$ in the row weight, and the standard cost $3(r_E+1) K_{\text{eff}} M_b^2$. The estimator also costs Support Minors after the row-annihilator rank drop (Section 4.4, item 6), which removes one rank from the instance. With the large gap $o - r_E$ of the current sets, this is the cheapest attack at all three levels, and the Support Minors columns of Table 4 report it.
+`analysis/security_estimator.py` computes all estimates in this section. For Support Minors (Bardet et al., ASIACRYPT 2020; Bardet–Gilard 2025) it searches all column projections $n' \in [r_E + b, n]$, degrees $b \in \lbrace 1, \dots, 5 \rbrace$, and hybrid guesses $a \ge 0$. Quantum attackers get a Grover speedup of $q^{a/2}$ on the guesses. We report a conservative Wiedemann cost $3(r_E+1) M_b^2$, which ignores $K_{\text{eff}}$ in the row weight, and the standard cost $3(r_E+1) K_{\text{eff}} M_b^2$. The estimator also costs Support Minors after the row-annihilator rank drop (Section 4.4, item 6), which removes one rank from the instance. With the smaller gap $o - r_E$ of the v3 sets the drop no longer helps: at level 1 it costs 1.3 bits more than the plain instance, and at levels 3 and 5 the projected instance is too small for Double-KKM. Plain Double-KKM Support Minors is the cheapest attack at all three levels, and the Support Minors columns of Table 4 report it.
 
 **Table 4.** Security estimates in bits. "C/Q" means classical/quantum.
 
-| Parameter set | Level | $(o, n, K, r_E)$ | DFR | Key: KS (C/Q) | Key: Wedge/Schur | CT: Kernel (C/Q) | CT: Support Minors after row-annihilator drop (fast MM / Double-KKM / standard) | Floor ($\alpha \ge 0.578$) |
+| Parameter set | Level | $(o, n, K, r_E)$ | DFR | Key: KS (C/Q) | Key: Wedge/Schur | CT: Kernel (C/Q) | CT: Support Minors (fast MM / Double-KKM / standard) | Floor ($\alpha \ge 0.578$) |
 |---|---:|---|---:|---:|---:|---:|---:|---:|
-| `BiVine-KEM-128` | 1 | $(62, 186, 124, 38)$ | $< 2^{-398.6}$ | 515 / 268 | 223.1 | 322 / 171 | 133.5 / 133.8 / 140.7 ($b = 2$) | 132.8 |
-| `BiVine-KEM-192` | 3 | $(91, 273, 180, 59)$ | $< 2^{-526.1}$ | 748 / 385 | 285.8 | 491 / 256 | 196.4 / 196.6 / 204.1 ($b = 3$) | 195.6 |
-| `BiVine-KEM-256` | 5 | $(120, 360, 240, 80)$ | $< 2^{-653.7}$ | 980 / 502 | 340.3 | 660 / 341 | 261.4 / 261.6 / 269.5 ($b = 4$) | 260.6 |
+| `BiVine-KEM-128` | 1 | $(52, 156, 101, 40)$ | $< 2^{-207.2}$ | 435 / 228 | 198.9 | 338 / 178 | 139.1 / 139.4 / 146.7 ($b = 3$) | 138.4 |
+| `BiVine-KEM-192` | 3 | $(76, 228, 152, 60)$ | $< 2^{-271.0}$ | 628 / 325 | 251.6 | 499 / 259 | 202.8 / 203.1 / 210.9 ($b = 4$) | 202.1 |
+| `BiVine-KEM-256` | 5 | $(102, 306, 202, 82)$ | $< 2^{-334.8}$ | 836 / 430 | 304.2 | 675 / 348 | 267.5 / 267.7 / 276.0 ($b = 5$) | 266.7 |
 | *AltOV-KEM-128* (comparison) | 1 | $(96, 288, 96, 76)$, $\mathbb{F}_{256}$ | $< 2^{-168}$ | 791 / 407 | 201.3 | 626 / 322 | 172.7 / 179.3 (without Pfaffians) | — |
 
 Notes on Table 4:
@@ -217,11 +221,13 @@ Notes on Table 4:
 - **Kernel:** the combinatorial kernel attack on the ciphertext.
 - **Fast MM:** Support Minors with fast rectangular matrix multiplication (ADWXXZ, SODA 2025).
 - **Double-KKM:** Support Minors with the conservative Double-KKM cost.
-- **Row-annihilator drop:** without the drop, Double-KKM Support Minors costs 137.1, 200.1 and 263.5 bits, so the drop saves 3.4, 3.5 and 2.0 bits.
+- **Row-annihilator drop:** 140.7 bits at level 1 (Double-KKM, $b = 5$); not applicable with Double-KKM at levels 3 and 5 (quantum hybrid Support Minors: 380.2 and 516.7 bits).
 - **Floor:** the cost at the Krylov limit $1 \cdot (r_E + 1) M^2$, which a dual matrix-multiplication exponent $\alpha \ge 0.578$ would reach (Section 4.4).
-- **AltOV-KEM-128:** an alternating variant over $\mathbb{F}_{256}$, for comparison. Its public key is 855 KB and its ciphertext 80.7 KB. Its row does not include the row-annihilator drop, which lowers its Double-KKM cost by 3.3 bits.
+- **AltOV-KEM-128:** an alternating variant over $\mathbb{F}_{256}$, for comparison. Its public key is 427.5 KB and its ciphertext 40.4 KB (one byte per element). Its row does not include the row-annihilator drop, which lowers its Double-KKM cost by 3.3 bits.
 
-The gap $o - r_E$ is set by the QROM target of Section 3.2. Given the gap, we chose the smallest public key (with $K$ a multiple of 4 and $K \le v$) for which every attack in Table 4 costs at least as much as in the earlier parameter sets $(46, 138, 88, 38)$, $(68, 204, 132, 59)$ and $(90, 270, 180, 79)$: 133.1, 196.8 and 260.2 bits under the conservative Double-KKM cost.
+**Design rule.** The parameter sets are the smallest public keys, over $o$, $K \le v$ and $r_E$ with $n = 3o$, that satisfy two conditions at level $\lambda$: $\mathrm{DFR} \le 2^{-(\lambda + 64)}$ (Section 3.2), and a floor of at least $\lambda + 10$ bits, where the floor is the Krylov-limit cost of Double-KKM Support Minors or of the row-annihilator drop, or any other modeled attack if that is cheaper. The margins are $+10.4$, $+10.1$ and $+10.7$ bits. The 10-bit margin is a judgment call: it covers a few further improvements of the size seen in recent years (Section 7, item 2), not an unknown structural attack. `analysis/security_estimator.py` checks the rule and fails if a set violates it.
+
+For comparison, the same search ([param_search.py](../analysis/param_search.py)) with a 5-bit margin gives 241.7, 813.0 and 1,943.4 KB, and with an ML-KEM-like DFR ($o - r_E = 8$ to 10) and a 5-bit margin it gives 186.0, 637.0 and 1,423.9 KB at levels 1, 3 and 5.
 
 The following attacks give no improvement on the three parameter sets:
 
@@ -231,7 +237,7 @@ The following attacks give no improvement on the three parameter sets:
 - The Support Minors Macaulay rank equals that of uniform random MinRank at $b = 1, 2, 3$ (Tests 4 and 6; `analysis/advanced_cryptanalysis.py`, ADV-1).
 - The exterior contraction dimension squares as predicted by Pieri's rule ($15 \to 225$, ADV-2).
 - Spans of multiple ciphertexts show no correlation (ADV-3).
-- With NIST `MAXDEPTH` $= 2^{64}$, the quantum gate counts are $2^{274.9}$, $2^{442.3}$ and $2^{609.7}$ for the kernel attack, and $2^{466.2}$, $2^{697.4}$ and $2^{928.6}$ for Kipnis–Shamir (ADV-4).
+- With NIST `MAXDEPTH` $= 2^{64}$, the quantum gate counts for the kernel attack and for Kipnis–Shamir are far above the targets (ADV-4; computed for the v2 sets, whose figures were $2^{274.9}$ and $2^{466.2}$ at level 1; the kernel and Kipnis–Shamir costs of the v3 sets in Table 4 are lower but still more than 35 bits above the Support Minors floor).
 
 [proofs/qrom_fo_and_s2d.md](proofs/qrom_fo_and_s2d.md) contains the concrete QROM bound, a search-to-decision theorem for the bipartite secret subspace, and the rank-1 hybrid transition theorem with its codimension-$d$ barrier.
 
@@ -247,7 +253,7 @@ A smaller field such as $\mathbb{F}_{16}$ (4 bits per element) could, in princip
 | 3 | $\ge 200.1$ bits PQ, DFR $\le 2^{-516}$ | 1,455.7 KB / 72.8 KB | 1,841.3 KB / 104.2 KB ($o = 154$, $K = 159$, $r_E = 90$) | Key 20.9% smaller, CT 30.2% smaller, 2.5× fewer field operations |
 | 5 | $\ge 269.4$ bits PQ, DFR $\le 2^{-644}$ | 3,375.0 KB / 126.6 KB | 4,267.3 KB / 190.1 KB ($o = 208$, $K = 202$, $r_E = 128$) | Key 20.9% smaller, CT 33.4% smaller, 2.5× fewer field operations |
 
-The DFR targets are those of Section 3.2, which make the QROM decryption-failure term at most $2^{-\lambda}$. The security targets are the estimates of the $\mathbb{F}_{251}$ sets under the cost model of this script (quantum hybrid Support Minors, with and without the row-annihilator drop).
+Table 5 was computed for the v2 parameter sets and their QROM DFR targets, and it has not been recomputed for v3. The scaling argument above does not depend on the targets. The security targets are the estimates of the $\mathbb{F}_{251}$ sets under the cost model of this script (quantum hybrid Support Minors, with and without the row-annihilator drop). [`analysis/f256_evaluation.md`](../analysis/f256_evaluation.md) evaluates $\mathbb{F}_{256}$ for v3: the floor is the same as over $\mathbb{F}_{251}$ at the same parameters, so the sizes do not change, and the case for it rests on speed and simpler masking.
 
 ### 4.3 End-to-End Attack Experiments
 
@@ -309,12 +315,12 @@ These results use [s2d_and_compression.py](../analysis/s2d_and_compression.py) a
     3. Shared rank-$s$ perturbations preserve the subspace with probability exactly $q^{-s \cdot d^\ast}$. At $s = 1$ and $d^\ast = o$ this is $2^{-494.2}$, $2^{-725.4}$ and $2^{-956.6}$ for levels 1, 3 and 5 (Lean Theorem 45).
     4. $\mathrm{GL}_n \times \mathrm{GL}_n \times \mathrm{GL}_K$ preserves $(o, d^\ast)$ (Lean Theorem 47). This gives worst-case to average-case self-reducibility within $\mathcal{H}_{o,d^\ast}$, but no black-box link between dimensions.
     5. *Formal black-box separation against sharp-threshold oracles* (Lean Theorems 86–87: `affine_perturbation_preserves_full_rank_iff`, `sharp_oracle_blackbox_query_lower_bound`). Any affine group-plus-perturbation query $M' = P^T (\sum_j r_j M_j) Q + \Delta$ preserves full $(o, o)$ orthogonality iff $(O_L')^T \Delta O_R' = 0$. Unlike LWE (where a canonical coordinate basis allows testing one secret entry $s_j$ in $O(q)$ queries), $\mathrm{GL}_o$ basis invariance couples all $o$ columns of $S_R$ into every functional $v \in O_R^\perp$, so even a correct single-entry guess drops $(o, o) \to (o, o - 1)$. Consequently, any black-box reduction with access only to a sharp-threshold oracle $\mathcal{O}_{\text{sharp}}$ (returning 1 on $\mathcal{H}_{o,o}$ and 0 on $\mathcal{H}_{o,d}$ for $d < o$) needs $\Omega(\epsilon q^o)$ queries for success probability $\epsilon$. Eliminating `Dec-BipSS` at $r = 3$ would therefore require a non-black-box or non-sharp reduction.
-- **Lower bound on public key size.** An exact counting argument (Lean Theorem 48) shows the following. Any unstructured seed compression `Expand(pk_seed, aux)` needs $|\mathsf{aux}| \ge K o^2 \log_2 q$ bits when $(O_L, O_R)$ is independent of `pk_seed`. Petzoldt compression meets this bound. If key generation is unrestricted, the bound is $|\mathsf{aux}| \ge (K o^2 - 2ov) \log_2 q$ bits. At level 1 this is 448.9 KB, or 96.4% of the 465.5 KB key.
-- **Smallest public key at 128 bits.** Consider all unstructured parameters $(q, o, n = 3o, K \le v, r_E)$ with at least 128 bits PQ under the cost model of `s2d_and_compression.py` (quantum hybrid Support Minors, including the multi-row annihilator rank drop), and with the QROM target $\mathrm{DFR} \le 2^{-388}$ of Section 3.2. The smallest public key is 392.1 KB ($q = 2039$, $o = 53$, $K = 104$, $r_E = 36$; 129.9 bits PQ). Over $\mathbb{F}_{251}$ it is 411.5 KB ($o = 62$, $K = 110$, $r_E = 38$; 129.1 bits PQ). Without the DFR target, the minimum is 155.5 KB ($q = 127$, $o = 45$, $K = 90$, $r_E = 35$), or 169.5 KB over $\mathbb{F}_{251}$. The level-1 set uses $K = 124$ (465.5 KB) to keep the security margin of the earlier parameter sets (Section 4.1).
+- **Lower bound on public key size.** An exact counting argument (Lean Theorem 48) shows the following. Any unstructured seed compression `Expand(pk_seed, aux)` needs $|\mathsf{aux}| \ge K o^2 \log_2 q$ bits when $(O_L, O_R)$ is independent of `pk_seed`. Petzoldt compression meets this bound. If key generation is unrestricted, the bound is $|\mathsf{aux}| \ge (K o^2 - 2ov) \log_2 q$ bits. At level 1 this is 256.1 KB, or 96.0% of the 266.7 KB key.
+- **Smallest public key at 128 bits.** Under the design rule of Section 4.1 over $\mathbb{F}_{251}$, the level-1 set (266.7 KB) is the smallest public key. Relaxing the rule shows what each part costs: a 5-bit margin gives 241.7 KB, and an ML-KEM-like DFR with a 5-bit margin gives 186.0 KB ($o = 46$, $K = 90$, $r_E = 38$). The v2 analysis with `s2d_and_compression.py` and the QROM DFR target found 392.1 KB as the smallest key over all fields ($q = 2039$), and 155.5 KB without a DFR target ($q = 127$); these figures use a different cost model and have not been recomputed.
 
 ### 4.6 Open Challenge Ladder
 
-`crates/bivine-kem/examples/challenge_ladder.rs` generates 11 public challenges, listed in [challenges/manifest.txt](../crates/bivine-kem/challenges/manifest.txt). Their estimated post-quantum security is 30.6, 37.0, 47.6, 56.0, 66.3, 85.5 ($b = 2$), 106.4, 132.4, 134.4 (`BiVine-KEM-128`), 197.2 (`BiVine-KEM-192`) and 262.1 bits (`BiVine-KEM-256`). The 30.6-bit tier is for calibration; `high_bit_attacks` solves it in about 12 s. Solutions can be verified against public commitments, for shared-secret recovery (`--check-ss`) and for key recovery (`--check-key`), without the secret key.
+`crates/bivine-kem/examples/challenge_ladder.rs` generates 11 public challenges, listed in [challenges/manifest.txt](../crates/bivine-kem/challenges/manifest.txt). Their estimated post-quantum security is 30.6, 37.0, 47.6, 56.0, 66.3, 85.5 ($b = 2$), 106.4, 132.4, 140.0 (`BiVine-KEM-128`), 203.7 (`BiVine-KEM-192`) and 268.3 bits (`BiVine-KEM-256`). The v3 challenges replace those of v2, because the domain separation changed. The 30.6-bit tier is for calibration; `high_bit_attacks` solves it in about 12 s. Solutions can be verified against public commitments, for shared-secret recovery (`--check-ss`) and for key recovery (`--check-key`), without the secret key.
 
 ---
 
@@ -324,13 +330,16 @@ The Rust crate `crates/bivine-kem` has no dependencies and no C code. It provide
 
 - **Build variants:** `no_std` without allocation (`--no-default-features`), with `alloc`, with `std`, and with `parallel`.
 - **SIMD and hashing:** NEON (ARM64) and AVX2 (x86-64) kernels. Public matrices are expanded with 2-way hardware SHA3 on ARMv8.2-A, or 4-way AVX2 Keccak on x86-64.
-- **Key types:** optional pre-expanded keys. Secret keys and XOF states are erased when dropped.
+- **Key types:** 97-byte seed secret keys, re-expanded on load, and optional pre-expanded keys. Secret keys and XOF states are erased when dropped.
+- **One decapsulation core:** `decaps`, `decaps_expanded` and `decaps_baremetal` call `decaps_core` (`src/decaps_core.rs`), which allocates nothing and takes the public matrices through a two-method interface. The constant-time RREF and solver exist once, there; `linalg::Matrix` wraps them.
+- **Optimization barriers:** values that must not be merged or recombined by the compiler (masking shares, duplicated fault checks, CT masks) pass through `ct::opaque`, an empty inline-assembly block with a register operand, instead of `core::hint::black_box`, which Rust documents as best effort only.
+- **PKE:** HPKE (RFC 9180) base mode, with SHA-256, HMAC, HKDF and ChaCha20-Poly1305 written in the crate and checked against the RFC test vectors.
 
 ### 5.1 Side-Channel and Fault Countermeasures
 
 **Constant time.** The plain decapsulation has no secret-dependent branches or memory accesses. The tools that check this are:
 
-- **`dudect`:** a Welch $t$-test, which passes with $|t| < 1.0$ (threshold 4.5).
+- **`dudect`:** a Welch $t$-test of valid against invalid ciphertexts (`cargo run --release -- --dudect`; threshold 4.5). For the shared decapsulation core, three runs on a heavily loaded machine gave $|t|$ between 0.26 and 0.77 at `BiVine-Toy` and between 0.28 and 2.08 at level 1, the largest under the heaviest load; single-threaded, 0.25 and 0.28.
 - **`scripts/audit_asm.py`:** an assembly audit. It finds no division instructions on x86-64 and ARM64. On Cortex-M3 it also finds no `UMULL`/`UMLAL` that touch secret data, because these instructions have variable latency on that core. On 32-bit targets, all field reductions use 32-bit folding (Lean: `fold16_mod251_exact`, `fold16_mod250_exact`).
 
 **Masked decapsulation** (`decaps_masked_dfa`, `crates/bivine-kem/src/masked.rs`). Internal red-team rounds found three implementation weaknesses, and we fixed them:
@@ -358,12 +367,14 @@ The decapsulation then moved to second-order (3-share, 2-SNI) masking. Its main 
 5. **Validation.** The validation steps are:
    - single-fault, double-fault and stage-skip fault tests;
    - first- and second-order bivariate TVLA with a Hamming-weight model on 4,000 simulated traces ($|t| < 4.5$ for both orders);
-   - an instruction-skip campaign on the compiled ARM64 binary (`scripts/binary_fi_audit.py`), covering the main body and every outlined closure and helper on the decision and MAC paths, with no successful bypass in 2,474 runs.
+   - an instruction-skip campaign on the compiled ARM64 binary (`scripts/binary_fi_audit.py`), covering the main body and every outlined closure and helper on the decision and MAC paths, with no successful bypass in 2,686 runs.
 
-**Bare-metal API** (`crates/bivine-kem/src/baremetal.rs`). The `no_std` API without allocation runs in constant time, but it is not masked. It has two additional protections:
+**Unmasked decapsulation core** (`crates/bivine-kem/src/decaps_core.rs`). The plain, pre-expanded and bare-metal decapsulations are constant time but not masked. Their shared core has these fault protections:
 
 - a redundant FO decision: two independent re-encryption checks with loop counters, an independent reject selector, two output multiplexers (one driven by each selector) whose results are compared, and an infective fallback to the rejection key;
-- a `ValidatedSecretKey` token, which is checked again on every call and also folded into both fault masks, so skipping its early return does not release the shared secret.
+- in the bare-metal API, a `ValidatedSecretKey` token issued by `expand_sk_baremetal`, which is checked again on every call and also folded into both fault masks, so skipping its early return does not release the shared secret.
+
+The binary instruction-skip campaign covers the masked decapsulation only; the core's fault protections are tested with injected faults at the source level.
 
 **Leakage model limits.** The masking proofs and the TVLA use the value (Hamming-weight) probing model. They do not cover these effects:
 
@@ -374,43 +385,29 @@ The decapsulation then moved to second-order (3-share, 2-SNI) masking. Its main 
 
 ### 5.2 Benchmarks
 
-We measured with `cargo run --release` in `crates/bivine-kem`, using Rust 1.101 and the default features. With the `parallel` feature, key generation, encapsulation and decapsulation use several threads.
-
-The two machines are:
-
-- an Apple M5 Pro, 15-core (ARM64, NEON, hardware SHA3);
-- an Intel Core i5-12400T (x86-64, AVX2, 6 cores and 12 threads).
-
-The Intel machine had some background load, so each value is the better of two runs. "Stream" expands the public matrices from the seed during each call. "Pre-exp." uses a pre-expanded key.
+We measured with `cargo run --release` in `crates/bivine-kem`, using Rust 1.101 and the default features, on an Apple M5 Pro, 15-core (ARM64, NEON, hardware SHA3). With the `parallel` feature, key generation, encapsulation and decapsulation use several threads. The machine was running other jobs, so each value is the best of four runs; run-to-run variation was up to about 25%. "Stream" expands the public matrices from the seed during each call. "Pre-exp." uses a pre-expanded key. The x86-64 figures of the v2 paper have not been measured again.
 
 **Table 6.** Sizes.
 
-| Parameter set | Public key | Ciphertext | Shared secret |
-|---|---:|---:|---:|
-| `BiVine-Toy` (testing only) | 2.0 KB | 0.9 KB | 32 B |
-| `BiVine-KEM-128` | 465.5 KB | 33.8 KB | 32 B |
-| `BiVine-KEM-192` | 1,455.7 KB | 72.8 KB | 32 B |
-| `BiVine-KEM-256` | 3,375.0 KB | 126.6 KB | 32 B |
+| Parameter set | Public key | Ciphertext | Secret key | Shared secret |
+|---|---:|---:|---:|---:|
+| `BiVine-Toy` (testing only) | 2.0 KB | 0.9 KB | 97 B | 32 B |
+| `BiVine-KEM-128` | 266.7 KB | 23.8 KB | 97 B | 32 B |
+| `BiVine-KEM-192` | 857.4 KB | 50.8 KB | 97 B | 32 B |
+| `BiVine-KEM-256` | 2,052.4 KB | 91.4 KB | 97 B | 32 B |
 
 **Table 7.** Apple M5 Pro (15-core). Times in milliseconds (stream / pre-exp.).
 
 | Parameter set | KeyGen | Encaps | Decaps | Masked decaps | Bare-metal decaps |
 |---|---:|---:|---:|---:|---:|
-| `BiVine-Toy` | 0.06 | 0.04 / 0.01 | 0.14 / 0.09 | 3.46 / 3.37 | — |
-| `BiVine-KEM-128` | 4.83 | 2.21 / 0.65 | 6.16 / 4.92 | 150.1 / 152.4 | 18.5 |
-| `BiVine-KEM-192` | 11.88 | 5.57 / 1.72 | 13.62 / 13.01 | 372.8 / 374.7 | 55.3 |
-| `BiVine-KEM-256` | 28.23 | 11.06 / 3.48 | 29.55 / 28.58 | 740.9 / 757.8 | 122.7 |
+| `BiVine-Toy` | 0.10 | 0.06 / 0.02 | 0.21 / 0.13 | 4.39 / 4.26 | 0.24 |
+| `BiVine-KEM-128` | 3.91 | 2.02 / 0.61 | 5.89 / 5.29 | 132.5 / 132.1 | 15.5 |
+| `BiVine-KEM-192` | 9.50 | 4.56 / 1.70 | 12.61 / 11.96 | 300.5 / 299.9 | 43.5 |
+| `BiVine-KEM-256` | 18.13 | 9.81 / 3.47 | 25.86 / 27.37 | 637.4 / 609.2 | 102.2 |
 
-**Table 8.** Intel Core i5-12400T. Times in milliseconds (stream / pre-exp.).
+Bare-metal decapsulation runs on one core with the `no_std` API.
 
-| Parameter set | KeyGen | Encaps | Decaps | Masked decaps | Bare-metal decaps |
-|---|---:|---:|---:|---:|---:|
-| `BiVine-Toy` | 0.12 | 0.07 / 0.03 | 0.25 / 0.16 | 10.2 / 9.9 | — |
-| `BiVine-KEM-128` | 8.62 | 3.77 / 1.18 | 10.19 / 8.28 | 443.4 / 440.9 | 30.1 |
-| `BiVine-KEM-192` | 31.38 | 10.30 / 2.94 | 25.73 / 20.61 | 1,098.7 / 1,092.9 | 88.7 |
-| `BiVine-KEM-256` | 57.34 | 20.74 / 5.77 | 49.94 / 42.54 | 2,150.2 / 2,146.3 | 192.7 |
-
-Bare-metal decapsulation runs on one core with the `no_std` API, and we measured it separately (best of 5 × 40 calls).
+On the same parameters and in interleaved runs, moving the plain decapsulation onto the shared core with the redundant FO decision cost between 1% and 22% (best of three); KeyGen and Encaps, which did not change, moved by up to 17% in the same runs, so part of that is noise. Masked decapsulation became 3–14% faster, because the share barriers are now inline instead of out-of-line calls.
 
 ---
 
@@ -441,7 +438,7 @@ The Lean 4 project in `lean/` (`BiVineProof`, Lean v4.35.0) proves 87 theorems i
 | `ConcreteGameHopping.lean` | `concrete_pmf_distinguishing_le_tv`, `concrete_pmf_data_processing`, `concrete_pmf_hybrid_telescope`, `concrete_pmf_bad_event_difference_lemma` | Game hopping over finite distributions: TV bound, data processing, hybrid telescoping, Shoup's difference lemma. |
 | `QuantumO2H.lean` | `quantum_oracle_is_unitary`, `quantum_oracle_diff_bound`, `quantum_o2h_first_principles`, `quantum_measurement_diff_sharp`, `quantum_o2h_measurement_advantage_sharp`, and others | One-way-to-hiding in a finite-dimensional Hilbert space over $\mathbb{Z}[i]^N$, with the factor-2 bound of Ambainis–Hamburg–Unruh. |
 
-The crate `crates/bivine-inlean` uses `inlean` 0.2.3 (Lean v4.36.0) to define 31 functions of `bivine-kem` in Lean and compile them into Rust: 21 scalar primitives (`lib.rs`, including the 3-share gadgets `isw_refresh3`, `isw_mul3`, `sec_and3_u64`, `a2b_3share_add5`) plus 10 whole-function refinement and fault-check functions (`decaps_refinement.rs`, including 32-bit `fold16` reductions, independent accept/reject fault selectors, 3-share keyed poison, whole-slice `dot_fp`/`ct_eq`/`ct_select`, Step 2 secret-subspace projection $Y = O_L^T C O_R$, full dual-branch FO re-encryption finalization with fault-safe rejection, and 3-share masked `SecMux` shared-secret recombination). Differential tests compare every function with `bivine-kem` (including real `BiVine-Toy` and `BiVine-KEM-128` keys and ciphertexts). The Lean results are stored in `.inlean/`, so the crate builds without Lean. CI checks these stored results against Lean. Whole-function refinement of the remaining Keccak/XOF streaming and full Gauss–Jordan RREF loops inside `decaps` / `decaps_masked_dfa` remains future work.
+The crate `crates/bivine-inlean` uses `inlean` 0.2.3 (Lean v4.36.0) to define 33 functions of `bivine-kem` in Lean and compile them into Rust: 21 scalar primitives (`lib.rs`, including the 3-share gadgets `isw_refresh3`, `isw_mul3`, `sec_and3_u64`, `a2b_3share_add5`) plus 10 whole-function refinement and fault-check functions (`decaps_refinement.rs`, including 32-bit `fold16` reductions, independent accept/reject fault selectors, 3-share keyed poison, whole-slice `dot_fp`/`ct_eq`/`ct_select`, Step 2 secret-subspace projection $Y = O_L^T C O_R$, full dual-branch FO re-encryption finalization with fault-safe rejection, and 3-share masked `SecMux` shared-secret recombination), plus the two constant-time Gauss–Jordan routines of the decapsulation core (`gauss_jordan_refinement.rs`: `ct_right_nullspace_fixed` and `ct_solve_unique`, including the 16-lane SIMD row update). For these two, Lean proves soundness: every returned nullspace vector satisfies $Y w = 0$ whatever the flag, a set flag means the first vector is nonzero, and a set solver flag means $A x = b$ (`ctRightNullspaceFixed_kernel`, `ctSolveUnique_sound`; 116 theorems in the block). Completeness (the flag is set whenever a kernel vector or unique solution exists) and linear independence of the returned vectors are not proved; the differential tests cover them on about 10,000 random and real-decapsulation systems. Differential tests compare every function with `bivine-kem` (including real `BiVine-Toy` and `BiVine-KEM-128` keys and ciphertexts). The Lean results are stored in `.inlean/`, so the crate builds without Lean. CI checks these stored results against Lean. Whole-function refinement of the Keccak/XOF streaming and of the masked RREF inside `decaps_masked_dfa` remains future work.
 
 ---
 
@@ -451,8 +448,9 @@ Are oil-and-vinegar schemes less safe than lattice-based or code-based schemes? 
 
 1. **No worst-case to average-case reduction.** For LWE, solving average-case instances solves worst-case lattice problems such as GapSVP and SIVP (Regev 2005; Peikert 2009). The secret subspace problem is an average-case assumption about a planted structure. In this respect it is closer to planted clique (Liu–Qiao–Tang–Zhang 2026).
 2. **Algebraic attack surface.** Even without rings or cyclic structure, the planted subspace creates algebraic structure in exterior and Schur algebras. Attacks on it have improved several times: Kipnis–Shamir (1998), Beullens' intersection attack (2020), Ran's exterior wedge attack (2025), and the Schur–Macaulay attack of Merz and Ran (2026). Further progress is possible.
-3. **Phase transitions and key size.** Secret subspace problems become polynomial at $r \le 2$ (non-commutative rank) and at $K = \Omega(v^2)$ (linearization). Public keys need $\Omega(n^3)$ field elements uncompressed, or $\Omega(K o^2)$ compressed. At level 1 this is about 466 KB, compared with 800 B for ML-KEM-512.
-4. **Two assumptions.** Practical sizes need two assumptions: decisional secret subspace and decisional MinRank. Encryption from search secret subspace alone (Note 000067) still needs $\lambda > 2^{2.6 \times 10^{13}}$, even after our improvements.
+3. **Phase transitions and key size.** Secret subspace problems become polynomial at $r \le 2$ (non-commutative rank) and at $K = \Omega(v^2)$ (linearization). Public keys need $\Omega(n^3)$ field elements uncompressed, or $\Omega(K o^2)$ compressed. At level 1 this is about 267 KB, compared with 800 B for ML-KEM-512.
+4. **Two new assumptions.** Practical sizes need two assumptions: decisional bipartite secret subspace and decisional MinRank with low-rank noise $UV^T$. Neither is the UOV assumption, and neither has been studied outside this project (Section 3.3). Encryption from search secret subspace alone (Note 000067) still needs $\lambda > 2^{2.6 \times 10^{13}}$, even after our improvements.
+5. **Margins are relative to known attacks.** The parameter sets keep 10 bits above the cheapest attack we know how to cost (Section 4.1). That margin says nothing about attacks that exploit the bipartite structure in a way we have not found.
 
 **Recommendation.** For deployment today, use ML-KEM, alone or in a hybrid with ECDH over P-384 or P-521, or use Classic McEliece. Both are much better studied than any oil-and-vinegar PKE.
 

@@ -4,6 +4,7 @@ use std::env;
 use std::hint::black_box;
 use std::time::Instant;
 
+use bivine_kem::baremetal;
 use bivine_kem::field::Fp;
 use bivine_kem::kem::{
     Ciphertext, ExpandedPublicKey, ExpandedSecretKey, decaps, decaps_expanded,
@@ -63,12 +64,23 @@ fn bench_params(params: Params, iters: usize) {
     let _exp_ms = t_exp.elapsed().as_secs_f64() * 1000.0;
     let esk = ExpandedSecretKey::from_secret_key(&sk);
 
+    // Bare-metal (no_std, no allocation, one core) expanded key and scratch.
+    let mut bm_esk = vec![0u8; params.expanded_sk_bytes()];
+    let mut bm_kg_fp = vec![Fp::ZERO; baremetal::keygen_scratch_fp_len(params)];
+    let mut bm_kg_u32 = vec![0u32; baremetal::keygen_scratch_u32_len(params)];
+    let bm_vsk = baremetal::expand_sk_baremetal(params, sk.to_bytes().as_slice(), &mut bm_esk, &mut bm_kg_fp, &mut bm_kg_u32)
+        .expect("bare-metal key expansion");
+    let mut bm_fp = vec![Fp::ZERO; baremetal::decaps_scratch_fp_len(params)];
+    let mut bm_u32 = vec![0u32; baremetal::decaps_scratch_u32_len(params)];
+    let mut bm_u8 = vec![0u8; baremetal::decaps_scratch_u8_len(params)];
+
     let mut enc_total = 0.0;
     let mut dec_total = 0.0;
     let mut exp_enc_total = 0.0;
     let mut exp_dec_total = 0.0;
     let mut mdec_total = 0.0;
     let mut exp_mdec_total = 0.0;
+    let mut bm_dec_total = 0.0;
     for i in 0..iters {
         let m = shake256_96(b"bench-m", &[&(i as u32).to_le_bytes()]);
         let te = Instant::now();
@@ -96,6 +108,13 @@ fn bench_params(params: Params, iters: usize) {
         let ss_exp_mdec = decaps_masked_expanded(&mut emsk, &ct, &ent);
         exp_mdec_total += tem.elapsed().as_secs_f64() * 1000.0;
 
+        let ct_bytes = ct.to_bytes();
+        let tb = Instant::now();
+        let ss_bm = baremetal::decaps_baremetal(params, &bm_esk, &bm_vsk, &ct_bytes, &mut bm_fp, &mut bm_u32, &mut bm_u8)
+            .expect("bare-metal decaps");
+        bm_dec_total += tb.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(ss_enc, ss_bm, "Bare-metal decaps mismatch on iter {i}!");
+
         assert_eq!(ct, ct_exp, "ExpandedKey CT mismatch on iter {i}!");
         assert_eq!(ss_enc, ss_exp_enc, "ExpandedKey Encaps SS mismatch on iter {i}!");
         assert_eq!(ss_enc, ss_dec, "KEM roundtrip mismatch on iter {i}!");
@@ -116,7 +135,7 @@ fn bench_params(params: Params, iters: usize) {
     assert!(decrypt(&sk, &pke_ct, aad).is_none(), "Tampered CT must fail!");
 
     println!(
-        "{:<13} | o={:2} n={:3} K={:3} rE={:2} | PK={:6.1}KB CT={:4.1}KB | KG={:5.2}ms | Enc={:4.2}/{:4.2}ms | Dec={:4.2}/{:4.2}ms | Mask={:5.2}/{:5.2}ms | XOF={:4.2}ms",
+        "{:<13} | o={:2} n={:3} K={:3} rE={:2} | PK={:6.1}KB CT={:4.1}KB | KG={:5.2}ms | Enc={:4.2}/{:4.2}ms | Dec={:4.2}/{:4.2}ms | Mask={:5.2}/{:5.2}ms | BM={:5.2}ms | XOF={:4.2}ms",
         params.name,
         params.o,
         params.n,
@@ -131,6 +150,7 @@ fn bench_params(params: Params, iters: usize) {
         exp_dec_total / iters as f64,
         mdec_total / iters as f64,
         exp_mdec_total / iters as f64,
+        bm_dec_total / iters as f64,
         xof_1pass_ms,
     );
 }

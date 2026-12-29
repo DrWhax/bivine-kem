@@ -2,11 +2,12 @@
 //! from Bipartite Secret Subspace (Oil-and-Vinegar) and MinRank.
 //!
 //! Feature matrix:
-//!   - `--no-default-features`: **pure `#![no_std]` with ZERO `alloc` (zero heap)** — exposes
-//!     `field`, `params`, `simd`, `xof`, and the caller-scratchpad `baremetal` KEM & 3-share
-//!     $2$-SNI gadget API for bare-metal smartcards / Cortex-M / RISC-V secure enclaves.
-//!   - `--no-default-features --features alloc`: `#![no_std] + alloc` with full `kem`, `pke`,
-//!     `linalg`, and 3-share $2$-SNI `masked` decapsulation.
+//!   - `--no-default-features`: `#![no_std]` without allocation. Exposes `field`, `params`,
+//!     `simd`, `xof`, `domain`, `ct`, the shared decapsulation core `decaps_core`, the
+//!     caller-scratch `baremetal` KEM and 3-share gadget API, and the HPKE building blocks
+//!     (`sha256`, `hkdf`, `chacha20poly1305`, and the `hpke` key schedule and contexts).
+//!   - `--no-default-features --features alloc`: `#![no_std] + alloc` with `kem`, `pke` (HPKE
+//!     base mode, RFC 9180), `linalg`, and the 3-share masked decapsulation (`masked`).
 //!   - Default (`std`, `alloc`, `parallel`): adds OS CSPRNG wrappers and zero-dependency
 //!     `std::thread::scope` multi-core acceleration.
 
@@ -17,7 +18,13 @@
 extern crate alloc;
 
 pub mod baremetal;
+pub mod chacha20poly1305;
+pub mod ct;
+pub mod decaps_core;
+pub mod domain;
 pub mod field;
+pub mod hkdf;
+pub mod hpke;
 #[cfg(feature = "alloc")]
 pub mod kem;
 #[cfg(feature = "alloc")]
@@ -28,6 +35,7 @@ pub mod params;
 #[cfg(feature = "alloc")]
 pub mod pke;
 pub mod rng;
+pub mod sha256;
 pub mod simd;
 pub mod xof;
 

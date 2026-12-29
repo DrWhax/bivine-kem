@@ -8,7 +8,7 @@ use core::fmt;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::field::{
-    Fp, SharedSecret, ZeroizingBytes, ct_eq_bytes, ct_select_32_mask, zeroize_bytes, zeroize_fp,
+    Fp, SharedSecret, ZeroizingBytes, zeroize_bytes, zeroize_fp,
     zeroize_u32,
 };
 use crate::linalg::Matrix;
@@ -16,7 +16,9 @@ use crate::params::{ENCAPS_SEED_BYTES, KEYGEN_SEED_BYTES, Params, REJ_SEED_BYTES
 #[cfg(feature = "std")]
 use crate::rng::{RngError, os_random_96};
 use crate::simd::{axpy_u32, dot_fp};
-use crate::xof::{Shake128, Shake128x2, Shake128x4, Shake256, shake256_32};
+use crate::decaps_core::{self, CoreFaults, PublicPasses, SkView};
+use crate::domain;
+use crate::xof::{Shake128x2, Shake128x4};
 
 /// Compressed Public Key: `(params, pk_seed, R_0 .. R_{K-1})`.
 ///
@@ -62,10 +64,13 @@ impl PublicKey {
 /// `s_r`, `s_rej`) on `Drop` using volatile writes.
 #[must_use]
 ///
-/// Fields are crate-private. Build a key only with `keygen*` or `SecretKey::from_bytes`, so
-/// `pk`, `pk_hash` and the trapdoor always agree.
+/// Fields are crate-private. A secret key is always derived from its 96-byte KeyGen seed
+/// (`keygen*` or `SecretKey::from_bytes`), so `pk`, `pk_hash` and the trapdoor agree by
+/// construction and no consistency check is needed when a key is loaded.
 pub struct SecretKey {
     pub(crate) params: Params,
+    /// KeyGen seed `pk_seed_in (32B) || sk_seed (64B)`; the serialized key is `id || seed`.
+    pub(crate) seed: [u8; KEYGEN_SEED_BYTES],
     pub(crate) s_l: Matrix, // v x o
     pub(crate) s_r: Matrix, // v x o
     pub(crate) s_rej: [u8; REJ_SEED_BYTES],
@@ -110,6 +115,7 @@ impl SecretKey {
     pub(crate) fn clone_internal(&self) -> Self {
         Self {
             params: self.params,
+            seed: self.seed,
             s_l: self.s_l.clone(),
             s_r: self.s_r.clone(),
             s_rej: self.s_rej,
@@ -125,6 +131,7 @@ impl fmt::Debug for SecretKey {
             .field("params", &self.params.name)
             .field("s_l", &"[REDACTED]")
             .field("s_r", &"[REDACTED]")
+            .field("seed", &"[REDACTED]")
             .field("s_rej", &"[REDACTED]")
             .field("pk_hash", &self.pk_hash)
             .finish()
@@ -141,6 +148,9 @@ impl Drop for SecretKey {
             unsafe { core::ptr::write_volatile(slot, Fp::ZERO) };
         }
         for b in &mut self.s_rej {
+            unsafe { core::ptr::write_volatile(b, 0u8) };
+        }
+        for b in &mut self.seed {
             unsafe { core::ptr::write_volatile(b, 0u8) };
         }
         core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
@@ -213,7 +223,7 @@ impl PublicKey {
 
     pub fn hash(&self) -> [u8; 32] {
         let raw = self.to_bytes();
-        shake256_32(b"BiVine-PKHASH", &[&raw])
+        domain::shake256_32(domain::PKHASH, self.params.id, &[&raw])
     }
 
     #[inline]
@@ -224,150 +234,26 @@ impl PublicKey {
 }
 
 impl SecretKey {
-    /// Serialize the secret key into canonical bytes (`params.sk_bytes()`), wrapped in
-    /// `ZeroizingBytes` so serialized secret material is automatically scrubbed on `Drop`.
+    /// Serialize the secret key as `id || seed` (`params.sk_bytes()` = 97 bytes), wrapped in
+    /// `ZeroizingBytes` so the serialized seed is scrubbed on `Drop`.
     pub fn to_bytes(&self) -> ZeroizingBytes {
         let mut out = Vec::with_capacity(self.params.sk_bytes());
         out.push(self.params.id);
-        out.extend(self.s_l.data.iter().map(|x| x.value()));
-        out.extend(self.s_r.data.iter().map(|x| x.value()));
-        out.extend_from_slice(&self.s_rej);
-        out.extend_from_slice(&self.pk.to_bytes());
+        out.extend_from_slice(&self.seed);
         ZeroizingBytes::new(out)
     }
 
-    /// Deserialize a secret key, validating parameter invariants, length, parameter ID,
-    /// canonical F_251 entries, AND full bipartite trapdoor consistency `O_L^T M_idx O_R == 0`
-    /// across all `K` forms against the embedded public key.
+    /// Deserialize a secret key `id || seed` and re-derive the whole key from the seed
+    /// (one KeyGen). Every 96-byte seed is a valid key, so only the length and `id` are checked.
     pub fn from_bytes(params: Params, bytes: &[u8]) -> Option<Self> {
         if !params.validate() || bytes.len() != params.sk_bytes() || bytes[0] != params.id {
             return None;
         }
-        let v = params.v();
-        let o = params.o;
-        let vo = v * o;
-        let mut pos = 1usize;
-        let mut s_l = Matrix::from_bytes(v, o, &bytes[pos..pos + vo])?;
-        pos += vo;
-        let Some(mut s_r) = Matrix::from_bytes(v, o, &bytes[pos..pos + vo]) else {
-            s_l.zeroize();
-            return None;
-        };
-        pos += vo;
-        let mut s_rej = [0u8; REJ_SEED_BYTES];
-        s_rej.copy_from_slice(&bytes[pos..pos + REJ_SEED_BYTES]);
-        pos += REJ_SEED_BYTES;
-        let Some(pk) = PublicKey::from_bytes(params, &bytes[pos..]) else {
-            s_l.zeroize();
-            s_r.zeroize();
-            zeroize_bytes(&mut s_rej);
-            return None;
-        };
-        let pk_hash = pk.hash();
-
-        // Verify full bipartite trapdoor consistency across ALL K forms:
-        // R_idx == -((S_L^T L_idx + Q_idx) S_R + S_L^T P_idx) for every idx in 0..K.
-        let mut l = [
-            vec![Fp::ZERO; v * v],
-            vec![Fp::ZERO; v * v],
-            vec![Fp::ZERO; v * v],
-            vec![Fp::ZERO; v * v],
-        ];
-        let mut p = [
-            vec![Fp::ZERO; v * o],
-            vec![Fp::ZERO; v * o],
-            vec![Fp::ZERO; v * o],
-            vec![Fp::ZERO; v * o],
-        ];
-        let mut q = [
-            vec![Fp::ZERO; o * v],
-            vec![Fp::ZERO; o * v],
-            vec![Fp::ZERO; o * v],
-            vec![Fp::ZERO; o * v],
-        ];
-        let mut sl_t = s_l.transpose();
-        let mut sr_t = s_r.transpose();
-        let mut tmp_ov = vec![Fp::ZERO; o * v];
-        let mut acc_v = vec![0u32; v];
-        let mut acc_o = vec![0u32; o];
-        let mut r_calc = vec![Fp::ZERO; o * o];
-        let mut diff_acc: u8 = 0;
-
-        let mut check_one = |idx: usize, lb: &[Fp], pb: &[Fp], qb: &[Fp]| {
-            for i in 0..o {
-                let sl_row = sl_t.row(i);
-                let q_row = &qb[i * v..(i + 1) * v];
-                for j in 0..v {
-                    acc_v[j] = q_row[j].value() as u32;
-                }
-                for t in 0..v {
-                    axpy_u32(&mut acc_v, sl_row[t].value(), &lb[t * v..(t + 1) * v]);
-                }
-                for j in 0..v {
-                    tmp_ov[i * v + j] = Fp::from_u32(acc_v[j]);
-                }
-            }
-            for i in 0..o {
-                let tmp_row = &tmp_ov[i * v..(i + 1) * v];
-                let sl_row = sl_t.row(i);
-                acc_o.fill(0);
-                for t in 0..v {
-                    axpy_u32(&mut acc_o, sl_row[t].value(), &pb[t * o..(t + 1) * o]);
-                }
-                for j in 0..o {
-                    let dot = dot_fp(tmp_row, sr_t.row(j));
-                    r_calc[i * o + j] = -(dot + Fp::from_u32(acc_o[j]));
-                }
-            }
-            let r_exp = pk.r_block_slice(idx);
-            for c in 0..(o * o) {
-                diff_acc |= r_calc[c].value() ^ r_exp[c].value();
-            }
-        };
-
-        let mut idx = 0;
-        while idx + 3 < params.k {
-            expand_public_blocks_x4(
-                params,
-                &pk.pk_seed,
-                [idx, idx + 1, idx + 2, idx + 3],
-                &mut l,
-                &mut p,
-                &mut q,
-            );
-            for lane in 0..4 {
-                check_one(idx + lane, &l[lane], &p[lane], &q[lane]);
-            }
-            idx += 4;
-        }
-        while idx < params.k {
-            expand_public_blocks(params, &pk.pk_seed, idx, &mut l[0], &mut p[0], &mut q[0]);
-            check_one(idx, &l[0], &p[0], &q[0]);
-            idx += 1;
-        }
-
-        let consistent = diff_acc == 0;
-        sl_t.zeroize();
-        sr_t.zeroize();
-        zeroize_fp(&mut tmp_ov);
-        zeroize_u32(&mut acc_v);
-        zeroize_u32(&mut acc_o);
-        zeroize_fp(&mut r_calc);
-        if !consistent {
-            s_l.zeroize();
-            s_r.zeroize();
-            zeroize_bytes(&mut s_rej);
-            return None;
-        }
-
-        Some(Self {
-            params,
-            s_l,
-            s_r,
-            s_rej,
-            pk,
-            pk_hash,
-        })
+        let mut seed = [0u8; KEYGEN_SEED_BYTES];
+        seed.copy_from_slice(&bytes[1..]);
+        let (_pk, sk) = keygen_deterministic(params, &seed);
+        zeroize_bytes(&mut seed);
+        Some(sk)
     }
 }
 
@@ -571,9 +457,7 @@ pub fn expand_public_blocks(
     debug_assert_eq!(p_buf.len(), v * o);
     debug_assert_eq!(q_buf.len(), o * v);
 
-    let mut xof = Shake128::new();
-    xof.update(b"BiVine2-PUB");
-    xof.update(&[params.id]);
+    let mut xof = domain::shake128(domain::PUB, params.id);
     xof.update(pk_seed);
     xof.update(&(idx as u32).to_le_bytes());
     xof.squeeze_fp_public(l_buf);
@@ -597,17 +481,8 @@ pub fn expand_public_blocks_x2(
     p1: &mut [Fp],
     q1: &mut [Fp],
 ) {
-    let mut in0 = [0u8; 48];
-    let mut in1 = [0u8; 48];
-    in0[..11].copy_from_slice(b"BiVine2-PUB");
-    in0[11] = params.id;
-    in0[12..44].copy_from_slice(pk_seed);
-    in0[44..48].copy_from_slice(&(idx0 as u32).to_le_bytes());
-
-    in1[..11].copy_from_slice(b"BiVine2-PUB");
-    in1[11] = params.id;
-    in1[12..44].copy_from_slice(pk_seed);
-    in1[44..48].copy_from_slice(&(idx1 as u32).to_le_bytes());
+    let in0 = domain::pub_input(params.id, pk_seed, idx0);
+    let in1 = domain::pub_input(params.id, pk_seed, idx1);
 
     let mut x2 = Shake128x2::new_absorbed_short(&in0, &in1);
     x2.squeeze_fp_public_both(l0, l1);
@@ -626,13 +501,7 @@ pub fn expand_public_blocks_x4(
     p: &mut [Vec<Fp>; 4],
     q: &mut [Vec<Fp>; 4],
 ) {
-    let mut ins = [[0u8; 48]; 4];
-    for lane in 0..4 {
-        ins[lane][..11].copy_from_slice(b"BiVine2-PUB");
-        ins[lane][11] = params.id;
-        ins[lane][12..44].copy_from_slice(pk_seed);
-        ins[lane][44..48].copy_from_slice(&(idxs[lane] as u32).to_le_bytes());
-    }
+    let ins = idxs.map(|idx| domain::pub_input(params.id, pk_seed, idx));
     let mut x4 = Shake128x4::new_absorbed_short([&ins[0], &ins[1], &ins[2], &ins[3]]);
     let [l0, l1, l2, l3] = l;
     x4.squeeze_fp_public_4([l0.as_mut_slice(), l1.as_mut_slice(), l2.as_mut_slice(), l3.as_mut_slice()]);
@@ -656,10 +525,8 @@ pub fn keygen_deterministic(params: Params, seed: &[u8; KEYGEN_SEED_BYTES]) -> (
 
     // Derive public pk_seed solely from seed[0..32], then derive secret material from
     // 512-bit sk_seed = seed[32..96] salted with pk_seed.
-    let pk_seed = shake256_32(b"BiVine-PKSEED", &[&[params.id], &seed[..32]]);
-    let mut xof = Shake256::new();
-    xof.update(b"BiVine-KEYGEN");
-    xof.update(&[params.id]);
+    let pk_seed = domain::shake256_32(domain::PKSEED, params.id, &[&seed[..32]]);
+    let mut xof = domain::shake256(domain::KEYGEN, params.id);
     xof.update(&pk_seed);
     xof.update(&seed[32..]);
 
@@ -824,6 +691,7 @@ pub fn keygen_deterministic(params: Params, seed: &[u8; KEYGEN_SEED_BYTES]) -> (
     let pk_hash = pk.hash();
     let sk = SecretKey {
         params,
+        seed: *seed,
         s_l,
         s_r,
         s_rej,
@@ -835,9 +703,7 @@ pub fn keygen_deterministic(params: Params, seed: &[u8; KEYGEN_SEED_BYTES]) -> (
 
 /// Derive the `K`-element message vector `r ∈ F_251^K` from a 96-byte (768-bit) encapsulation seed.
 fn ct_derive_r_from_seed(params: Params, pk_hash: &[u8; 32], seed: &[u8; ENCAPS_SEED_BYTES]) -> Vec<Fp> {
-    let mut xof = Shake256::new();
-    xof.update(b"BiVine2-R");
-    xof.update(&[params.id]);
+    let mut xof = domain::shake256(domain::R, params.id);
     xof.update(pk_hash);
     xof.update(seed);
     let mut r = vec![Fp::ZERO; params.k];
@@ -852,9 +718,7 @@ pub(crate) fn ct_derive_e_factors(
     pk_hash: &[u8; 32],
     r_bytes: &[u8],
 ) -> (Matrix, Matrix) {
-    let mut xof = Shake256::new();
-    xof.update(b"BiVine2-E");
-    xof.update(&[params.id]);
+    let mut xof = domain::shake256(domain::E, params.id);
     xof.update(pk_hash);
     xof.update(r_bytes);
 
@@ -914,7 +778,8 @@ pub(crate) fn effective_threads(k: usize) -> usize {
 pub(crate) fn chunk_4aligned(k: usize, nthreads: usize) -> usize {
     let mut c = 4usize;
     while c.saturating_mul(nthreads) < k {
-        c += 4;
+        // The barrier keeps LLVM from replacing the loop by its closed form `k / nthreads`.
+        c = crate::ct::opaque(c + 4);
     }
     c
 }
@@ -1024,10 +889,9 @@ pub(crate) fn compute_linear_combination(pk: &PublicKey, r: &[Fp]) -> Matrix {
     Matrix::from_vec(n, n, data)
 }
 
-/// Fused single-pass computation of BOTH `sum_i r1[i] * M_i` and `sum_i r2[i] * M_i`
-/// using 4-way SIMD (`expand_public_blocks_x4`) + SIMD `axpy_u32`, automatically
-/// parallelized across CPU cores via `std::thread::scope` when `std` is enabled and `K >= 64`.
-pub(crate) fn compute_two_linear_combinations(pk: &PublicKey, r1: &[Fp], r2: &[Fp]) -> (Matrix, Matrix) {
+/// Unreduced `acc1 = sum_i r1[i] M_i` and `acc2 = sum_i r2[i] M_i` (`n*n` `u32` each), with
+/// 4-way SHAKE128 expansion split across threads. Pass 2 of `decaps`.
+fn two_linear_combinations_u32(pk: &PublicKey, r1: &[Fp], r2: &[Fp], out1: &mut [u32], out2: &mut [u32]) {
     let params = pk.params;
     let n = params.n;
     let v = params.v();
@@ -1129,46 +993,150 @@ pub(crate) fn compute_two_linear_combinations(pk: &PublicKey, r1: &[Fp], r2: &[F
         (acc1, acc2)
     };
 
+    out1.fill(0);
+    out2.fill(0);
+    for_each_chunk(params.k, accum_range, |(mut p1, mut p2)| {
+        for i in 0..(n * n) {
+            out1[i] += p1[i];
+            out2[i] += p2[i];
+        }
+        zeroize_u32(&mut p1);
+        zeroize_u32(&mut p2);
+    });
+}
+
+/// Run `work(start, end)` over `0..k`, split into 4-aligned chunks across threads when the
+/// `parallel` feature is on and `k` is large enough, and feed each result to `sink` in order.
+fn for_each_chunk<T: Send>(k: usize, work: impl Fn(usize, usize) -> T + Sync, mut sink: impl FnMut(T)) {
     #[cfg(feature = "parallel")]
-    let (mut acc1, mut acc2) = {
-        let nthreads = effective_threads(params.k);
+    {
+        let nthreads = effective_threads(k);
         if nthreads > 1 {
-            let chunk = chunk_4aligned(params.k, nthreads);
-            let mut total1 = vec![0u32; n * n];
-            let mut total2 = vec![0u32; n * n];
-            let f = &accum_range;
+            let chunk = chunk_4aligned(k, nthreads);
+            let f = &work;
             std::thread::scope(|s| {
                 let mut handles = Vec::with_capacity(nthreads);
                 let mut start = 0;
-                while start < params.k {
-                    let end = core::cmp::min(start + chunk, params.k);
+                while start < k {
+                    let end = core::cmp::min(start + chunk, k);
                     handles.push(s.spawn(move || f(start, end)));
                     start = end;
                 }
                 for h in handles {
-                    let (mut p1, mut p2) = h.join().expect("Decaps Pass2 worker panicked");
-                    for i in 0..(n * n) {
-                        total1[i] += p1[i];
-                        total2[i] += p2[i];
-                    }
-                    zeroize_u32(&mut p1);
-                    zeroize_u32(&mut p2);
+                    sink(h.join().expect("decaps worker panicked"));
                 }
             });
-            (total1, total2)
-        } else {
-            accum_range(0, params.k)
+            return;
         }
-    };
+    }
+    sink(work(0, k));
+}
 
-    #[cfg(not(feature = "parallel"))]
-    let (mut acc1, mut acc2) = accum_range(0, params.k);
+/// Public-matrix passes of `decaps`: `M_i` streamed from `pk_seed` with 4-way SHAKE128,
+/// split across threads.
+struct StreamingPassesX4<'a> {
+    pk: &'a PublicKey,
+}
 
-    let m1 = Matrix::from_vec(n, n, acc1.iter().map(|&x| Fp::from_u32(x)).collect());
-    let m2 = Matrix::from_vec(n, n, acc2.iter().map(|&x| Fp::from_u32(x)).collect());
-    zeroize_u32(&mut acc1);
-    zeroize_u32(&mut acc2);
-    (m1, m2)
+impl PublicPasses for StreamingPassesX4<'_> {
+    fn pass1(&self, xs: &[Fp], ys: &[Fp], a_right: &mut [Fp], a_left: &mut [Fp], _work_fp: &mut [Fp], _work_u32: &mut [u32]) {
+        let pk = self.pk;
+        let params = pk.params;
+        let (n, v, o, k) = (params.n, params.v(), params.o, params.k);
+        let tn = params.kernel_vecs_for_solve() * n;
+        let build = |start: usize, end: usize| -> (usize, usize, Vec<Fp>, Vec<Fp>) {
+            let count = end - start;
+            let mut cols_r = vec![Fp::ZERO; count * tn];
+            let mut cols_l = vec![Fp::ZERO; count * tn];
+            let mut l_b = [vec![Fp::ZERO; v * v], vec![Fp::ZERO; v * v], vec![Fp::ZERO; v * v], vec![Fp::ZERO; v * v]];
+            let mut p_b = [vec![Fp::ZERO; v * o], vec![Fp::ZERO; v * o], vec![Fp::ZERO; v * o], vec![Fp::ZERO; v * o]];
+            let mut q_b = [vec![Fp::ZERO; o * v], vec![Fp::ZERO; o * v], vec![Fp::ZERO; o * v], vec![Fp::ZERO; o * v]];
+            let mut acc_n = vec![0u32; n];
+            let mut fill = |idx: usize, lane: usize, l_b: &[Vec<Fp>; 4], p_b: &[Vec<Fp>; 4], q_b: &[Vec<Fp>; 4]| {
+                let local = idx - start;
+                decaps_core::columns_from_blocks(
+                    params,
+                    &l_b[lane],
+                    &p_b[lane],
+                    &q_b[lane],
+                    pk.r_block_slice(idx),
+                    xs,
+                    ys,
+                    &mut cols_r[local * tn..(local + 1) * tn],
+                    &mut cols_l[local * tn..(local + 1) * tn],
+                    &mut acc_n,
+                );
+            };
+            let mut idx = start;
+            while idx + 3 < end {
+                expand_public_blocks_x4(params, &pk.pk_seed, [idx, idx + 1, idx + 2, idx + 3], &mut l_b, &mut p_b, &mut q_b);
+                for lane in 0..4 {
+                    fill(idx + lane, lane, &l_b, &p_b, &q_b);
+                }
+                idx += 4;
+            }
+            while idx < end {
+                {
+                    let [l0, ..] = &mut l_b;
+                    let [p0, ..] = &mut p_b;
+                    let [q0, ..] = &mut q_b;
+                    expand_public_blocks(params, &pk.pk_seed, idx, l0, p0, q0);
+                }
+                fill(idx, 0, &l_b, &p_b, &q_b);
+                idx += 1;
+            }
+            zeroize_u32(&mut acc_n);
+            (start, count, cols_r, cols_l)
+        };
+        for_each_chunk(k, build, |(start, count, mut cols_r, mut cols_l)| {
+            for local in 0..count {
+                let col = start + local;
+                for row in 0..tn {
+                    a_right[row * k + col] = cols_r[local * tn + row];
+                    a_left[row * k + col] = cols_l[local * tn + row];
+                }
+            }
+            zeroize_fp(&mut cols_r);
+            zeroize_fp(&mut cols_l);
+        });
+    }
+
+    fn pass2(&self, r1: &[Fp], r2: &[Fp], acc1: &mut [u32], acc2: &mut [u32], _work_fp: &mut [Fp]) {
+        two_linear_combinations_u32(self.pk, r1, r2, acc1, acc2);
+    }
+}
+
+/// Public-matrix passes of `decaps_expanded`: `M_i` read from the expanded public key.
+struct ExpandedPasses<'a> {
+    epk: &'a ExpandedPublicKey,
+}
+
+impl PublicPasses for ExpandedPasses<'_> {
+    fn pass1(&self, xs: &[Fp], ys: &[Fp], a_right: &mut [Fp], a_left: &mut [Fp], work_fp: &mut [Fp], work_u32: &mut [u32]) {
+        let params = self.epk.params;
+        let (n, k) = (params.n, params.k);
+        let tn = params.kernel_vecs_for_solve() * n;
+        let (col_r, rest) = work_fp.split_at_mut(tn);
+        let (col_l, _) = rest.split_at_mut(tn);
+        for (idx, m_i) in self.epk.ms.iter().enumerate() {
+            decaps_core::columns_from_full(params, &m_i.data, xs, ys, col_r, col_l, &mut work_u32[..n]);
+            for row in 0..tn {
+                a_right[row * k + idx] = col_r[row];
+                a_left[row * k + idx] = col_l[row];
+            }
+        }
+        zeroize_fp(col_r);
+        zeroize_fp(col_l);
+    }
+
+    fn pass2(&self, r1: &[Fp], r2: &[Fp], acc1: &mut [u32], acc2: &mut [u32], _work_fp: &mut [Fp]) {
+        acc1.fill(0);
+        acc2.fill(0);
+        for (idx, m_i) in self.epk.ms.iter().enumerate() {
+            axpy_u32(acc1, r1[idx].value(), &m_i.data);
+            axpy_u32(acc2, r2[idx].value(), &m_i.data);
+        }
+    }
 }
 
 /// Fused single-pass shuffled computation of SIX linear combinations `sum_i r_s[i] * M_i`
@@ -1262,8 +1230,8 @@ pub(crate) fn compute_six_linear_combinations_shuffled(
                         &q_b[lane],
                         r_blk,
                     );
-                    core::hint::black_box(&a1[s]);
-                    core::hint::black_box(&a2[s]);
+                    crate::ct::opaque(&a1[s]);
+                    crate::ct::opaque(&a2[s]);
                 }
             }
             idx += 4;
@@ -1283,8 +1251,8 @@ pub(crate) fn compute_six_linear_combinations_shuffled(
                     &q_b[0],
                     r_blk,
                 );
-                core::hint::black_box(&a1[s]);
-                core::hint::black_box(&a2[s]);
+                crate::ct::opaque(&a1[s]);
+                crate::ct::opaque(&a2[s]);
             }
             idx += 1;
         }
@@ -1314,8 +1282,8 @@ pub(crate) fn compute_six_linear_combinations_shuffled(
                             t1[s][i] += p1[s][i];
                             t2[s][i] += p2[s][i];
                         }
-                        core::hint::black_box(&t1[s]);
-                        core::hint::black_box(&t2[s]);
+                        crate::ct::opaque(&t1[s]);
+                        crate::ct::opaque(&t2[s]);
                         zeroize_u32(&mut p1[s]);
                         zeroize_u32(&mut p2[s]);
                     }
@@ -1332,12 +1300,12 @@ pub(crate) fn compute_six_linear_combinations_shuffled(
 
     let m1 = core::array::from_fn(|s| {
         let m = Matrix::from_vec(n, n, a1[s].iter().map(|&x| Fp::from_u32(x)).collect());
-        core::hint::black_box(&m.data);
+        crate::ct::opaque(&m.data);
         m
     });
     let m2 = core::array::from_fn(|s| {
         let m = Matrix::from_vec(n, n, a2[s].iter().map(|&x| Fp::from_u32(x)).collect());
-        core::hint::black_box(&m.data);
+        crate::ct::opaque(&m.data);
         m
     });
     for s in 0..3 {
@@ -1345,176 +1313,6 @@ pub(crate) fn compute_six_linear_combinations_shuffled(
         zeroize_u32(&mut a2[s]);
     }
     (m1, m2)
-}
-
-/// Fused single-pass computation of FOUR linear combinations `sum_i r_s[i] * M_i`
-/// (2 additive shares x 2 FO sides) using 4-way SIMD (`expand_public_blocks_x4`) +
-/// SIMD `axpy_u32`, keeping share-0 accumulators (`r1_0, r2_0`) barrier-separated from
-/// share-1 accumulators (`r1_1, r2_1`) so no register combines both shares of `r_hat`.
-#[allow(dead_code)]
-pub(crate) fn compute_four_linear_combinations(
-    pk: &PublicKey,
-    r1_0: &[Fp],
-    r1_1: &[Fp],
-    r2_0: &[Fp],
-    r2_1: &[Fp],
-) -> (Matrix, Matrix, Matrix, Matrix) {
-    let params = pk.params;
-    let n = params.n;
-    let v = params.v();
-    let o = params.o;
-    assert_eq!(r1_0.len(), params.k);
-    assert_eq!(r1_1.len(), params.k);
-    assert_eq!(r2_0.len(), params.k);
-    assert_eq!(r2_1.len(), params.k);
-
-    let accum_range = |start: usize, end: usize| -> (Vec<u32>, Vec<u32>, Vec<u32>, Vec<u32>) {
-        let mut a10 = vec![0u32; n * n];
-        let mut a11 = vec![0u32; n * n];
-        let mut a20 = vec![0u32; n * n];
-        let mut a21 = vec![0u32; n * n];
-        let mut l_b = [
-            vec![Fp::ZERO; v * v],
-            vec![Fp::ZERO; v * v],
-            vec![Fp::ZERO; v * v],
-            vec![Fp::ZERO; v * v],
-        ];
-        let mut p_b = [
-            vec![Fp::ZERO; v * o],
-            vec![Fp::ZERO; v * o],
-            vec![Fp::ZERO; v * o],
-            vec![Fp::ZERO; v * o],
-        ];
-        let mut q_b = [
-            vec![Fp::ZERO; o * v],
-            vec![Fp::ZERO; o * v],
-            vec![Fp::ZERO; o * v],
-            vec![Fp::ZERO; o * v],
-        ];
-
-        let accum_pair = |acc_a: &mut [u32],
-                          acc_b: &mut [u32],
-                          ca: u8,
-                          cb: u8,
-                          l_buf: &[Fp],
-                          p_buf: &[Fp],
-                          q_buf: &[Fp],
-                          r_blk: &[Fp]| {
-            for row in 0..v {
-                let l_row = &l_buf[row * v..(row + 1) * v];
-                let p_row = &p_buf[row * o..(row + 1) * o];
-                let da = &mut acc_a[row * n..(row + 1) * n];
-                axpy_u32(&mut da[..v], ca, l_row);
-                axpy_u32(&mut da[v..], ca, p_row);
-                let db = &mut acc_b[row * n..(row + 1) * n];
-                axpy_u32(&mut db[..v], cb, l_row);
-                axpy_u32(&mut db[v..], cb, p_row);
-            }
-            for row in 0..o {
-                let q_row = &q_buf[row * v..(row + 1) * v];
-                let r_row = &r_blk[row * o..(row + 1) * o];
-                let da = &mut acc_a[(v + row) * n..(v + row + 1) * n];
-                axpy_u32(&mut da[..v], ca, q_row);
-                axpy_u32(&mut da[v..], ca, r_row);
-                let db = &mut acc_b[(v + row) * n..(v + row + 1) * n];
-                axpy_u32(&mut db[..v], cb, q_row);
-                axpy_u32(&mut db[v..], cb, r_row);
-            }
-        };
-
-        let mut idx = start;
-        while idx + 3 < end {
-            expand_public_blocks_x4(
-                params,
-                &pk.pk_seed,
-                [idx, idx + 1, idx + 2, idx + 3],
-                &mut l_b,
-                &mut p_b,
-                &mut q_b,
-            );
-            for lane in 0..4 {
-                let k_i = idx + lane;
-                let r_blk = pk.r_block_slice(k_i);
-                accum_pair(&mut a10, &mut a20, r1_0[k_i].value(), r2_0[k_i].value(), &l_b[lane], &p_b[lane], &q_b[lane], r_blk);
-                core::hint::black_box(&a10);
-                core::hint::black_box(&a20);
-                accum_pair(&mut a11, &mut a21, r1_1[k_i].value(), r2_1[k_i].value(), &l_b[lane], &p_b[lane], &q_b[lane], r_blk);
-                core::hint::black_box(&a11);
-                core::hint::black_box(&a21);
-            }
-            idx += 4;
-        }
-        while idx < end {
-            expand_public_blocks(params, &pk.pk_seed, idx, &mut l_b[0], &mut p_b[0], &mut q_b[0]);
-            let r_blk = pk.r_block_slice(idx);
-            accum_pair(&mut a10, &mut a20, r1_0[idx].value(), r2_0[idx].value(), &l_b[0], &p_b[0], &q_b[0], r_blk);
-            core::hint::black_box(&a10);
-            core::hint::black_box(&a20);
-            accum_pair(&mut a11, &mut a21, r1_1[idx].value(), r2_1[idx].value(), &l_b[0], &p_b[0], &q_b[0], r_blk);
-            core::hint::black_box(&a11);
-            core::hint::black_box(&a21);
-            idx += 1;
-        }
-        (a10, a11, a20, a21)
-    };
-
-    #[cfg(feature = "parallel")]
-    let (mut a10, mut a11, mut a20, mut a21) = {
-        let nthreads = effective_threads(params.k);
-        if nthreads > 1 {
-            let chunk = chunk_4aligned(params.k, nthreads);
-            let mut t10 = vec![0u32; n * n];
-            let mut t11 = vec![0u32; n * n];
-            let mut t20 = vec![0u32; n * n];
-            let mut t21 = vec![0u32; n * n];
-            let f = &accum_range;
-            std::thread::scope(|s| {
-                let mut handles = Vec::with_capacity(nthreads);
-                let mut start = 0;
-                while start < params.k {
-                    let end = core::cmp::min(start + chunk, params.k);
-                    handles.push(s.spawn(move || f(start, end)));
-                    start = end;
-                }
-                for h in handles {
-                    let (mut p10, mut p11, mut p20, mut p21) =
-                        h.join().expect("MaskedDecaps Pass2 worker panicked");
-                    for i in 0..(n * n) {
-                        t10[i] += p10[i];
-                        t20[i] += p20[i];
-                    }
-                    core::hint::black_box(&t10);
-                    core::hint::black_box(&t20);
-                    for i in 0..(n * n) {
-                        t11[i] += p11[i];
-                        t21[i] += p21[i];
-                    }
-                    zeroize_u32(&mut p10);
-                    zeroize_u32(&mut p11);
-                    zeroize_u32(&mut p20);
-                    zeroize_u32(&mut p21);
-                }
-            });
-            (t10, t11, t20, t21)
-        } else {
-            accum_range(0, params.k)
-        }
-    };
-
-    #[cfg(not(feature = "parallel"))]
-    let (mut a10, mut a11, mut a20, mut a21) = accum_range(0, params.k);
-
-    let m10 = Matrix::from_vec(n, n, a10.iter().map(|&x| Fp::from_u32(x)).collect());
-    let m20 = Matrix::from_vec(n, n, a20.iter().map(|&x| Fp::from_u32(x)).collect());
-    core::hint::black_box(&m10.data);
-    core::hint::black_box(&m20.data);
-    let m11 = Matrix::from_vec(n, n, a11.iter().map(|&x| Fp::from_u32(x)).collect());
-    let m21 = Matrix::from_vec(n, n, a21.iter().map(|&x| Fp::from_u32(x)).collect());
-    zeroize_u32(&mut a10);
-    zeroize_u32(&mut a11);
-    zeroize_u32(&mut a20);
-    zeroize_u32(&mut a21);
-    (m10, m11, m20, m21)
 }
 
 /// Deterministic Encapsulation from a 96-byte (768-bit) random seed `m` (derives `r ∈ F_251^K`,
@@ -1540,9 +1338,7 @@ pub fn encaps_deterministic(pk: &PublicKey, m: &[u8; ENCAPS_SEED_BYTES]) -> (Cip
     }
     let c = Matrix::from_vec(params.n, params.n, c_data);
     let c_bytes = c.to_bytes();
-    let ss = SharedSecret::new(shake256_32(
-        b"BiVine2-SS",
-        &[&[params.id], &pk_hash, &r_bytes, &c_bytes],
+    let ss = SharedSecret::new(domain::shake256_32(domain::SS, params.id, &[&pk_hash, &r_bytes, &c_bytes],
     ));
 
     zeroize_fp(&mut r);
@@ -1579,9 +1375,7 @@ pub fn encaps_expanded_deterministic(
     }
     let c = Matrix::from_vec(n, n, c_data);
     let c_bytes = c.to_bytes();
-    let ss = SharedSecret::new(shake256_32(
-        b"BiVine2-SS",
-        &[&[params.id], &epk.pk_hash, &r_bytes, &c_bytes],
+    let ss = SharedSecret::new(domain::shake256_32(domain::SS, params.id, &[&epk.pk_hash, &r_bytes, &c_bytes],
     ));
 
     zeroize_fp(&mut r);
@@ -1603,560 +1397,88 @@ pub fn encaps_expanded(epk: &ExpandedPublicKey) -> Result<(Ciphertext, SharedSec
     Ok(out)
 }
 
-/// Constant-time FO^{⊥/} re-encryption check for v2 (`r` IS the message directly!):
-/// computes `E_hat = C - sum_rm_hat`, derives `(U', V') = SHAKE256("BiVine2-E", id, pk_hash, r_hat)`,
-/// and checks `U' * V'^T == E_hat` in constant time. Scrubs all intermediate buffers.
-fn ct_verify_candidate_with_sum(
-    sk: &SecretKey,
-    ct: &Ciphertext,
-    r_hat: &[Fp],
-    sum_rm_hat: &Matrix,
-) -> u8 {
+/// Run the shared decapsulation core (`decaps_core`) with heap scratch.
+fn decaps_with<P: PublicPasses>(sk: &SecretKey, ct: &Ciphertext, passes: &P) -> SharedSecret {
     let params = sk.params;
-    let mut e_hat_data = vec![Fp::ZERO; params.n * params.n];
-    for i in 0..e_hat_data.len() {
-        e_hat_data[i] = ct.c.data[i] - sum_rm_hat.data[i];
+    let n = params.n;
+    let mut c_bytes = ct.c.to_bytes();
+    if ct.c.rows != n || ct.c.cols != n || ct.c.data.len() != n * n {
+        let mut ss_rej = domain::shake256_32(domain::REJ, params.id, &[&sk.pk_hash, &sk.s_rej, &c_bytes]);
+        let out = SharedSecret::new(ss_rej);
+        zeroize_bytes(&mut ss_rej);
+        return out;
     }
-    let mut e_hat = Matrix::from_vec(params.n, params.n, e_hat_data);
-    let mut r_hat_bytes: Vec<u8> = r_hat.iter().map(|x| x.value()).collect();
-
-    let (mut u_prime, mut v_prime) = ct_derive_e_factors(params, &sk.pk_hash, &r_hat_bytes);
-    let mut e_prime = u_prime.mul_rhs_transpose(&v_prime);
-
-    let mut e_prime_bytes = e_prime.to_bytes();
-    let mut e_hat_bytes = e_hat.to_bytes();
-    let e_eq = 0u8.wrapping_sub(ct_eq_bytes(&e_prime_bytes, &e_hat_bytes) as u8);
-
-    e_hat.zeroize();
-    e_prime.zeroize();
-    u_prime.zeroize();
-    v_prime.zeroize();
-    zeroize_bytes(&mut r_hat_bytes);
-    zeroize_bytes(&mut e_prime_bytes);
-    zeroize_bytes(&mut e_hat_bytes);
-
-    e_eq
+    let mut fp = vec![Fp::ZERO; decaps_core::core_scratch_fp_len(params)];
+    let mut u32s = vec![0u32; decaps_core::core_scratch_u32_len(params)];
+    let mut u8s = vec![0u8; decaps_core::core_scratch_u8_len(params)];
+    let view = SkView { params, s_l: &sk.s_l.data, s_r: &sk.s_r.data, s_rej: &sk.s_rej, pk_hash: &sk.pk_hash };
+    let mut res = decaps_core::decaps_core(&view, &c_bytes, passes, &mut fp, &mut u32s, &mut u8s, CoreFaults::default(), 0);
+    // On a detected fault `res.ss` already is the implicit-rejection key.
+    let out = SharedSecret::new(res.ss);
+    zeroize_bytes(&mut res.ss);
+    zeroize_bytes(&mut c_bytes);
+    out
 }
 
-/// Decapsulate ciphertext `ct` with 100% oblivious fixed-schedule dual-kernel recovery
-/// and FO^{⊥/} implicit rejection, using a **fused 2-pass streaming XOF architecture**.
-///
-/// Unconditionally runs BOTH the right-kernel branch and left-kernel branch using
-/// branchless constant-time Gauss–Jordan elimination and ARM NEON SIMD kernels:
-/// - Pass 1 expands `(L_i, P_i, Q_i)` ONCE to assemble BOTH the right-kernel linear system
-///   (`M_i * x_j`) and the left-kernel linear system (`y_j^T * M_i`).
-/// - Both `(t*n) x K` systems are solved branchlessly via `Matrix::ct_solve_unique`.
-/// - Pass 2 expands `(L_i, P_i, Q_i)` ONCE to reconstruct BOTH `sum r_hat1[i] M_i` and
-///   `sum r_hat2[i] M_i` for constant-time FO^{⊥/} re-encryption verification.
-///
-/// This cuts public-key XOF expansion work in half (2 passes instead of 4) while
-/// preserving 100% oblivious constant-time execution (zero early return, zero timing leak).
+/// Decapsulate `ct` (SPEC.md, Section 6.4) with the shared constant-time core
+/// [`decaps_core::decaps_core`]: both kernel branches, fixed-schedule Gauss-Jordan, a redundant
+/// FO re-encryption decision and implicit rejection. The public matrices are streamed from
+/// `pk_seed` twice (one pass per stage) with 4-way SHAKE128, split across threads.
 pub fn decaps(sk: &SecretKey, ct: &Ciphertext) -> SharedSecret {
-    let params = sk.params;
-    let n = params.n;
-    let v = params.v();
-    let o = params.o;
-    let t = params.kernel_vecs_for_solve();
-
-    let c_bytes = ct.c.to_bytes();
-    let mut ss_rej = shake256_32(
-        b"BiVine2-REJ",
-        &[&[params.id], &sk.pk_hash, &sk.s_rej, &c_bytes],
-    );
-
-    if ct.c.rows != n || ct.c.cols != n || ct.c.data.len() != n * n {
-        let out = SharedSecret::new(ss_rej);
-        zeroize_bytes(&mut ss_rej);
-        return out;
-    }
-
-    // Step 1: Compute Y = O_L^T * C * O_R (o x o) with zero-transpose NEON axpy_u32 + dot_fp
-    let mut sl_t = sk.s_l.transpose(); // o x v
-    let mut t_mat = Matrix::zeros(o, n);
-    let mut acc_n = vec![0u32; n];
-    for i in 0..o {
-        let sl_row = sl_t.row(i);
-        let c_bot_row = ct.c.row(v + i);
-        for j in 0..n {
-            acc_n[j] = c_bot_row[j].value() as u32;
-        }
-        for k_idx in 0..v {
-            axpy_u32(&mut acc_n, sl_row[k_idx].value(), ct.c.row(k_idx));
-        }
-        let t_row = t_mat.row_mut(i);
-        for j in 0..n {
-            t_row[j] = Fp::from_u32(acc_n[j]);
-        }
-    }
-
-    let mut sr_t = sk.s_r.transpose(); // o x v
-    let mut y = Matrix::zeros(o, o);
-    for i in 0..o {
-        let t_row = t_mat.row(i);
-        let y_row = y.row_mut(i);
-        for j in 0..o {
-            let dot = dot_fp(&t_row[..v], sr_t.row(j));
-            y_row[j] = dot + t_row[v + j];
-        }
-    }
-
-    // Step 2: Constant-time fixed-schedule right & left kernel extraction (t vectors each)
-    let (ns_r, has_ker_r) = y.ct_right_nullspace_fixed(t);
-    let mut yt = y.transpose();
-    let (ns_l, has_ker_l) = yt.ct_right_nullspace_fixed(t);
-
-    // Lift kernel vectors: x_j = O_R * w_j and y_j = O_L * z_j
-    let mut xs: Vec<Vec<Fp>> = Vec::with_capacity(t);
-    for w in &ns_r {
-        let mut x = vec![Fp::ZERO; n];
-        for row in 0..v {
-            x[row] = dot_fp(sk.s_r.row(row), w);
-        }
-        x[v..n].copy_from_slice(w);
-        xs.push(x);
-    }
-    let mut ys: Vec<Vec<Fp>> = Vec::with_capacity(t);
-    for z in &ns_l {
-        let mut yv = vec![Fp::ZERO; n];
-        for row in 0..v {
-            yv[row] = dot_fp(sk.s_l.row(row), z);
-        }
-        yv[v..n].copy_from_slice(z);
-        ys.push(yv);
-    }
-
-    // Build RHS vectors for both branches:
-    //   rhs_r = [C * x_0 ; ... ; C * x_{t-1}]
-    //   rhs_l = [y_0^T * C ; ... ; y_{t-1}^T * C]
-    let mut rhs_r = vec![Fp::ZERO; t * n];
-    for (j, x) in xs.iter().enumerate() {
-        for row in 0..n {
-            rhs_r[j * n + row] = dot_fp(ct.c.row(row), x);
-        }
-    }
-    let mut rhs_l = vec![Fp::ZERO; t * n];
-    for (j, yv) in ys.iter().enumerate() {
-        acc_n.fill(0);
-        for row in 0..n {
-            axpy_u32(&mut acc_n, yv[row].value(), ct.c.row(row));
-        }
-        for col in 0..n {
-            rhs_l[j * n + col] = Fp::from_u32(acc_n[col]);
-        }
-    }
-
-    // Step 3 (Fused XOF Pass 1): Build BOTH A_right and A_left in ONE 4-way SIMD pass over idx=0..K,
-    // automatically parallelized across CPU cores via zero-dependency `std::thread::scope` when K >= 64.
-    let tn = t * n;
-    let mut a_right = Matrix::zeros(tn, params.k);
-    let mut a_left = Matrix::zeros(tn, params.k);
-
-    let build_cols_range = |start: usize, end: usize| -> (usize, usize, Vec<Fp>, Vec<Fp>) {
-        let count = end - start;
-        let mut cols_r = vec![Fp::ZERO; count * tn];
-        let mut cols_l = vec![Fp::ZERO; count * tn];
-        let mut l_b = [
-            vec![Fp::ZERO; v * v],
-            vec![Fp::ZERO; v * v],
-            vec![Fp::ZERO; v * v],
-            vec![Fp::ZERO; v * v],
-        ];
-        let mut p_b = [
-            vec![Fp::ZERO; v * o],
-            vec![Fp::ZERO; v * o],
-            vec![Fp::ZERO; v * o],
-            vec![Fp::ZERO; v * o],
-        ];
-        let mut q_b = [
-            vec![Fp::ZERO; o * v],
-            vec![Fp::ZERO; o * v],
-            vec![Fp::ZERO; o * v],
-            vec![Fp::ZERO; o * v],
-        ];
-        let mut local_acc_n = vec![0u32; n];
-
-        let fill_local = |local_idx: usize,
-                          l_buf: &[Fp],
-                          p_buf: &[Fp],
-                          q_buf: &[Fp],
-                          r_blk: &[Fp],
-                          cols_r: &mut [Fp],
-                          cols_l: &mut [Fp],
-                          local_acc_n: &mut [u32]| {
-            let cr = &mut cols_r[local_idx * tn..(local_idx + 1) * tn];
-            let cl = &mut cols_l[local_idx * tn..(local_idx + 1) * tn];
-            for (j, x) in xs.iter().enumerate() {
-                let x_top = &x[..v];
-                let x_bot = &x[v..];
-                for row in 0..v {
-                    let d1 = dot_fp(&l_buf[row * v..(row + 1) * v], x_top);
-                    let d2 = dot_fp(&p_buf[row * o..(row + 1) * o], x_bot);
-                    cr[j * n + row] = d1 + d2;
-                }
-                for row in 0..o {
-                    let d1 = dot_fp(&q_buf[row * v..(row + 1) * v], x_top);
-                    let d2 = dot_fp(&r_blk[row * o..(row + 1) * o], x_bot);
-                    cr[j * n + v + row] = d1 + d2;
-                }
-            }
-            for (j, yv) in ys.iter().enumerate() {
-                local_acc_n.fill(0);
-                for row in 0..v {
-                    let coeff = yv[row].value();
-                    axpy_u32(&mut local_acc_n[..v], coeff, &l_buf[row * v..(row + 1) * v]);
-                    axpy_u32(&mut local_acc_n[v..], coeff, &p_buf[row * o..(row + 1) * o]);
-                }
-                for row in 0..o {
-                    let coeff = yv[v + row].value();
-                    axpy_u32(&mut local_acc_n[..v], coeff, &q_buf[row * v..(row + 1) * v]);
-                    axpy_u32(&mut local_acc_n[v..], coeff, &r_blk[row * o..(row + 1) * o]);
-                }
-                for col in 0..n {
-                    cl[j * n + col] = Fp::from_u32(local_acc_n[col]);
-                }
-            }
-        };
-
-        let mut idx = start;
-        while idx + 3 < end {
-            expand_public_blocks_x4(
-                params,
-                &sk.pk.pk_seed,
-                [idx, idx + 1, idx + 2, idx + 3],
-                &mut l_b,
-                &mut p_b,
-                &mut q_b,
-            );
-            for lane in 0..4 {
-                let k_i = idx + lane;
-                fill_local(
-                    k_i - start,
-                    &l_b[lane],
-                    &p_b[lane],
-                    &q_b[lane],
-                    sk.pk.r_block_slice(k_i),
-                    &mut cols_r,
-                    &mut cols_l,
-                    &mut local_acc_n,
-                );
-            }
-            idx += 4;
-        }
-        while idx < end {
-            expand_public_blocks(params, &sk.pk.pk_seed, idx, &mut l_b[0], &mut p_b[0], &mut q_b[0]);
-            fill_local(
-                idx - start,
-                &l_b[0],
-                &p_b[0],
-                &q_b[0],
-                sk.pk.r_block_slice(idx),
-                &mut cols_r,
-                &mut cols_l,
-                &mut local_acc_n,
-            );
-            idx += 1;
-        }
-        zeroize_u32(&mut local_acc_n);
-        (start, count, cols_r, cols_l)
-    };
-
-    let scatter_cols = |start: usize, count: usize, cols_r: &[Fp], cols_l: &[Fp], a_right: &mut Matrix, a_left: &mut Matrix| {
-        for local in 0..count {
-            let col = start + local;
-            let cr = &cols_r[local * tn..(local + 1) * tn];
-            let cl = &cols_l[local * tn..(local + 1) * tn];
-            for row in 0..tn {
-                a_right.set(row, col, cr[row]);
-                a_left.set(row, col, cl[row]);
-            }
-        }
-    };
-
-    #[cfg(feature = "parallel")]
-    {
-        let nthreads = effective_threads(params.k);
-        if nthreads > 1 {
-            let chunk = chunk_4aligned(params.k, nthreads);
-            let f = &build_cols_range;
-            std::thread::scope(|s| {
-                let mut handles = Vec::with_capacity(nthreads);
-                let mut start = 0;
-                while start < params.k {
-                    let end = core::cmp::min(start + chunk, params.k);
-                    handles.push(s.spawn(move || f(start, end)));
-                    start = end;
-                }
-                for h in handles {
-                    let (st, cnt, mut cr, mut cl) = h.join().expect("Decaps Pass1 worker panicked");
-                    scatter_cols(st, cnt, &cr, &cl, &mut a_right, &mut a_left);
-                    zeroize_fp(&mut cr);
-                    zeroize_fp(&mut cl);
-                }
-            });
-        } else {
-            let (st, cnt, mut cr, mut cl) = build_cols_range(0, params.k);
-            scatter_cols(st, cnt, &cr, &cl, &mut a_right, &mut a_left);
-            zeroize_fp(&mut cr);
-            zeroize_fp(&mut cl);
-        }
-    }
-
-    #[cfg(not(feature = "parallel"))]
-    {
-        let (st, cnt, mut cr, mut cl) = build_cols_range(0, params.k);
-        scatter_cols(st, cnt, &cr, &cl, &mut a_right, &mut a_left);
-        zeroize_fp(&mut cr);
-        zeroize_fp(&mut cl);
-    }
-
-    // Step 4: Branchless constant-time Gauss–Jordan solves for both branches
-    let (mut r_hat1, solve_ok1) = Matrix::ct_solve_unique(&a_right, &rhs_r);
-    let (mut r_hat2, solve_ok2) = Matrix::ct_solve_unique(&a_left, &rhs_l);
-
-    // Step 5 (Fused XOF Pass 2): Reconstruct BOTH sum r_hat1[i] M_i and sum r_hat2[i] M_i ONCE
-    let (mut sum1, mut sum2) = compute_two_linear_combinations(&sk.pk, &r_hat1, &r_hat2);
-    let fo_ok1 = ct_verify_candidate_with_sum(sk, ct, &r_hat1, &sum1);
-    let fo_ok2 = ct_verify_candidate_with_sum(sk, ct, &r_hat2, &sum2);
-
-    let ok1 = has_ker_r & solve_ok1 & fo_ok1;
-    let ok2 = has_ker_l & solve_ok2 & fo_ok2;
-
-    // Constant-time select `r_sel` directly (v2: `r` IS the message!) using explicit u8 mask
-    let ok1_m = core::hint::black_box(ok1);
-    let mut r_sel_bytes = vec![0u8; params.k];
-    for i in 0..params.k {
-        r_sel_bytes[i] = Fp::ct_select(r_hat1[i], r_hat2[i], ok1_m).value();
-    }
-    let any_ok_mask = ok1 | ok2;
-
-    let mut ss_ok = shake256_32(
-        b"BiVine2-SS",
-        &[&[params.id], &sk.pk_hash, &r_sel_bytes, &c_bytes],
-    );
-    let mut out_bytes = ct_select_32_mask(&ss_ok, &ss_rej, any_ok_mask);
-    let out = SharedSecret::new(out_bytes);
-    zeroize_bytes(&mut out_bytes);
-
-    // Zeroize all decapsulation scratch buffers (including transposed secret copies!)
-    sl_t.zeroize();
-    sr_t.zeroize();
-    y.zeroize();
-    yt.zeroize();
-    t_mat.zeroize();
-    a_right.zeroize();
-    a_left.zeroize();
-    sum1.zeroize();
-    sum2.zeroize();
-    zeroize_u32(&mut acc_n);
-    zeroize_fp(&mut r_hat1);
-    zeroize_fp(&mut r_hat2);
-    zeroize_fp(&mut rhs_r);
-    zeroize_fp(&mut rhs_l);
-    for mut x in xs {
-        zeroize_fp(&mut x);
-    }
-    for mut yv in ys {
-        zeroize_fp(&mut yv);
-    }
-    for mut w in ns_r {
-        zeroize_fp(&mut w);
-    }
-    for mut z in ns_l {
-        zeroize_fp(&mut z);
-    }
-    zeroize_bytes(&mut r_sel_bytes);
-    zeroize_bytes(&mut ss_ok);
-    zeroize_bytes(&mut ss_rej);
-
-    out
+    decaps_with(sk, ct, &StreamingPassesX4 { pk: &sk.pk })
 }
 
-/// Zero-XOF constant-time decapsulation using a pre-expanded `ExpandedSecretKey`
-/// (100% bit-exact to `decaps(&esk.sk, ct)`, ~4-6x faster for server/daemon deployments!).
+/// Decapsulation with a pre-expanded key: the same core as [`decaps`], reading the public
+/// matrices from memory instead of re-deriving them (bit-exact to `decaps(&esk.sk, ct)`).
 pub fn decaps_expanded(esk: &ExpandedSecretKey, ct: &Ciphertext) -> SharedSecret {
-    let sk = &esk.sk;
-    let params = sk.params;
-    assert_eq!(esk.epk.ms.len(), params.k, "expanded secret key matrix count mismatch");
-    let n = params.n;
-    let v = params.v();
-    let o = params.o;
-    let t = params.kernel_vecs_for_solve();
-
-    let c_bytes = ct.c.to_bytes();
-    let mut ss_rej = shake256_32(
-        b"BiVine2-REJ",
-        &[&[params.id], &sk.pk_hash, &sk.s_rej, &c_bytes],
-    );
-
-    if ct.c.rows != n || ct.c.cols != n || ct.c.data.len() != n * n {
-        let out = SharedSecret::new(ss_rej);
-        zeroize_bytes(&mut ss_rej);
-        return out;
-    }
-
-    let mut sl_t = sk.s_l.transpose();
-    let mut t_mat = Matrix::zeros(o, n);
-    let mut acc_n = vec![0u32; n];
-    for i in 0..o {
-        let sl_row = sl_t.row(i);
-        let c_bot_row = ct.c.row(v + i);
-        for j in 0..n {
-            acc_n[j] = c_bot_row[j].value() as u32;
-        }
-        for k_idx in 0..v {
-            axpy_u32(&mut acc_n, sl_row[k_idx].value(), ct.c.row(k_idx));
-        }
-        let t_row = t_mat.row_mut(i);
-        for j in 0..n {
-            t_row[j] = Fp::from_u32(acc_n[j]);
-        }
-    }
-
-    let mut sr_t = sk.s_r.transpose();
-    let mut y = Matrix::zeros(o, o);
-    for i in 0..o {
-        let t_row = t_mat.row(i);
-        let y_row = y.row_mut(i);
-        for j in 0..o {
-            let dot = dot_fp(&t_row[..v], sr_t.row(j));
-            y_row[j] = dot + t_row[v + j];
-        }
-    }
-
-    let (ns_r, has_ker_r) = y.ct_right_nullspace_fixed(t);
-    let mut yt = y.transpose();
-    let (ns_l, has_ker_l) = yt.ct_right_nullspace_fixed(t);
-
-    let mut xs: Vec<Vec<Fp>> = Vec::with_capacity(t);
-    for w in &ns_r {
-        let mut x = vec![Fp::ZERO; n];
-        for row in 0..v {
-            x[row] = dot_fp(sk.s_r.row(row), w);
-        }
-        x[v..n].copy_from_slice(w);
-        xs.push(x);
-    }
-    let mut ys: Vec<Vec<Fp>> = Vec::with_capacity(t);
-    for z in &ns_l {
-        let mut yv = vec![Fp::ZERO; n];
-        for row in 0..v {
-            yv[row] = dot_fp(sk.s_l.row(row), z);
-        }
-        yv[v..n].copy_from_slice(z);
-        ys.push(yv);
-    }
-
-    let mut rhs_r = vec![Fp::ZERO; t * n];
-    for (j, x) in xs.iter().enumerate() {
-        for row in 0..n {
-            rhs_r[j * n + row] = dot_fp(ct.c.row(row), x);
-        }
-    }
-    let mut rhs_l = vec![Fp::ZERO; t * n];
-    for (j, yv) in ys.iter().enumerate() {
-        acc_n.fill(0);
-        for row in 0..n {
-            axpy_u32(&mut acc_n, yv[row].value(), ct.c.row(row));
-        }
-        for col in 0..n {
-            rhs_l[j * n + col] = Fp::from_u32(acc_n[col]);
-        }
-    }
-
-    // Zero-XOF linear system assembly directly from pre-expanded `esk.epk.ms`!
-    let mut a_right = Matrix::zeros(t * n, params.k);
-    let mut a_left = Matrix::zeros(t * n, params.k);
-    for idx in 0..params.k {
-        let m_i = &esk.epk.ms[idx];
-        for (j, x) in xs.iter().enumerate() {
-            for row in 0..n {
-                a_right.set(j * n + row, idx, dot_fp(m_i.row(row), x));
-            }
-        }
-        for (j, yv) in ys.iter().enumerate() {
-            acc_n.fill(0);
-            for row in 0..n {
-                axpy_u32(&mut acc_n, yv[row].value(), m_i.row(row));
-            }
-            for col in 0..n {
-                a_left.set(j * n + col, idx, Fp::from_u32(acc_n[col]));
-            }
-        }
-    }
-
-    let (mut r_hat1, solve_ok1) = Matrix::ct_solve_unique(&a_right, &rhs_r);
-    let (mut r_hat2, solve_ok2) = Matrix::ct_solve_unique(&a_left, &rhs_l);
-
-    // Zero-XOF FO reconstruction directly from `esk.epk.ms`!
-    let mut acc1 = vec![0u32; n * n];
-    let mut acc2 = vec![0u32; n * n];
-    for idx in 0..params.k {
-        let m_data = &esk.epk.ms[idx].data;
-        axpy_u32(&mut acc1, r_hat1[idx].value(), m_data);
-        axpy_u32(&mut acc2, r_hat2[idx].value(), m_data);
-    }
-    let mut sum1 = Matrix::from_vec(n, n, acc1.iter().map(|&x| Fp::from_u32(x)).collect());
-    let mut sum2 = Matrix::from_vec(n, n, acc2.iter().map(|&x| Fp::from_u32(x)).collect());
-    zeroize_u32(&mut acc1);
-    zeroize_u32(&mut acc2);
-
-    let fo_ok1 = ct_verify_candidate_with_sum(sk, ct, &r_hat1, &sum1);
-    let fo_ok2 = ct_verify_candidate_with_sum(sk, ct, &r_hat2, &sum2);
-
-    let ok1 = has_ker_r & solve_ok1 & fo_ok1;
-    let ok2 = has_ker_l & solve_ok2 & fo_ok2;
-    let ok1_m = core::hint::black_box(ok1);
-    let mut r_sel_bytes = vec![0u8; params.k];
-    for i in 0..params.k {
-        r_sel_bytes[i] = Fp::ct_select(r_hat1[i], r_hat2[i], ok1_m).value();
-    }
-    let any_ok_mask = ok1 | ok2;
-
-    let mut ss_ok = shake256_32(
-        b"BiVine2-SS",
-        &[&[params.id], &sk.pk_hash, &r_sel_bytes, &c_bytes],
-    );
-    let mut out_bytes = ct_select_32_mask(&ss_ok, &ss_rej, any_ok_mask);
-    let out = SharedSecret::new(out_bytes);
-    zeroize_bytes(&mut out_bytes);
-
-    sl_t.zeroize();
-    sr_t.zeroize();
-    y.zeroize();
-    yt.zeroize();
-    t_mat.zeroize();
-    a_right.zeroize();
-    a_left.zeroize();
-    sum1.zeroize();
-    sum2.zeroize();
-    zeroize_u32(&mut acc_n);
-    zeroize_fp(&mut r_hat1);
-    zeroize_fp(&mut r_hat2);
-    zeroize_fp(&mut rhs_r);
-    zeroize_fp(&mut rhs_l);
-    for mut x in xs {
-        zeroize_fp(&mut x);
-    }
-    for mut yv in ys {
-        zeroize_fp(&mut yv);
-    }
-    for mut w in ns_r {
-        zeroize_fp(&mut w);
-    }
-    for mut z in ns_l {
-        zeroize_fp(&mut z);
-    }
-    zeroize_bytes(&mut r_sel_bytes);
-    zeroize_bytes(&mut ss_ok);
-    zeroize_bytes(&mut ss_rej);
-
-    out
+    assert_eq!(esk.epk.ms.len(), esk.sk.params.k, "expanded secret key matrix count mismatch");
+    decaps_with(&esk.sk, ct, &ExpandedPasses { epk: &esk.epk })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::masked::{MaskedSecretKey, decaps_masked_dfa};
+
+    /// `K` need not be a multiple of 4 (or even): the 4-way SHAKE128 loops expand the tail one
+    /// lane at a time. Every residue of `K mod 4` must round-trip, with all decapsulation paths
+    /// (streaming, expanded, bare metal) agreeing, on valid and tampered ciphertexts.
+    #[test]
+    fn test_any_k_residue_round_trips_on_all_paths() {
+        use crate::baremetal::{
+            decaps_baremetal, decaps_scratch_fp_len, decaps_scratch_u8_len, decaps_scratch_u32_len,
+            expand_sk_baremetal, keygen_scratch_fp_len, keygen_scratch_u32_len,
+        };
+        for k in [17usize, 18, 19, 20] {
+            let params = Params { name: "toy-k", id: 0, o: 10, n: 30, k, r_e: 6 };
+            assert!(params.validate());
+            let (pk, sk) = keygen_deterministic(params, &[k as u8; KEYGEN_SEED_BYTES]);
+            let (ct, ss) = encaps_deterministic(&pk, &[0x77u8; ENCAPS_SEED_BYTES]);
+            assert_eq!(decaps(&sk, &ct), ss, "K = {k}");
+            let esk = ExpandedSecretKey::from_secret_key(&sk);
+            assert_eq!(decaps_expanded(&esk, &ct), ss, "K = {k} (expanded)");
+
+            let mut sk_b = sk.to_bytes().as_slice().to_vec();
+            let mut esk_b = vec![0u8; params.expanded_sk_bytes()];
+            let mut kg_fp = vec![Fp::ZERO; keygen_scratch_fp_len(params)];
+            let mut kg_u32 = vec![0u32; keygen_scratch_u32_len(params)];
+            let vsk = expand_sk_baremetal(params, &sk_b, &mut esk_b, &mut kg_fp, &mut kg_u32).unwrap();
+            let mut fp = vec![Fp::ZERO; decaps_scratch_fp_len(params)];
+            let mut u32s = vec![0u32; decaps_scratch_u32_len(params)];
+            let mut u8s = vec![0u8; decaps_scratch_u8_len(params)];
+            let ct_b = ct.to_bytes();
+            assert_eq!(decaps_baremetal(params, &esk_b, &vsk, &ct_b, &mut fp, &mut u32s, &mut u8s).unwrap(), ss);
+
+            let mut bad = ct.clone();
+            bad.c.data[7] += Fp::ONE;
+            let rej = decaps(&sk, &bad);
+            assert_ne!(rej, ss);
+            assert_eq!(decaps_expanded(&esk, &bad), rej);
+            let bad_b = bad.to_bytes();
+            assert_eq!(decaps_baremetal(params, &esk_b, &vsk, &bad_b, &mut fp, &mut u32s, &mut u8s).unwrap(), rej);
+            zeroize_bytes(&mut sk_b);
+        }
+    }
 
     /// A `Ciphertext` whose matrix violates `data.len() == rows * cols` is only constructible
     /// inside the crate; both decapsulation paths must still reject it without panicking.

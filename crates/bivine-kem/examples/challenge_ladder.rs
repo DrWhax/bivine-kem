@@ -106,27 +106,27 @@ const LADDER: [ChallengeTier; 11] = [
     },
     ChallengeTier {
         params: Params::BIVINE_128,
-        pq_bits: "134.4",
-        sm_regime: "1-RowAnnih + Double-KKM b=2 (n'_eff=57.94)",
-        wedge_bits: "223.1",
-        dfr_bits: "2^-398",
-        status: "OPEN (Production v2 NIST Level 1)",
+        pq_bits: "140.0",
+        sm_regime: "Double-KKM b=3 (n'_eff=58.96)",
+        wedge_bits: "198.9",
+        dfr_bits: "2^-207",
+        status: "OPEN (Production v3 NIST Level 1)",
     },
     ChallengeTier {
         params: Params::BIVINE_192,
-        pq_bits: "197.2",
-        sm_regime: "1-RowAnnih + Double-KKM b=3 (n'_eff=86.99)",
-        wedge_bits: "285.8",
-        dfr_bits: "2^-526",
-        status: "OPEN (Production v2 NIST Level 3)",
+        pq_bits: "203.7",
+        sm_regime: "Double-KKM b=4 (n'_eff=87.81)",
+        wedge_bits: "251.6",
+        dfr_bits: "2^-271",
+        status: "OPEN (Production v3 NIST Level 3)",
     },
     ChallengeTier {
         params: Params::BIVINE_256,
-        pq_bits: "262.1",
-        sm_regime: "1-RowAnnih + Double-KKM b=4 (n'_eff=116.79)",
-        wedge_bits: "340.3",
-        dfr_bits: "2^-653",
-        status: "OPEN (Production v2 NIST Level 5)",
+        pq_bits: "268.3",
+        sm_regime: "Double-KKM b=5 (n'_eff=118.39)",
+        wedge_bits: "304.2",
+        dfr_bits: "2^-335",
+        status: "OPEN (Production v3 NIST Level 5)",
     },
 ];
 
@@ -217,7 +217,7 @@ fn verify_subspace_solution(pk: &PublicKey, ol: &Matrix, or_: &Matrix) -> bool {
 
 fn generate_manifest() -> String {
     let mut out = String::new();
-    out.push_str("# BiVine-Challenge Open Cryptanalytic Challenge Ladder (v2, F_251, r=3, K<=2o)\n");
+    out.push_str("# BiVine-Challenge Open Cryptanalytic Challenge Ladder (v3, F_251, r=3, K<=2o)\n");
     out.push_str("# Public verification commitments only (no secret keys or shared secrets stored).\n");
     out.push_str("# Verify KEM break:   --check-ss <tier> <64-hex-ss>\n");
     out.push_str("# Verify BipSS break: --check-key <tier> <ol_nxo.bin> <or_nxo.bin>\n\n");
@@ -284,7 +284,7 @@ fn main() {
         ol.set(0, 0, ol.get(0, 0) + Fp::ONE);
         assert!(!verify_subspace_solution(&pk, &ol, &or_), "tampered key must fail");
 
-        println!("CHALLENGE MANIFEST VERIFIED: all 11 tiers (30.6 -> 262.1 bits PQ) + subspace verifier PASSED!");
+        println!("CHALLENGE MANIFEST VERIFIED: all 11 tiers (30.6 -> 268.3 bits PQ) + subspace verifier PASSED!");
         return;
     }
 

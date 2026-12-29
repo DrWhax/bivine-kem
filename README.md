@@ -4,7 +4,7 @@
 
 BiVine-KEM is an experimental post-quantum key encapsulation mechanism (KEM) over the field F₂₅₁.
 It uses a **bipartite oil-and-vinegar trapdoor** and adds no extra algebraic structure.
-BiVine-PKE adds public-key encryption on top (KEM + DEM).
+BiVine-PKE adds public-key encryption on top, as HPKE (RFC 9180) base mode over the KEM.
 
 The repository has a Rust implementation, a Lean 4 formalization, and Python cryptanalysis scripts.
 It started from [Crypto Note 000067, *Oil and Vinegar Implies Public-Key Encryption*](https://github.com/anthropics/crypto-notes/tree/main/notes/000067-pke-from-oil-and-vinegar).
@@ -15,7 +15,7 @@ It started from [Crypto Note 000067, *Oil and Vinegar Implies Public-Key Encrypt
 
 ## How the trapdoor works
 
-- **Secret key:** two random secret subspaces of Fⁿ, a left one `O_L` and a right one `O_R`, each of dimension `o`.
+- **Secret key:** two random secret subspaces of Fⁿ, a left one `O_L` and a right one `O_R`, each of dimension `o`. It is stored as the 96-byte seed they are derived from.
 - **Public key:** `K` random-looking n×n matrices `M_i`. Key generation sets one corner block of each matrix so that `O_Lᵀ · M_i · O_R = 0`.
 - **Encapsulation:** pick a secret vector `r`, then send `C = Σ rᵢ·M_i + E`. `E` is a low-rank noise matrix derived from `r`.
 - **Decapsulation:** compute `O_Lᵀ · C · O_R`. The public part cancels and only `O_Lᵀ · E · O_R` is left. Its kernel gives linear equations that recover `r`.
@@ -27,41 +27,34 @@ See [paper section 3](paper/main.md#3-construction-of-bivine-kem-and-bivine-pke)
 
 ## Benchmarks
 
-| Parameter set | NIST level | Public key | Ciphertext | Shared secret |
-|---|---:|---:|---:|---:|
-| `BiVine-KEM-128` | 1 | 465.5 KB | 33.8 KB | 32 B |
-| `BiVine-KEM-192` | 3 | 1,455.7 KB | 72.8 KB | 32 B |
-| `BiVine-KEM-256` | 5 | 3,375.0 KB | 126.6 KB | 32 B |
+| Parameter set | NIST level | Public key | Ciphertext | Secret key | Shared secret |
+|---|---:|---:|---:|---:|---:|
+| `BiVine-KEM-128` | 1 | 266.7 KB | 23.8 KB | 97 B | 32 B |
+| `BiVine-KEM-192` | 3 | 857.4 KB | 50.8 KB | 97 B | 32 B |
+| `BiVine-KEM-256` | 5 | 2,052.4 KB | 91.4 KB | 97 B | 32 B |
 
 ### ARM64: Apple M5 Pro, 15-core (NEON, hardware SHA3)
 
 | Parameter set | KeyGen | Encaps | Decaps | Decaps (masked) | Decaps (bare metal) |
 |---|---:|---:|---:|---:|---:|
-| `BiVine-KEM-128` | 4.83 ms | 2.21 ms | 6.16 ms | 150.1 ms | 18.5 ms |
-| `BiVine-KEM-192` | 11.88 ms | 5.57 ms | 13.62 ms | 372.8 ms | 55.3 ms |
-| `BiVine-KEM-256` | 28.23 ms | 11.06 ms | 29.55 ms | 740.9 ms | 122.7 ms |
-
-### x86-64: Intel Core i5-12400T (AVX2)
-
-| Parameter set | KeyGen | Encaps | Decaps | Decaps (masked) | Decaps (bare metal) |
-|---|---:|---:|---:|---:|---:|
-| `BiVine-KEM-128` | 8.62 ms | 3.77 ms | 10.19 ms | 443.4 ms | 30.1 ms |
-| `BiVine-KEM-192` | 31.38 ms | 10.30 ms | 25.73 ms | 1,098.7 ms | 88.7 ms |
-| `BiVine-KEM-256` | 57.34 ms | 20.74 ms | 49.94 ms | 2,150.2 ms | 192.7 ms |
+| `BiVine-KEM-128` | 3.91 ms | 2.02 ms | 5.89 ms | 132.1 ms | 15.5 ms |
+| `BiVine-KEM-192` | 9.50 ms | 4.56 ms | 12.61 ms | 299.9 ms | 43.5 ms |
+| `BiVine-KEM-256` | 18.13 ms | 9.81 ms | 25.86 ms | 609.2 ms | 102.2 ms |
 
 How the numbers were measured:
 
-- **Setup:** Rust 1.101 with `--release` and the default features. The `parallel` feature spreads keygen, encaps and decaps work across threads (M5 Pro 15-core; i5-12400T: 6 cores, 12 threads). Bare-metal decaps uses one core.
-- **x86-64 runs:** the machine had some background load. Each figure is the better of two runs.
-- **Encaps and decaps:** these stream the public matrices from the seed. With a pre-expanded key they are faster. At level 1, encaps takes 0.65 ms on ARM64 and 1.18 ms on x86-64, and decaps takes 4.92 ms and 8.28 ms.
+- **Setup:** Rust 1.101 with `--release` and the default features. The `parallel` feature spreads keygen, encaps and decaps work across threads. Bare-metal decaps uses one core.
+- **Load:** the machine was running other jobs at the time. Each figure is the best of four runs. Run-to-run variation was up to about 25%.
+- **Encaps and decaps:** these stream the public matrices from the seed. With a pre-expanded key they are faster. At level 1, encaps takes 0.61 ms and decaps 5.29 ms.
 - **Masked decaps:** 3-share masking with fault checks (`decaps_masked_dfa`).
 - **Bare-metal decaps:** the `no_std`, no-allocation API (`decaps_baremetal`) on one core. It runs in constant time but is not masked.
-- **Reproduce:** `cargo run --release` in `crates/bivine-kem` prints all columns except the bare-metal one.
+- **Reproduce:** `cargo run --release` in `crates/bivine-kem` prints every column. `python3 bench/compare.py --runs 4` gives the best of four runs, and `--baseline REV` compares against another revision ([bench/README.md](bench/README.md)).
+- **x86-64:** the AVX2 figures for the earlier parameter sets have not been measured again for v3.
 
 **Security and correctness:**
 
-- **Estimated security:** about 134, 197 and 262 bits for the three sets, from [analysis/security_estimator.py](analysis/security_estimator.py). These are the project's own estimates.
-- **Decryption failures:** the gap $o - r_E$ is 24, 32 and 40, so the DFR is below $2^{-398}$, $2^{-526}$ and $2^{-653}$ ([paper section 3.2](paper/main.md#32-correctness-and-decryption-failure-rate)). This keeps the decryption-failure term of the concrete QROM bound below $2^{-\lambda}$ at $2^{64}$ queries ([proof notes](paper/proofs/qrom_fo_and_s2d.md)).
+- **Estimated security:** the cheapest known attack (Double-KKM Support Minors at the Krylov limit) costs 138.4, 202.1 and 266.7 bits, from [analysis/security_estimator.py](analysis/security_estimator.py). These are the project's own estimates, and the scheme rests on new assumptions (decisional bipartite secret subspace and decisional MinRank); see [paper section 7](paper/main.md#7-limitations).
+- **Design rule:** every parameter set has DFR ≤ 2^-(λ+64) and an attack margin of at least λ + 10 bits ([SPEC section 2.3](SPEC.md#23-design-rule)). The gap $o - r_E$ is 12, 16 and 20, so the DFR is below $2^{-207}$, $2^{-271}$ and $2^{-335}$ ([paper section 3.2](paper/main.md#32-correctness-and-decryption-failure-rate)).
 
 ## Quick start
 
@@ -90,18 +83,18 @@ See [.github/workflows/ci.yml](.github/workflows/ci.yml) for every check that CI
 
 | Path | Contents |
 |---|---|
-| [crates/bivine-kem/](crates/bivine-kem/) | Rust implementation of the KEM and PKE. |
+| [crates/bivine-kem/](crates/bivine-kem/) | Rust implementation of the KEM and of the PKE (HPKE with in-crate SHA-256, HKDF and ChaCha20-Poly1305). |
 | [crates/bivine-inlean/](crates/bivine-inlean/) | Rust primitives checked against Lean definitions at compile time ([inlean](https://github.com/shergin/inlean)). |
 | [lean/](lean/) | Lean 4 formalization (`BiVineProof`): correctness, security composition, masking gadgets. No `sorry`, no custom axioms. |
 | [analysis/](analysis/) | Python security estimator, attack experiments, and a reference implementation for differential testing. |
 | [scripts/](scripts/) | Assembly audits (x86-64, ARM64, Cortex-M3) and a binary fault-injection audit. |
+| [bench/](bench/) | Benchmark harness (best-of-N and A/B against a git revision), profile parser, and the F₂₅₁ against GF(2⁸) kernel benchmark. |
 
 ### Side-channel and fault protection
 
 | API | Protection |
 |---|---|
-| `decaps`, `decaps_expanded` | Constant time, no secret-dependent branches or memory access. |
-| `decaps_baremetal` | Constant time, `no_std` without allocation. Has redundant fault checks on the FO decision. Not masked. |
+| `decaps`, `decaps_expanded`, `decaps_baremetal` | One shared constant-time core (`decaps_core.rs`) with no secret-dependent branches or memory access, and redundant fault checks on the FO decision. `decaps_baremetal` is the `no_std` entry point without allocation. Not masked. |
 | `decaps_masked_dfa` | 2nd-order (3-share) masking, plus fault detection and infective countermeasures. |
 
 The masking and fault claims are checked by simulation and in software only. They have not been tested on real hardware.

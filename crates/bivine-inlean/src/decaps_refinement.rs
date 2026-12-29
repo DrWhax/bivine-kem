@@ -1,7 +1,7 @@
 //! Whole-function Rust <-> Lean 4.36.0 refinement module for `bivine-kem` (`inlean::lean!`).
 //!
 //! Extends the 21 scalar primitives in `lib.rs` with 10 compile-time verified functions
-//! (31 total) covering:
+//! (31 total; `gauss_jordan_refinement` adds 2 more, for 33) covering:
 //!   - Cortex-M3 32-bit-only `fold16` modular reductions (`mod 251` and `mod 250`);
 //!   - Independent accept/reject fault-checked FO selectors & 3-share keyed poison;
 //!   - Whole-buffer `Array UInt8` (`&[u8]` / `Vec<u8>`) F_251 dot product, constant-time

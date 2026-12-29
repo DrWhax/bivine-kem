@@ -1,30 +1,33 @@
-//! Parameter sets for BiVine-KEM v2 and BiVine-PKE v2 over F_251.
+//! Parameter sets for BiVine-KEM and BiVine-PKE over F_251.
 //!
-//! All production parameter sets enforce:
-//!   - Ratio r = n / o = 3 (completely eliminates Beullens' Intersection Attack),
-//!   - K <= v = n - o = 2o (keeps rectangular MinRank L(x) 100% trivial; even K for 2-way SHAKE128),
-//!   - Pure single-matrix ciphertext `ct = C ∈ F_251^{n x n}` (`ct_bytes = n * n`, zero `d` overhead),
-//!   - Gap o - r_E = 24 / 32 / 40, so the dual-branch DFR is below 2^-398.6 / 2^-526.1 / 2^-653.7
-//!     and the QROM decryption-failure term 4q*sqrt(DFR) at q = 2^64 queries is below
-//!     2^-128 / 2^-192 / 2^-256 (see `paper/proofs/qrom_fo_and_s2d.md`),
-//!   - 96-byte (768-bit) encapsulation seed `m`, 96-byte (768-bit) implicit-rejection secret
-//!     `s_rej`, and 96-byte KeyGen seed (`pk_seed_in(32B) || sk_seed(64B)`, decoupling `pk_seed`
-//!     from `sk_seed`), so every non-assumption QROM O2H term is <= 2^-319 << 2^-lambda at q = 2^64,
-//!   - Cheapest attack (row-annihilator rank drop + Double-KKM Support Minors): at least
-//!     133.8 / 196.6 / 261.6 bits PQ (140.7 / 204.1 / 269.5 bits std);
-//!     ADWXXZ-25 Stacked-W_{Sbar} 1M BW >= 133.5 / 196.4 / 261.4 bits.
+//! All production sets satisfy:
+//!   - `n = 3o` (Beullens' intersection attack needs `n < 3o`),
+//!   - `K <= v = n - o` (one-vector rectangular MinRank on `L(x)` is trivial). `K` may be odd:
+//!     the 4-way SHAKE128 loops handle any tail one lane at a time,
+//!   - ciphertext `C` in `F_251^{n x n}` (`ct_bytes = n * n`),
+//!   - the design rule of SPEC.md, Section 2.3:
+//!       * dual-branch DFR <= 2^-(lambda + 64), so the decryption-failure term of the
+//!         classical-ROM FO bound is below 2^-lambda for up to 2^64 random-oracle queries
+//!         (L1/L3/L5: 2^-207 / 2^-271 / 2^-335, gap `o - r_E` = 12 / 16 / 20);
+//!       * the cheapest known attack is at least lambda + 10 bits: Double-KKM Support Minors
+//!         or the row-annihilator rank drop at the Krylov limit `(r+1) M^2`, or any other
+//!         modeled attack if cheaper (`analysis/security_estimator.py`; L1/L3/L5: 138.4 /
+//!         202.1 / 266.7 bits),
+//!   - 96-byte encapsulation seed, implicit-rejection secret and KeyGen seed
+//!     (`pk_seed_in (32B) || sk_seed (64B)`).
+//!
+//! The security claim rests on the Dec-BipSS / bipartite MinRank assumptions of the paper,
+//! which are new; the margin above is relative to the attacks we know how to cost.
 
 /// Byte length of the deterministic KeyGen master seed: `pk_seed_in (32B) || sk_seed (64B)`.
 /// `pk_seed` is derived solely from the first 32 bytes, while secret material `(s_rej, S_L, S_R)`
 /// is derived from the remaining 64 bytes (512 bits) salted with `pk_seed`.
 pub const KEYGEN_SEED_BYTES: usize = 96;
 
-/// Byte length of the encapsulation seed `m` (768 bits), keeping the QROM `G_0` seed-expansion
-/// and guessing O2H terms below `2 * 2^64 * 2^-384 = 2^-319 << 2^-256` at `q = 2^64`.
+/// Byte length of the encapsulation seed `m` (768 bits).
 pub const ENCAPS_SEED_BYTES: usize = 96;
 
-/// Byte length of the implicit-rejection secret `s_rej` (768 bits), keeping the QROM implicit
-/// rejection O2H term below `2 * 2^64 * 2^-384 = 2^-319 << 2^-256` at `q = 2^64`.
+/// Byte length of the implicit-rejection secret `s_rej` (768 bits).
 pub const REJ_SEED_BYTES: usize = 96;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -50,37 +53,37 @@ impl Params {
         r_e: 6,
     };
 
-    /// NIST Security Level 1 (465.5 KB PK, 33.8 KB CT, 133.8b annihilator + Double-KKM /
-    /// 140.7b std PQ, DFR < 2^-398, KernQ = 171b, KS-Q = 268b, WedgeBip = 223.1b).
+    /// NIST Security Level 1: 266.7 KB PK, 23.8 KB CT, DFR <= 2^-207, design-rule floor
+    /// 138.4 bits (Double-KKM Support Minors, Krylov limit).
     pub const BIVINE_128: Self = Self {
         name: "BiVine-KEM-128",
         id: 1,
-        o: 62,
-        n: 186,
-        k: 124,
-        r_e: 38,
+        o: 52,
+        n: 156,
+        k: 101,
+        r_e: 40,
     };
 
-    /// NIST Security Level 3 (1455.7 KB PK, 72.8 KB CT, 196.6b annihilator + Double-KKM /
-    /// 204.1b std PQ, 196.4b ADWXXZ-25 1M BW, DFR < 2^-526, KernQ = 256b, KS-Q = 385b, WedgeBip = 285.8b).
+    /// NIST Security Level 3: 857.4 KB PK, 50.8 KB CT, DFR <= 2^-271, design-rule floor
+    /// 202.1 bits (Double-KKM Support Minors, Krylov limit).
     pub const BIVINE_192: Self = Self {
         name: "BiVine-KEM-192",
         id: 3,
-        o: 91,
-        n: 273,
-        k: 180,
-        r_e: 59,
+        o: 76,
+        n: 228,
+        k: 152,
+        r_e: 60,
     };
 
-    /// NIST Security Level 5 (3375.0 KB PK, 126.6 KB CT, 261.6b annihilator + Double-KKM /
-    /// 269.5b std PQ, DFR < 2^-653, KernQ = 341b, KS-Q = 502b, WedgeBip = 340.3b).
+    /// NIST Security Level 5: 2052.4 KB PK, 91.4 KB CT, DFR <= 2^-335, design-rule floor
+    /// 266.7 bits (Double-KKM Support Minors, Krylov limit).
     pub const BIVINE_256: Self = Self {
         name: "BiVine-KEM-256",
         id: 5,
-        o: 120,
-        n: 360,
-        k: 240,
-        r_e: 80,
+        o: 102,
+        n: 306,
+        k: 202,
+        r_e: 82,
     };
 
     /// Validate structural invariants of a parameter set to prevent underflow/overflow
@@ -102,9 +105,8 @@ impl Params {
         }
         let v = self.n - self.o;
         // `k <= v`: decapsulation's kernel-recovery solve needs `K` unknowns against at most
-        // `t*n` equations and recovers the message only when `K <= v`; larger `K` panicked
-        // (out-of-bounds in `ct_solve_unique_nostd`) or silently failed. All standard sets
-        // satisfy it (TOY: 20 <= 20, L1/L3/L5: K <= v).
+        // `t*n` equations and recovers the message only when `K <= v`. All standard sets
+        // satisfy it (TOY: 20 <= 20, L1/L3/L5: 101 <= 104, 152 <= 152, 202 <= 204).
         if v < 4 || self.k > v {
             return false;
         }
@@ -142,9 +144,16 @@ impl Params {
         self.n * self.n
     }
 
+    /// Serialized secret key: `id (1B) || KeyGen seed (96B)`. The key is re-derived from the seed.
     #[inline]
     pub const fn sk_bytes(&self) -> usize {
-        // 1B param id + v*o (S_L) + v*o (S_R) + REJ_SEED_BYTES (s_rej) + pk_bytes
+        1 + KEYGEN_SEED_BYTES
+    }
+
+    /// In-RAM expanded secret key of the bare-metal API (not a wire format):
+    /// `id (1B) || S_L (v*o) || S_R (v*o) || s_rej (96B) || pk_bytes`.
+    #[inline]
+    pub const fn expanded_sk_bytes(&self) -> usize {
         1 + 2 * self.v() * self.o + REJ_SEED_BYTES + self.pk_bytes()
     }
 

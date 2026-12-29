@@ -32,22 +32,22 @@ $$\gamma_{\text{inj}} = \Pr_{\mathsf{pk}}\left[\exists (r, E) \neq (r', E') : \s
 
 | Parameter set | $(o, n, K, r_E)$ | Exponent $K + 2r_E(2n - 2r_E) - (n^2 - o^2)$ | $\gamma_{\text{inj}}$ |
 |---|---|---:|---:|
-| `BiVine-KEM-128` | $(62, 186, 124, 38)$ | $-8{,}132$ | $< 2^{-64{,}800}$ |
-| `BiVine-KEM-192` | $(91, 273, 180, 59)$ | $-15{,}564$ | $< 2^{-124{,}000}$ |
-| `BiVine-KEM-256` | $(120, 360, 240, 80)$ | $-25{,}360$ | $< 2^{-202{,}100}$ |
+| `BiVine-KEM-128` | $(52, 156, 101, 40)$ | $-2{,}971$ | $< 2^{-23{,}600}$ |
+| `BiVine-KEM-192` | $(76, 228, 152, 60)$ | $-5{,}736$ | $< 2^{-45{,}700}$ |
+| `BiVine-KEM-256` | $(102, 306, 202, 82)$ | $-9{,}558$ | $< 2^{-76{,}100}$ |
 
 ### 1.3 Decryption Failure Rate
 
 For an honestly generated $(r, U, V)$, decapsulation fails only if one of these events occurs:
 
-1. $U$ or $V$ does not have full column rank $r_E$. The probability is at most $2 \cdot \frac{q}{q-1} q^{-(n - r_E + 1)}$, which is below $2^{-1180}$ at level 1.
+1. $U$ or $V$ does not have full column rank $r_E$. The probability is at most $2 \cdot \frac{q}{q-1} q^{-(n - r_E + 1)}$, which is below $2^{-930}$ at level 1.
 2. Both $O_L^T U$ and $O_R^T V$ fail to have full column rank $r_E$. These events are independent (Lean: `BiVineProof.ProbDFR`), so the probability is at most $\left(\frac{q}{q-1}\right)^2 q^{-2(o - r_E + 1)}$.
-3. A $(3v \times K)$ linear system, with $3K$ equations in $K$ unknowns, does not have full rank. The probability is at most $q^{-(2K+1)}$, which is below $2^{-1900}$ at level 1.
+3. A $(3v \times K)$ linear system, with $3K$ equations in $K$ unknowns, does not have full rank. The probability is at most $q^{-(2K+1)}$, which is below $2^{-1600}$ at level 1.
 
 Event 2 dominates. Therefore
-$$\delta_{\text{DFR}} < 2^{-398.6} \ (\text{level 1, } o - r_E = 24), \qquad 2^{-526.1} \ (\text{level 3, } o - r_E = 32), \qquad 2^{-653.7} \ (\text{level 5, } o - r_E = 40).$$
+$$\delta_{\text{DFR}} < 2^{-207.2} \ (\text{level 1, } o - r_E = 12), \qquad 2^{-271.0} \ (\text{level 3, } o - r_E = 16), \qquad 2^{-334.8} \ (\text{level 5, } o - r_E = 20).$$
 
-The gaps are chosen for the theorem in Section 1.4: they make $4q\sqrt{\delta_{\text{DFR}}} \le 2^{-\lambda}$ at $q = 2^{64}$ queries, which needs $\delta_{\text{DFR}} \le 2^{-(2\lambda + 132)}$.
+The gaps follow the design rule of [SPEC.md](../../SPEC.md), Section 2.3: $\delta_{\text{DFR}} \le 2^{-(\lambda + 64)}$, so that the decryption-failure term of the classical-ROM bound, about $q \cdot \delta_{\text{DFR}}$ up to a small constant (Hofheinz–Hövelmanns–Kiltz 2017), is at most $2^{-\lambda}$ at $q = 2^{64}$ queries. They are not chosen to make the QROM term $4q\sqrt{\delta_{\text{DFR}}}$ of Section 1.4 small; see the discussion after the evaluation table.
 
 ### 1.4 Concrete Theorem
 
@@ -58,26 +58,34 @@ $$\mathrm{Adv}_{\text{IND-CCA2}}^{\text{BiVine-KEM}}(\mathcal{A}) \le 2 q \sqrt{
 
 Here $4 q \cdot 2^{-384} = 2 q \sqrt{2^{-768}} + 2 q \sqrt{2^{-768}}$ accounts for both the $G_0$ seed-expansion hop on the 768-bit encapsulation seed $m$ and the QROM O2H hop on the 768-bit implicit-rejection secret $s_{\text{rej}}$. By `BiVineProof.bivine_kem_cpa_composition` (for uniform secrets) and the sampling-bias bound below,
 $$\mathrm{Adv}_{\text{OW-CPA}}^{\text{BiVine}}(\mathcal{B}) \le R_\infty \left( \mathrm{Adv}_{\text{Dec-BipSS}}(\mathcal{B}_1) + \mathrm{Adv}_{\text{Dec-MinRank}}(\mathcal{B}_2) + 251^{-K} \right),$$
-where $R_\infty \le 1 + 2^{-39.7}$ is the sampling-bias factor (see below) and $251^{-K} < 2^{-988.5}$ at level 1 ($2^{-1{,}434.9}$ at level 3, $2^{-1{,}913.2}$ at level 5) is the uniform-message guessing probability over $\mathbb{F}_{251}^K$ once the challenge ciphertext is replaced by a uniform matrix.
+where $R_\infty \le 1 + 2^{-40.0}$ is the sampling-bias factor (see below) and $251^{-K} < 2^{-805.1}$ at level 1 ($2^{-1{,}211.7}$ at level 3, $2^{-1{,}610.2}$ at level 5) is the uniform-message guessing probability over $\mathbb{F}_{251}^K$ once the challenge ciphertext is replaced by a uniform matrix.
 
-**Sampling bias.** `SampleSecretFp` reduces a 64-bit word mod 251. The output is not exactly uniform. Because $2^{64} \equiv 69 \pmod{251}$, each output value has probability at most $(1 + 182 \cdot 2^{-64})/251$. The scheme samples $N = 2vo + K + 2nr_E$ secret elements per key pair and ciphertext ($S_L$, $S_R$, $r$, $U'$, $V'$): $N = 29{,}636$, $65{,}518$ and $115{,}440$ at levels 1, 3 and 5. The joint max-divergence from uniform is
-$$R_\infty \le (1 + 182 \cdot 2^{-64})^N \le 1 + 2^{-41.6},\ 1 + 2^{-40.5},\ 1 + 2^{-39.7}.$$
-For any event $E$, $\Pr_{\text{real}}[E] \le R_\infty \cdot \Pr_{\text{uniform}}[E]$. OW-CPA success and decryption failure are such events. Thus the bias multiplies $\mathrm{Adv}_{\text{OW-CPA}}$ and $\delta_{\text{DFR}}$ by at most $1 + 2^{-39.7}$. It adds no term, and the table below does not change. An additive statistical-distance argument is weaker here: it gives $N \cdot 2^{-58.4} \approx 2^{-43.5}$ to $2^{-41.5}$, which is above $2^{-\lambda}$.
+**Sampling bias.** `SampleSecretFp` reduces a 64-bit word mod 251. The output is not exactly uniform. Because $2^{64} \equiv 69 \pmod{251}$, each output value has probability at most $(1 + 182 \cdot 2^{-64})/251$. The scheme samples $N = 2vo + K + 2nr_E$ secret elements per key pair and ciphertext ($S_L$, $S_R$, $r$, $U'$, $V'$): $N = 23{,}397$, $50{,}616$ and $92{,}002$ at levels 1, 3 and 5. The joint max-divergence from uniform is
+$$R_\infty \le (1 + 182 \cdot 2^{-64})^N \le 1 + 2^{-41.9},\ 1 + 2^{-40.8},\ 1 + 2^{-40.0}.$$
+For any event $E$, $\Pr_{\text{real}}[E] \le R_\infty \cdot \Pr_{\text{uniform}}[E]$. OW-CPA success and decryption failure are such events. Thus the bias multiplies $\mathrm{Adv}_{\text{OW-CPA}}$ and $\delta_{\text{DFR}}$ by at most $1 + 2^{-40.0}$. It adds no term, and the table below does not change. An additive statistical-distance argument is weaker here: it gives $N \cdot 2^{-58.4} \approx 2^{-43.9}$ to $2^{-41.9}$, which is above $2^{-\lambda}$.
 
-**KeyGen seed-salting note.** `KeyGen` takes a 96-byte seed `pk_seed_in (32B) || sk_seed (64B)`, derives `pk_seed = SHAKE256("BiVine-PKSEED" || id || pk_seed_in, 32)` independently of `sk_seed`, and derives `(s_rej, S_L, S_R)` from `SHAKE256("BiVine-KEYGEN" || id || pk_seed || sk_seed)`. Because `pk_seed` does not depend on `sk_seed`, observing `pk_seed` gives no single-hash Grover shortcut to `sk_seed`; because `pk_seed` salts the 512-bit `sk_seed`, multi-user key-seed search over $U$ keys retains full security beyond NIST Level 5.
+**KeyGen seed-salting note.** `KeyGen` takes a 96-byte seed `pk_seed_in (32B) || sk_seed (64B)`, derives `pk_seed = SHAKE256(H("BiVine3/PKSEED") || pk_seed_in, 32)` independently of `sk_seed`, and derives `(s_rej, S_L, S_R)` from `SHAKE256(H("BiVine3/KEYGEN") || pk_seed || sk_seed)`, where `H(tag) = LE8(len(tag)) || tag || id` (SPEC.md, Section 3). The serialized secret key is this seed, so these are also the only secrets a stored key holds. Because `pk_seed` does not depend on `sk_seed`, observing `pk_seed` gives no single-hash Grover shortcut to `sk_seed`; because `pk_seed` salts the 512-bit `sk_seed`, multi-user key-seed search over $U$ keys retains full security beyond NIST Level 5.
 
 **Evaluation at $q = 2^{64}$ queries.**
 
-| Parameter set | $\delta_{\text{DFR}}$ | $4 q \sqrt{\delta_{\text{DFR}}}$ | $4 q \cdot 2^{-384}$ ($m, s_{\text{rej}}$ O2H) | $2 q \sqrt{251^{-K}}$ | $\gamma_{\text{inj}}$ |
-|---|---:|---:|---:|---:|---:|
-| `BiVine-KEM-128` | $2^{-398.6}$ | $2^{-133.3}$ | $2^{-318}$ | $< 2^{-429}$ | $< 2^{-64{,}800}$ |
-| `BiVine-KEM-192` | $2^{-526.1}$ | $2^{-197.1}$ | $2^{-318}$ | $< 2^{-652}$ | $< 2^{-124{,}000}$ |
-| `BiVine-KEM-256` | $2^{-653.7}$ | $2^{-260.8}$ | $2^{-318}$ | $< 2^{-891}$ | $< 2^{-202{,}100}$ |
+| Parameter set | $\delta_{\text{DFR}}$ | $4 q \sqrt{\delta_{\text{DFR}}}$ | $q \cdot \delta_{\text{DFR}}$ (classical ROM) | $4 q \cdot 2^{-384}$ ($m, s_{\text{rej}}$ O2H) | $2 q \sqrt{251^{-K}}$ | $\gamma_{\text{inj}}$ |
+|---|---:|---:|---:|---:|---:|---:|
+| `BiVine-KEM-128` | $2^{-207.2}$ | $2^{-37.6}$ | $2^{-143.2}$ | $2^{-318}$ | $< 2^{-337}$ | $< 2^{-23{,}600}$ |
+| `BiVine-KEM-192` | $2^{-271.0}$ | $2^{-69.5}$ | $2^{-207.0}$ | $2^{-318}$ | $< 2^{-540}$ | $< 2^{-45{,}700}$ |
+| `BiVine-KEM-256` | $2^{-334.8}$ | $2^{-101.4}$ | $2^{-270.8}$ | $2^{-318}$ | $< 2^{-740}$ | $< 2^{-76{,}100}$ |
 
-At $q = 2^{64}$ queries, every non-computational term (decryption failure, $G_0$ seed expansion, implicit-rejection secret search, uniform message guessing, and injectivity) is strictly below $2^{-\lambda}$ at every security level. (With a 256-bit encapsulation seed $m$, the $G_0$ O2H term $2q\sqrt{2^{-256}} = 2^{-63}$ would have swamped $4q\sqrt{\delta_{\text{DFR}}}$ at all three levels; widening $m$ and $s_{\text{rej}}$ to 768 bits removes this floor completely.) The bound is then dominated by $2q\sqrt{\mathrm{Adv}_{\text{Dec-BipSS}} + \mathrm{Adv}_{\text{Dec-MinRank}}}$. This square-root loss is generic to QROM $\mathsf{FO}$ bounds and does not depend on the parameters.
+At $q = 2^{64}$ queries, the seed-expansion, implicit-rejection, message-guessing and injectivity terms are far below $2^{-\lambda}$ at every level. The QROM decryption-failure term $4q\sqrt{\delta_{\text{DFR}}}$ is not: it is $2^{-37.6}$, $2^{-69.5}$ and $2^{-101.4}$. So, at these parameters, the theorem gives a meaningful bound only for adversaries with fewer quantum queries ($4q\sqrt{\delta_{\text{DFR}}} \le 2^{-\lambda}$ needs $q \le 2^{-\lambda - 2} \delta_{\text{DFR}}^{-1/2}$, that is $q \le 2^{-26.4}$ at level 1, which is no adversary at all).
+
+We accept this, for three reasons:
+
+1. **It is a proof artifact.** The square root comes from the generic O2H step and applies to every scheme with a nonzero DFR. The same bound gives about $2^{-3.5}$ for ML-KEM-512 ($\delta = 2^{-139}$), and ML-KEM is sized with a DFR criterion, not with this term. No attack is known that turns decryption failures into a $\sqrt{\delta}$ advantage; failure-boosting attacks need about $1/\delta$ queries.
+2. **The bound is not tight anyway.** It also loses a square root on $\mathrm{Adv}_{\text{OW-CPA}}$, at every DFR.
+3. **The cost is large.** Making $4q\sqrt{\delta_{\text{DFR}}} \le 2^{-\lambda}$ at $q = 2^{64}$ needs $\delta_{\text{DFR}} \le 2^{-(2\lambda + 132)}$. The v2 parameter sets did this, with $o - r_E = 24$, 32 and 40, and their public keys were 465.5 KB, 1,455.7 KB and 3,375.0 KB, against 266.7 KB, 857.4 KB and 2,052.4 KB now.
+
+The parameters are therefore sized with the classical-ROM term $q \cdot \delta_{\text{DFR}} \le 2^{-\lambda}$ (column 4), and the QROM theorem is stated for what it is: a qualitative IND-CCA2 guarantee in the QROM whose concrete value at $q = 2^{64}$ is dominated by a generic loss.
 
 > [!NOTE]
-> Earlier parameter sets used $o - r_E = 8$, 9 and 11, with $\delta_{\text{DFR}} < 2^{-143.5}$, $2^{-159.4}$ and $2^{-191.3}$. For them the term $4q\sqrt{\delta_{\text{DFR}}}$ at $q = 2^{64}$ was about $2^{-5.7}$, $2^{-13.7}$ and $2^{-29.7}$, so the theorem gave no meaningful bound at levels 1 and 3. The same generic bound gives about $2^{-3.5}$ for ML-KEM-512 ($\delta = 2^{-139}$). The current gaps remove this problem at the cost of larger keys.
+> Earlier still, parameter sets used $o - r_E = 8$, 9 and 11, with $\delta_{\text{DFR}} < 2^{-143.5}$, $2^{-159.4}$ and $2^{-191.3}$. Their classical-ROM term $q \cdot \delta_{\text{DFR}}$ at $q = 2^{64}$ was $2^{-79.5}$, $2^{-95.4}$ and $2^{-127.3}$, below the respective $\lambda$ by much less than the current sets.
 
 ---
 

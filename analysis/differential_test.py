@@ -103,6 +103,12 @@ def mat_rank(data, m, n):
     return r
 
 
+def hdr(tag: bytes, pid: int) -> bytes:
+    """SPEC.md Section 3: every XOF input starts with LE8(len(tag)) || tag || id."""
+    assert len(tag) <= 40
+    return bytes([len(tag)]) + tag + bytes([pid])
+
+
 def py_toy_kat():
     # Params::TOY: id=0, o=10, n=30, k=20, r_e=6
     pid, o, n, K, r_e = 0, 10, 30, 20, 6
@@ -110,8 +116,8 @@ def py_toy_kat():
     seed = bytes([0xA5] * 96)
     m = bytes([0x5A] * 96)
 
-    pk_seed = shake256_bytes([b"BiVine-PKSEED", bytes([pid]), seed[:32]], 32)
-    xof = ShakeStream([b"BiVine-KEYGEN", bytes([pid]), pk_seed, seed[32:]])
+    pk_seed = shake256_bytes([hdr(b"BiVine3/PKSEED", pid), seed[:32]], 32)
+    xof = ShakeStream([hdr(b"BiVine3/KEYGEN", pid), pk_seed, seed[32:]])
     _s_rej = xof.read(96)
     s_l = xof.squeeze_fp_secret_ct(v * o)
     s_r = xof.squeeze_fp_secret_ct(v * o)
@@ -121,7 +127,7 @@ def py_toy_kat():
     r_blocks = []
     Ms = []
     for idx in range(K):
-        px = ShakeStream([b"BiVine2-PUB", bytes([pid]), pk_seed, struct.pack("<I", idx)], bits=128)
+        px = ShakeStream([hdr(b"BiVine3/PUB", pid), pk_seed, struct.pack("<I", idx)], bits=128)
         L = px.squeeze_fp_public(v * v)
         P = px.squeeze_fp_public(v * o)
         Qblk = px.squeeze_fp_public(o * v)
@@ -147,11 +153,11 @@ def py_toy_kat():
         Ms.append(M)
 
     pk_bytes = bytes([pid]) + pk_seed + bytes(r_blocks)
-    pk_hash = shake256_bytes([b"BiVine-PKHASH", pk_bytes], 32)
+    pk_hash = shake256_bytes([hdr(b"BiVine3/PKHASH", pid), pk_bytes], 32)
 
-    rx = ShakeStream([b"BiVine2-R", bytes([pid]), pk_hash, m], bits=256)
+    rx = ShakeStream([hdr(b"BiVine3/R", pid), pk_hash, m], bits=256)
     r_vec = rx.squeeze_fp_secret_ct(K)
-    ex = ShakeStream([b"BiVine2-E", bytes([pid]), pk_hash, bytes(r_vec)], bits=256)
+    ex = ShakeStream([hdr(b"BiVine3/E", pid), pk_hash, bytes(r_vec)], bits=256)
     U = ex.squeeze_fp_secret_ct(n * r_e)
     V = ex.squeeze_fp_secret_ct(n * r_e)
     # E = U * V^T
@@ -164,19 +170,19 @@ def py_toy_kat():
             acc += r_vec[idx] * Ms[idx][pos]
         C[pos] = acc % Q
 
-    ss = shake256_bytes([b"BiVine2-SS", bytes([pid]), pk_hash, bytes(r_vec), bytes(C)], 32)
+    ss = shake256_bytes([hdr(b"BiVine3/SS", pid), pk_hash, bytes(r_vec), bytes(C)], 32)
     return pk_hash.hex(), shake256_bytes([bytes(C)], 32).hex(), ss.hex()
 
 
 if __name__ == "__main__":
     pkh, cth, ss = py_toy_kat()
-    expected_pkh = "4ef47de0d12a322f0e7680f12b83839306394fbcb7b068c80f8f61a0f3fd4d58"
-    expected_cth = "e19f8e6303553e206bdd2f3529c9a247c2a0319ba62d03a68c0233798599afd3"
-    expected_ss = "da8ee663c671fe0734c34b9334ed342fb27795d908528c8a556fd4e580f15d07"
+    expected_pkh = "815143dc81e45d7c2173fadd4d2422cf471eaee9056279dd5d7e98e079898675"
+    expected_cth = "e2ff53a4c9e9765674b2351a666b415c37b07513a6b0f7b0bcc90d26abd64399"
+    expected_ss = "7291aee17a135d300dda6cb9b662ff9141e7538fcba9bffd4b123cb0a9fb634d"
     assert pkh == expected_pkh, f"pk_hash mismatch: {pkh} != {expected_pkh}"
     assert cth == expected_cth, f"ct_hash mismatch: {cth} != {expected_cth}"
     assert ss == expected_ss, f"ss mismatch: {ss} != {expected_ss}"
-    print("Python Reference KAT v2 (TOY, seed=0xA5*96, m=0x5A*96) VERIFIED BIT-EXACT:")
+    print("Python Reference KAT v3 (TOY, seed=0xA5*96, m=0x5A*96) VERIFIED BIT-EXACT:")
     print(f"  pk_hash = {pkh}")
     print(f"  ct_hash = {cth}")
     print(f"  ss      = {ss}")

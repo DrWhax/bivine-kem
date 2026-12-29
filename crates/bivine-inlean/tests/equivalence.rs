@@ -8,8 +8,9 @@ use bivine_inlean::{
     a2b_3share_add5_verified, barrett_u16_verified, barrett_u32_verified,
     barrett_u64_fold_verified, ct_decaps_fo_finalize_verified,
     ct_decaps_masked3_select_ss_verified, ct_dot_slice_verified, ct_eq_slice_verified,
-    ct_nonzero_mask_verified, ct_project_y_verified, ct_row_elim_step_verified,
-    ct_select_slice_verified, ct_select_verified, fo_ct_select_byte_verified,
+    ct_nonzero_mask_verified, ct_project_y_verified, ct_right_nullspace_fixed_verified,
+    ct_row_elim_step_verified, ct_select_slice_verified, ct_select_verified,
+    ct_solve_unique_verified, fo_ct_select_byte_verified,
     fold16_mod250_verified, fold16_mod251_verified, fp_add_verified, fp_inv_verified,
     fp_mul_verified, fp_sub_verified, independent_selector_fault_check_verified,
     isw_dummy_blend_verified, isw_mul3_verified, isw_mul_verified, isw_refresh3_verified,
@@ -17,7 +18,10 @@ use bivine_inlean::{
     onehot_pivot_update_verified, params_validate_verified, sec_and3_u64_verified,
 };
 use bivine_kem::field::{Fp, ct_eq_bytes, ct_select_32_mask};
-use bivine_kem::kem::{decaps, encaps_deterministic, keygen_deterministic};
+use bivine_kem::kem::{
+    SecretKey, decaps, encaps_deterministic, expand_public_blocks, keygen_deterministic,
+};
+use bivine_kem::linalg::Matrix;
 use bivine_kem::params::{ENCAPS_SEED_BYTES, KEYGEN_SEED_BYTES, Params};
 use bivine_kem::simd::{ct_row_elim, dot_fp};
 
@@ -367,22 +371,21 @@ fn test_whole_function_decaps_refinement_equivalence() {
         let ss_dec = decaps(&sk, &ct);
         assert_eq!(ss_enc.as_bytes(), ss_dec.as_bytes());
 
-        // Extract raw canonical S_L^T (o x v), C (n x n), S_R (v x o) from wire bytes
-        let sk_bytes = sk.to_bytes();
+        // Raw canonical S_L^T (o x v), C (n x n), S_R (v x o). The key matrices come from
+        // `sk_parts` (not the `SecretKey` wire format, which need not contain them).
+        let (_, s_l, s_r, _, _) = sk_parts(&sk);
         let o = params.o;
         let v = params.v();
         let n = params.n;
-        let vo = v * o;
-        let sl_raw = &sk_bytes[1..1 + vo]; // v x o row-major
-        let sr_raw = &sk_bytes[1 + vo..1 + 2 * vo]; // v x o row-major
+        let sr_raw: Vec<u8> = (0..v * o).map(|idx| s_r.get(idx / o, idx % o).value()).collect();
         let mut sl_t = vec![0u8; o * v];
         for r in 0..v {
             for c in 0..o {
-                sl_t[c * v + r] = sl_raw[r * o + c];
+                sl_t[c * v + r] = s_l.get(r, c).value();
             }
         }
         let ct_bytes = ct.to_bytes();
-        let y_lean = ct_project_y_verified(&sl_t, &ct_bytes, sr_raw, o as u64, v as u64);
+        let y_lean = ct_project_y_verified(&sl_t, &ct_bytes, &sr_raw, o as u64, v as u64);
         assert_eq!(y_lean.len(), o * o);
 
         // Compare bit-for-bit against independent direct O_L^T C O_R over Fp
@@ -446,4 +449,401 @@ fn test_whole_function_decaps_refinement_equivalence() {
         let expected = if mask == 0xFF { ss_ok.to_vec() } else { ss_rej.to_vec() };
         assert_eq!(got, expected);
     }
+}
+
+// ============================================================================
+// Whole-function constant-time Gauss–Jordan refinement (`gauss_jordan_refinement.rs`)
+// ============================================================================
+
+/// SplitMix64 PRNG for reproducible matrix generation.
+struct Rng(u64);
+
+impl Rng {
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+    fn below(&mut self, bound: usize) -> usize {
+        (self.next_u64() % bound as u64) as usize
+    }
+    fn fp(&mut self) -> u8 {
+        (self.next_u64() % 251) as u8
+    }
+    fn fp_nonzero(&mut self) -> u8 {
+        1 + (self.next_u64() % 250) as u8
+    }
+}
+
+/// Row-major `rows x cols` product `L * R` over F_251 (rank <= inner).
+fn fp_mat_mul(l: &[u8], r: &[u8], rows: usize, inner: usize, cols: usize) -> Vec<u8> {
+    let mut out = vec![0u8; rows * cols];
+    for i in 0..rows {
+        for j in 0..cols {
+            let mut acc = 0u32;
+            for p in 0..inner {
+                acc += l[i * inner + p] as u32 * r[p * cols + j] as u32;
+            }
+            out[i * cols + j] = (acc % 251) as u8;
+        }
+    }
+    out
+}
+
+/// A random `rows x cols` matrix drawn from one of several shapes that exercise
+/// different pivot patterns (full rank, low rank, sparse, zeroed/duplicated columns and rows).
+fn gj_random_matrix(rng: &mut Rng, rows: usize, cols: usize) -> Vec<u8> {
+    let full = rows.min(cols);
+    match rng.below(7) {
+        0 => (0..rows * cols).map(|_| rng.fp()).collect(),
+        1 | 2 => {
+            let rank = if full == 0 { 0 } else { rng.below(full + 1) };
+            let l: Vec<u8> = (0..rows * rank).map(|_| rng.fp()).collect();
+            let r: Vec<u8> = (0..rank * cols).map(|_| rng.fp()).collect();
+            fp_mat_mul(&l, &r, rows, rank, cols)
+        }
+        3 => {
+            // Sparse: each entry nonzero with probability ~1/8.
+            (0..rows * cols)
+                .map(|_| if rng.below(8) == 0 { rng.fp_nonzero() } else { 0 })
+                .collect()
+        }
+        4 => {
+            // Random matrix with a random set of zero columns (free columns at random positions).
+            let mut m: Vec<u8> = (0..rows * cols).map(|_| rng.fp()).collect();
+            for c in 0..cols {
+                if rng.below(3) == 0 {
+                    for r in 0..rows {
+                        m[r * cols + c] = 0;
+                    }
+                }
+            }
+            m
+        }
+        5 => {
+            // Duplicated / scaled columns and rows.
+            let mut m: Vec<u8> = (0..rows * cols).map(|_| rng.fp()).collect();
+            if cols > 1 {
+                for _ in 0..1 + rng.below(cols) {
+                    let (src, dst, s) = (rng.below(cols), rng.below(cols), rng.fp() as u32);
+                    for r in 0..rows {
+                        m[r * cols + dst] = ((m[r * cols + src] as u32 * s) % 251) as u8;
+                    }
+                }
+            }
+            if rows > 1 {
+                for _ in 0..1 + rng.below(rows) {
+                    let (src, dst) = (rng.below(rows), rng.below(rows));
+                    for c in 0..cols {
+                        m[dst * cols + c] = m[src * cols + c];
+                    }
+                }
+            }
+            m
+        }
+        _ => {
+            // Upper-staircase pattern with leading zeros (first pivots appear late).
+            (0..rows * cols)
+                .map(|idx| {
+                    let (r, c) = (idx / cols, idx % cols);
+                    if c + rows < r + cols || rng.below(4) == 0 { 0 } else { rng.fp() }
+                })
+                .collect()
+        }
+    }
+}
+
+fn fp_bytes(v: &[Fp]) -> Vec<u8> {
+    v.iter().map(|x| x.value()).collect()
+}
+
+fn fp_vec(v: &[u8]) -> Vec<Fp> {
+    v.iter().map(|&x| Fp::new_checked(x)).collect()
+}
+
+/// Compare `ct_right_nullspace_fixed_verified` with `Matrix::ct_right_nullspace_fixed` and check
+/// the Lean output independently (`Y * w = 0`, flag semantics). Returns the Rust flag.
+fn check_nullspace(bytes: &[u8], rows: usize, cols: usize, t: usize) -> u8 {
+    let mat = Matrix::from_bytes(rows, cols, bytes).expect("canonical matrix");
+    let (rust_vecs, rust_flag) = mat.ct_right_nullspace_fixed(t);
+    let (lean_vecs, lean_flag) =
+        ct_right_nullspace_fixed_verified(bytes, rows as u64, cols as u64, t as u64);
+    let rust_bytes: Vec<Vec<u8>> = rust_vecs.iter().map(|v| fp_bytes(v)).collect();
+    assert_eq!(lean_vecs, rust_bytes, "nullspace vectors differ ({rows}x{cols}, t={t})");
+    assert_eq!(lean_flag, rust_flag, "nullspace flag differs ({rows}x{cols}, t={t})");
+    // Independent checks of the Lean output.
+    let nullity = cols - mat.rank();
+    assert_eq!(lean_flag, if t > 0 && nullity > 0 { 0xFF } else { 0x00 });
+    for (s, w) in lean_vecs.iter().enumerate() {
+        assert_eq!(w.len(), cols);
+        let wf = fp_vec(w);
+        for r in 0..rows {
+            assert_eq!(dot_fp(mat.row(r), &wf), Fp::ZERO, "Y*w != 0 ({rows}x{cols}, slot {s})");
+        }
+        assert_eq!(w.iter().any(|&x| x != 0), s < nullity, "slot {s} fill vs nullity {nullity}");
+    }
+    rust_flag
+}
+
+/// Compare `ct_solve_unique_verified` with `Matrix::ct_solve_unique`. Returns the Rust flag.
+fn check_solve(a: &[u8], b: &[u8], rows: usize, cols: usize) -> u8 {
+    let mat = Matrix::from_bytes(rows, cols, a).expect("canonical matrix");
+    let (rust_x, rust_ok) = Matrix::ct_solve_unique(&mat, &fp_vec(b));
+    let (lean_x, lean_ok) = ct_solve_unique_verified(a, b, rows as u64, cols as u64);
+    assert_eq!(lean_x, fp_bytes(&rust_x), "solution differs ({rows}x{cols})");
+    assert_eq!(lean_ok, rust_ok, "solve flag differs ({rows}x{cols})");
+    // Independent checks: flag set iff full column rank and consistent; then A x = b.
+    let full_rank = mat.rank() == cols;
+    let xf = fp_vec(&lean_x);
+    let consistent = (0..rows).all(|r| dot_fp(mat.row(r), &xf).value() == b[r]);
+    assert_eq!(lean_ok == 0xFF, full_rank && consistent, "solve flag semantics ({rows}x{cols})");
+    rust_ok
+}
+
+#[test]
+fn test_ct_right_nullspace_fixed_refinement_random() {
+    let mut rng = Rng(0x6A09_E667_F3BC_C908);
+    let mut cases = 0usize;
+    let mut flagged = 0usize;
+    // Degenerate shapes: empty, 1x1, all-zero matrices of every size up to 64.
+    for &(rows, cols) in &[(0usize, 0usize), (0, 3), (3, 0), (1, 1), (1, 5), (5, 1)] {
+        for t in 0..4 {
+            let m: Vec<u8> = (0..rows * cols).map(|_| rng.fp()).collect();
+            check_nullspace(&m, rows, cols, t);
+            check_nullspace(&vec![0u8; rows * cols], rows, cols, t);
+            cases += 2;
+        }
+    }
+    for o in [2usize, 3, 10, 16, 17, 31, 32, 33, 52, 62, 64] {
+        flagged += (check_nullspace(&vec![0u8; o * o], o, o, 3) == 0xFF) as usize;
+        cases += 1;
+    }
+    // Square o x o matrices (the shape of `Y` and `Y^T` in decaps), t in 0..=4.
+    for (o, reps) in [(2usize, 400usize), (3, 400), (4, 400), (5, 400), (7, 300), (10, 1000),
+                      (16, 300), (17, 300), (24, 150), (31, 80), (32, 80), (40, 60), (52, 50),
+                      (62, 50)] {
+        for _ in 0..reps {
+            let t = rng.below(5);
+            let m = gj_random_matrix(&mut rng, o, o);
+            flagged += (check_nullspace(&m, o, o, t) == 0xFF) as usize;
+            cases += 1;
+        }
+    }
+    // Rectangular m x n matrices.
+    for _ in 0..1000 {
+        let rows = 1 + rng.below(20);
+        let cols = 1 + rng.below(20);
+        let t = rng.below(6);
+        let m = gj_random_matrix(&mut rng, rows, cols);
+        flagged += (check_nullspace(&m, rows, cols, t) == 0xFF) as usize;
+        cases += 1;
+    }
+    assert!(cases > 5_000 && flagged > 1_000 && cases - flagged > 1_000);
+    eprintln!("ct_right_nullspace_fixed: {cases} random cases, {flagged} with flag 0xFF");
+}
+
+#[test]
+fn test_ct_solve_unique_refinement_random() {
+    let mut rng = Rng(0xBB67_AE85_84CA_A73B);
+    let mut cases = 0usize;
+    let mut ok = 0usize;
+    // Degenerate shapes and all-zero systems.
+    for &(rows, cols) in &[(0usize, 0usize), (1, 0), (3, 0), (1, 1), (5, 1), (5, 5), (20, 10)] {
+        check_solve(&vec![0u8; rows * cols], &vec![0u8; rows], rows, cols);
+        let b: Vec<u8> = (0..rows).map(|_| rng.fp()).collect();
+        check_solve(&vec![0u8; rows * cols], &b, rows, cols);
+        cases += 2;
+    }
+    for (max_k, reps) in [(4usize, 2000usize), (12, 2000), (24, 600), (40, 150), (62, 60)] {
+        for _ in 0..reps {
+            let k = rng.below(max_k + 1);
+            let rows = k + rng.below(2 * max_k + 1);
+            let a = gj_random_matrix(&mut rng, rows, k);
+            let b: Vec<u8> = match rng.below(3) {
+                // Consistent right-hand side b = A x0.
+                0 | 1 => {
+                    let x0: Vec<u8> = (0..k).map(|_| rng.fp()).collect();
+                    fp_mat_mul(&a, &x0, rows, k, 1)
+                }
+                // Random (almost always inconsistent when rows > k).
+                _ => (0..rows).map(|_| rng.fp()).collect(),
+            };
+            ok += (check_solve(&a, &b, rows, k) == 0xFF) as usize;
+            cases += 1;
+        }
+    }
+    assert!(cases > 4_500 && ok > 1_000 && cases - ok > 1_000);
+    eprintln!("ct_solve_unique: {cases} random cases, {ok} with flag 0xFF");
+}
+
+/// The secret-key pieces the decaps-system rebuild needs: parameters, `S_L`, `S_R`, the
+/// public seed and the public key. All other code goes through this one function; on a
+/// `bivine-kem` whose `SecretKey`/`PublicKey` fields are crate-private, it reads
+/// `(sk.params(), sk.s_l(), sk.s_r(), sk.public_key().pk_seed(), sk.public_key())`.
+fn sk_parts(sk: &SecretKey) -> (Params, &Matrix, &Matrix, &[u8; 32], &bivine_kem::kem::PublicKey) {
+    (sk.params(), sk.s_l(), sk.s_r(), sk.public_key().pk_seed(), sk.public_key())
+}
+
+/// `Y = O_L^T C O_R` exactly as `bivine_kem::kem::decaps` forms it.
+fn decaps_project_y(sk: &SecretKey, c: &Matrix) -> Matrix {
+    let (p, s_l, s_r, _, _) = sk_parts(sk);
+    let (o, v, n) = (p.o, p.v(), p.n);
+    let mut y = Matrix::zeros(o, o);
+    let mut t_mat = vec![Fp::ZERO; o * n];
+    for i in 0..o {
+        for j in 0..n {
+            let mut acc = c.get(v + i, j);
+            for r in 0..v {
+                acc += s_l.get(r, i) * c.get(r, j);
+            }
+            t_mat[i * n + j] = acc;
+        }
+    }
+    for i in 0..o {
+        for j in 0..o {
+            let mut acc = t_mat[i * n + v + j];
+            for r in 0..v {
+                acc += t_mat[i * n + r] * s_r.get(r, j);
+            }
+            y.set(i, j, acc);
+        }
+    }
+    y
+}
+
+/// The `(t*n) x K` right/left systems `decaps` hands to `ct_solve_unique`, rebuilt from the
+/// kernel vectors with the same lifting, right-hand sides and public-block expansion.
+fn decaps_systems(sk: &SecretKey, c: &Matrix, ns_r: &[Vec<Fp>], ns_l: &[Vec<Fp>])
+    -> (Matrix, Vec<Fp>, Matrix, Vec<Fp>) {
+    let (p, s_l, s_r, pk_seed, pk) = sk_parts(sk);
+    let (o, v, n, k) = (p.o, p.v(), p.n, p.k);
+    let lift = |s: &Matrix, w: &[Fp]| -> Vec<Fp> {
+        let mut x = vec![Fp::ZERO; n];
+        for (row, xr) in x.iter_mut().enumerate().take(v) {
+            *xr = dot_fp(s.row(row), w);
+        }
+        x[v..].copy_from_slice(w);
+        x
+    };
+    let xs: Vec<Vec<Fp>> = ns_r.iter().map(|w| lift(s_r, w)).collect();
+    let ys: Vec<Vec<Fp>> = ns_l.iter().map(|z| lift(s_l, z)).collect();
+    let tn = xs.len() * n;
+    let mut rhs_r = vec![Fp::ZERO; tn];
+    let mut rhs_l = vec![Fp::ZERO; tn];
+    for (j, x) in xs.iter().enumerate() {
+        for row in 0..n {
+            rhs_r[j * n + row] = dot_fp(c.row(row), x);
+        }
+    }
+    for (j, yv) in ys.iter().enumerate() {
+        for col in 0..n {
+            let mut acc = Fp::ZERO;
+            for (row, &yr) in yv.iter().enumerate() {
+                acc += yr * c.get(row, col);
+            }
+            rhs_l[j * n + col] = acc;
+        }
+    }
+    let mut a_right = Matrix::zeros(tn, k);
+    let mut a_left = Matrix::zeros(tn, k);
+    let (mut l, mut pb, mut q) = (vec![Fp::ZERO; v * v], vec![Fp::ZERO; v * o], vec![Fp::ZERO; o * v]);
+    for idx in 0..k {
+        expand_public_blocks(p, pk_seed, idx, &mut l, &mut pb, &mut q);
+        let r_blk = pk.r_block_slice(idx);
+        // M_idx = [[L, P], [Q, R]] (n x n)
+        let m_at = |row: usize, col: usize| -> Fp {
+            match (row < v, col < v) {
+                (true, true) => l[row * v + col],
+                (true, false) => pb[row * o + col - v],
+                (false, true) => q[(row - v) * v + col],
+                (false, false) => r_blk[(row - v) * o + col - v],
+            }
+        };
+        for (j, x) in xs.iter().enumerate() {
+            for row in 0..n {
+                let mut acc = Fp::ZERO;
+                for (col, &xc) in x.iter().enumerate() {
+                    acc += m_at(row, col) * xc;
+                }
+                a_right.set(j * n + row, idx, acc);
+            }
+        }
+        for (j, yv) in ys.iter().enumerate() {
+            for col in 0..n {
+                let mut acc = Fp::ZERO;
+                for (row, &yr) in yv.iter().enumerate() {
+                    acc += yr * m_at(row, col);
+                }
+                a_left.set(j * n + col, idx, acc);
+            }
+        }
+    }
+    (a_right, rhs_r, a_left, rhs_l)
+}
+
+#[test]
+fn test_ct_gauss_jordan_refinement_on_decaps_systems() {
+    let mut rng = Rng(0x3C6E_F372_FE94_F82B);
+    let mut honest_ok = 0usize;
+    let mut solves = 0usize;
+    for round in 0..40usize {
+        let params = Params::TOY;
+        let mut seed = [0u8; KEYGEN_SEED_BYTES];
+        let mut m = [0u8; ENCAPS_SEED_BYTES];
+        seed.iter_mut().for_each(|b| *b = rng.next_u64() as u8);
+        m.iter_mut().for_each(|b| *b = rng.next_u64() as u8);
+        let (pk, sk) = keygen_deterministic(params, &seed);
+        let (ct, ss_enc) = encaps_deterministic(&pk, &m);
+        assert_eq!(decaps(&sk, &ct).as_bytes(), ss_enc.as_bytes());
+
+        // Honest ciphertext, plus (every 4th round) a uniformly random tampered one.
+        let mut cts = vec![(ct.c.clone(), true)];
+        if round % 4 == 0 {
+            let n = params.n;
+            let bad: Vec<Fp> = (0..n * n).map(|_| Fp::new_checked(rng.fp())).collect();
+            cts.push((Matrix::from_vec(n, n, bad), false));
+        }
+        for (c, honest) in cts {
+            let y = decaps_project_y(&sk, &c);
+            let yt = y.transpose();
+            let t = params.kernel_vecs_for_solve();
+            let o = params.o;
+            check_nullspace(&y.to_bytes(), o, o, t);
+            check_nullspace(&yt.to_bytes(), o, o, t);
+            let (ns_r, _) = y.ct_right_nullspace_fixed(t);
+            let (ns_l, _) = yt.ct_right_nullspace_fixed(t);
+            let (a_r, rhs_r, a_l, rhs_l) = decaps_systems(&sk, &c, &ns_r, &ns_l);
+            let ok_r = check_solve(&a_r.to_bytes(), &fp_bytes(&rhs_r), a_r.rows(), a_r.cols());
+            let ok_l = check_solve(&a_l.to_bytes(), &fp_bytes(&rhs_l), a_l.rows(), a_l.cols());
+            solves += 2;
+            if honest {
+                honest_ok += ((ok_r | ok_l) == 0xFF) as usize;
+            }
+        }
+    }
+    assert!(honest_ok >= 39, "honest decaps systems should be solvable ({honest_ok}/40)");
+
+    // BiVine-KEM-128: the real 62 x 62 `Y` / `Y^T` kernels and the 558 x 124 right/left systems.
+    for s in 0..2u8 {
+        let params = Params::BIVINE_128;
+        let (pk, sk) = keygen_deterministic(params, &[0x11 ^ s; KEYGEN_SEED_BYTES]);
+        let (ct, _) = encaps_deterministic(&pk, &[0x22 ^ s; ENCAPS_SEED_BYTES]);
+        let y = decaps_project_y(&sk, &ct.c);
+        let yt = y.transpose();
+        let o = params.o;
+        let t = params.kernel_vecs_for_solve();
+        assert_eq!(check_nullspace(&y.to_bytes(), o, o, t), 0xFF);
+        assert_eq!(check_nullspace(&yt.to_bytes(), o, o, t), 0xFF);
+        let (ns_r, _) = y.ct_right_nullspace_fixed(t);
+        let (ns_l, _) = yt.ct_right_nullspace_fixed(t);
+        let (a_r, rhs_r, a_l, rhs_l) = decaps_systems(&sk, &ct.c, &ns_r, &ns_l);
+        assert_eq!((a_r.rows(), a_r.cols()), (t * params.n, params.k));
+        let ok_r = check_solve(&a_r.to_bytes(), &fp_bytes(&rhs_r), a_r.rows(), a_r.cols());
+        let ok_l = check_solve(&a_l.to_bytes(), &fp_bytes(&rhs_l), a_l.rows(), a_l.cols());
+        assert_eq!(ok_r | ok_l, 0xFF);
+        solves += 2;
+    }
+    eprintln!("decaps systems: {solves} solves (TOY + BiVine-KEM-128), {honest_ok}/40 TOY honest solvable");
 }

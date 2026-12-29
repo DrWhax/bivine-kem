@@ -1,4 +1,4 @@
-//! Deterministic adversarial fuzzing & malformed-input stress harness for BiVine-KEM v2 & BiVine-PKE.
+//! Deterministic adversarial fuzzing & malformed-input stress harness for BiVine-KEM & BiVine-PKE.
 //!
 //! Exercises 10,000+ adversarial inputs across all public deserializers and decapsulation/decryption
 //! endpoints (`PublicKey::from_bytes`, `SecretKey::from_bytes`, `MaskedSecretKey::from_bytes`,
@@ -8,7 +8,8 @@
 //!   - Strict rejection of every out-of-range F_251 byte (>= 251) and truncated/oversized slice,
 //!   - Strict implicit rejection on crafted low-rank / rank-0 / rank-1 / rank-rE / rank-o / full-rank
 //!     ciphertexts (never leaks valid SS, always deterministic across unmasked/expanded/masked),
-//!   - Strict rejection of every single-byte tampered SecretKey / MaskedSecretKey / PkeCiphertext.
+//!   - Strict rejection of every single-byte tampered MaskedSecretKey / PkeCiphertext, and of
+//!     SecretKey bytes with a wrong id or length (any 96-byte seed is a valid key).
 
 const LOAD_ENT: [u8; 32] = [0x4Cu8; 32];
 
@@ -19,7 +20,7 @@ use bivine_kem::kem::{
 };
 use bivine_kem::linalg::Matrix;
 use bivine_kem::masked::{MaskedSecretKey, decaps_masked_dfa};
-use bivine_kem::params::{ENCAPS_SEED_BYTES, KEYGEN_SEED_BYTES, Params, REJ_SEED_BYTES};
+use bivine_kem::params::{ENCAPS_SEED_BYTES, KEYGEN_SEED_BYTES, Params};
 use bivine_kem::pke::{PkeCiphertext, decrypt, decrypt_masked, encrypt_deterministic};
 use bivine_kem::xof::shake256_32;
 
@@ -119,24 +120,21 @@ fn fuzz_deserializers_arbitrary_and_out_of_range_bytes() {
         bad_msk[0] ^= 0x01;
         assert!(MaskedSecretKey::from_bytes(params, &bad_msk, &LOAD_ENT).is_none());
     }
-    // Single-byte corruptions across SK (trapdoor check) and MSK (homomorphic Share-MAC check)
-    for pos in (1..sk_b.len()).step_by(29) {
+    // The serialized SK is `id || seed`: every seed is a valid key. A corrupted seed byte must
+    // re-derive a different key, which does not decapsulate `ct` to the original secret.
+    let ss_ref = decaps(&sk, &ct);
+    for pos in (1..sk_b.len()).step_by(13) {
         let mut mutated = sk_b.as_slice().to_vec();
-        mutated[pos] = if pos < 1 + 2 * params.v() * params.o {
-            (mutated[pos] + 1) % 251
-        } else {
-            mutated[pos] ^ 0x01
-        };
-        // Corruptions in s_rej (96 bytes before pk) don't invalidate the trapdoor, only S_L/S_R/pk do
-        let s_rej_start = 1 + 2 * params.v() * params.o;
-        let s_rej_end = s_rej_start + REJ_SEED_BYTES;
-        if pos < s_rej_start || pos >= s_rej_end {
-            assert!(
-                SecretKey::from_bytes(params, &mutated).is_none(),
-                "SK failed to reject corrupted byte at {pos}!"
-            );
-        }
+        mutated[pos] ^= 0x01;
+        let sk_m = SecretKey::from_bytes(params, &mutated).expect("any seed is a valid key");
+        assert_ne!(sk_m.to_bytes().as_slice(), sk_b.as_slice());
+        assert_ne!(decaps(&sk_m, &ct), ss_ref, "corrupted seed at {pos} decapsulated to the original secret");
     }
+    // Wrong length must fail.
+    assert!(SecretKey::from_bytes(params, &sk_b.as_slice()[..sk_b.len() - 1]).is_none());
+    let mut long_sk = sk_b.as_slice().to_vec();
+    long_sk.push(0);
+    assert!(SecretKey::from_bytes(params, &long_sk).is_none());
     // Every single corruption in MSK share bytes must be caught by Share-MAC
     let share_end = 1 + 6 * params.v() * params.o;
     for pos in (1..share_end).step_by(23) {
@@ -147,8 +145,8 @@ fn fuzz_deserializers_arbitrary_and_out_of_range_bytes() {
             "MSK Share-MAC missed corruption at {pos}!"
         );
     }
-    // Truncations of PkeCiphertext: < kem_len + 32 must fail parsing; >= kem_len + 32 must fail MAC decrypt
-    let min_pke_len = params.ct_bytes() + 32;
+    // Truncations of PkeCiphertext: < kem_len + 16 must fail parsing; >= kem_len + 16 must fail AEAD decrypt
+    let min_pke_len = params.ct_bytes() + 16;
     for cut in 0..pke_b.len() {
         if cut < min_pke_len {
             if cut % 19 == 0 || cut + 40 >= min_pke_len {
@@ -237,7 +235,7 @@ fn fuzz_crafted_rank_spectrum_and_consistency_across_all_decaps_engines() {
                 let blen = tampered.body.len();
                 tampered.body[i % blen] ^= 1u8 << (i % 8);
             }
-            2 => tampered.tag[i % 32] ^= 1u8 << (i % 8),
+            2 => tampered.tag[i % 16] ^= 1u8 << (i % 8),
             _ => {
                 assert!(decrypt(&sk, &tampered, b"aad-wrong").is_none());
                 assert!(decrypt_masked(&mut msk, &tampered, b"aad-wrong").unwrap().is_none());

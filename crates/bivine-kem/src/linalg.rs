@@ -6,8 +6,8 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::field::{Fp, zeroize_bytes, zeroize_fp};
-use crate::simd::{ct_cswap_slice, ct_elim_or_write, ct_row_elim, ct_select_into, dot_fp};
+use crate::field::{Fp, zeroize_fp};
+use crate::simd::{ct_cswap_slice, ct_row_elim, dot_fp};
 
 /// Row-major dense matrix over F_251.
 ///
@@ -324,185 +324,34 @@ impl Matrix {
         ct_cswap_slice(row_lo, row_hi, mask);
     }
 
-    /// 100% branchless, constant-time right-nullspace extractor over F_251.
-    ///
-    /// Computes RREF of `self` (`m x n`) without any secret-dependent branches or memory
-    /// accesses, and returns exactly `t` vectors (each of length `n`). If the true nullity
-    /// is `< t`, remaining slots are filled with zero vectors; returns `(vecs, has_at_least_one_mask)`
-    /// where `has_at_least_one_mask == 0xFF` iff nullity >= 1.
+    /// Branchless constant-time right nullspace over F_251: exactly `t` vectors of length `n`
+    /// (zero vectors if the nullity is below `t`) and a mask that is `0xFF` iff the nullity is
+    /// at least 1. Allocating wrapper over [`crate::decaps_core::ct_right_nullspace`], which is
+    /// the one implementation (decapsulation calls it directly).
     pub fn ct_right_nullspace_fixed(&self, t: usize) -> (Vec<Vec<Fp>>, u8) {
         let m = self.rows;
         let n = self.cols;
-        let mut a = self.clone();
-
-        // Track for each column c: is_piv[c] in {0x00, 0xFF}, and piv_row_of_col[c]
-        // Even cleaner for constant-time back-substitution: track pivot column per row!
-        // Because we advance row `r` only when a pivot is found, we instead keep a fixed
-        // pivot-mask table `is_piv_col[c]` and `row_for_col[c]` — OR simpler:
-        // Perform full RREF with explicit `row_used[i]` mask (`0x00` unused, `0xFF` used)
-        // so that EVERY column c scans ALL rows `0..m` in fixed order!
-        // When column c finds its first unused row `p` with `a[p, c] != 0`:
-        //   - record `piv_row[c] = p` (stored as an `m`-element one-hot mask `piv_onehot[c][i]`!)
-        //   - normalize row `p` by `a[p, c].inv()` (branchless via one-hot mask!)
-        //   - eliminate column `c` from ALL other rows `i != p`!
-        // Zero secret-dependent row swaps, zero secret-dependent indexing!
-        let mut row_used = vec![0u8; m];
-        let mut is_piv_col = vec![0u8; n];
-        // piv_onehot[c * m + i] == 0xFF iff row i is the pivot row for column c
-        let mut piv_onehot = vec![0u8; n * m];
-
-        let mut piv_row_buf = vec![Fp::ZERO; n];
-
-        for c in 0..n {
-            // Find first row i with (!row_used[i]) & (a[i, c] != 0)
-            let mut found_mask: u8 = 0;
-            for i in 0..m {
-                let nz = a.get(i, c).ct_is_nonzero_mask();
-                let avail = !row_used[i];
-                let pick = (!found_mask) & avail & nz;
-                piv_onehot[c * m + i] = pick;
-                row_used[i] |= pick;
-                found_mask |= pick;
-            }
-            is_piv_col[c] = found_mask;
-
-            // Gather pivot row into piv_row_buf in constant time (NEON vbslq_u8)
-            piv_row_buf.fill(Fp::ZERO);
-            let mut piv_val = Fp::ZERO;
-            for i in 0..m {
-                let pm = piv_onehot[c * m + i];
-                let row = a.row(i);
-                piv_val = Fp::ct_select(row[c], piv_val, pm);
-                ct_select_into(&mut piv_row_buf, row, pm);
-            }
-
-            // Normalize piv_row_buf by piv_val.inv() (0.inv() == 0)
-            let inv = piv_val.inv();
-            for j in 0..n {
-                piv_row_buf[j] = piv_row_buf[j] * inv;
-            }
-
-            // Write normalized pivot row back & eliminate column c from all other rows (NEON Barrett!)
-            for i in 0..m {
-                let pm = piv_onehot[c * m + i];
-                let factor = Fp::ct_select(Fp::ZERO, a.get(i, c), pm);
-                let eff_factor = Fp::ct_select(factor, Fp::ZERO, found_mask);
-                let row = a.row_mut(i);
-                ct_elim_or_write(row, eff_factor, &piv_row_buf, pm);
-            }
-        }
-
-        // Extract up to `t` free-column nullspace vectors in constant time!
-        // A free column `fc` has `is_piv_col[fc] == 0x00`.
-        // Its nullspace vector `v` has:
-        //   v[fc] = 1,
-        //   v[pc] = -a[piv_row(pc), fc] for every pivot column pc,
-        //   v[other free cols] = 0.
-        let mut out_vecs = vec![vec![Fp::ZERO; n]; t];
-        let mut slot_filled = vec![0u8; t];
-        let mut cur_vec = vec![Fp::ZERO; n];
-
-        for fc in 0..n {
-            let is_free = !is_piv_col[fc];
-
-            // Build candidate nullspace vector for column `fc` unconditionally
-            cur_vec.fill(Fp::ZERO);
-            cur_vec[fc] = Fp::ct_select(Fp::ONE, Fp::ZERO, is_free);
-            for pc in 0..n {
-                // Gather a[piv_row(pc), fc] branchlessly
-                let mut val = Fp::ZERO;
-                for i in 0..m {
-                    let pm = piv_onehot[pc * m + i];
-                    val = Fp::ct_select(a.get(i, fc), val, pm);
-                }
-                let neg_val = -val;
-                // Only write to pc if pc is a pivot column and fc is free
-                let write_m = is_free & is_piv_col[pc];
-                cur_vec[pc] = Fp::ct_select(neg_val, cur_vec[pc], write_m);
-            }
-
-            // Place cur_vec into the first unfilled output slot `0..t` if `is_free == 0xFF`
-            let mut placed: u8 = 0;
-            for s in 0..t {
-                let take = is_free & (!placed) & (!slot_filled[s]);
-                ct_select_into(&mut out_vecs[s], &cur_vec, take);
-                slot_filled[s] |= take;
-                placed |= take;
-            }
-        }
-
-        let has_any = if t > 0 { slot_filled[0] } else { 0 };
-        a.zeroize();
-        zeroize_bytes(&mut row_used);
-        zeroize_bytes(&mut is_piv_col);
-        zeroize_bytes(&mut piv_onehot);
-        zeroize_bytes(&mut slot_filled);
-        zeroize_fp(&mut piv_row_buf);
-        zeroize_fp(&mut cur_vec);
-        (out_vecs, has_any)
+        let mut flat = vec![Fp::ZERO; t * n];
+        let mut work_fp = vec![Fp::ZERO; m * n + 2 * n];
+        let mut work_u8 = vec![0u8; m + n + n * m + t];
+        let has_any = crate::decaps_core::ct_right_nullspace(&self.data, m, n, t, &mut flat, &mut work_fp, &mut work_u8);
+        let out = (0..t).map(|s| flat[s * n..(s + 1) * n].to_vec()).collect();
+        zeroize_fp(&mut flat);
+        (out, has_any)
     }
 
-    /// 100% branchless, constant-time overdetermined linear solver for `A * x = b` (`m x k`, `m >= k`).
-    ///
-    /// Returns `(x, ok_mask)` where `ok_mask == 0xFF` iff `A` has full column rank `k` AND
-    /// the system is consistent (`A * x == b`), and `0x00` otherwise.
+    /// Branchless constant-time solver for the overdetermined system `A x = b` (`m x k`,
+    /// `m >= k`): returns `(x, ok)` with `ok == 0xFF` iff `A` has full column rank and the system
+    /// is consistent. Allocating wrapper over [`crate::decaps_core::ct_solve_unique`].
     pub fn ct_solve_unique(a_in: &Matrix, b_in: &[Fp]) -> (Vec<Fp>, u8) {
         let m = a_in.rows;
         let k = a_in.cols;
         assert_eq!(m, b_in.len());
         assert!(m >= k);
-
-        let mut aug = Matrix::zeros(m, k + 1);
-        for i in 0..m {
-            aug.row_mut(i)[..k].copy_from_slice(a_in.row(i));
-            aug.set(i, k, b_in[i]);
-        }
-
-        let mut full_rank_mask: u8 = 0xFF;
-
-        let mut piv_buf = vec![Fp::ZERO; k + 1];
-
-        for c in 0..k {
-            // Find first row i in c..m with aug[i, c] != 0 and swap it into row c branchlessly
-            let mut found_mask: u8 = 0;
-            for i in c..m {
-                let nz = aug.get(i, c).ct_is_nonzero_mask();
-                let swap_m = (!found_mask) & nz;
-                aug.ct_cswap_rows(c, i, swap_m);
-                found_mask |= nz;
-            }
-            full_rank_mask &= found_mask;
-
-            // Normalize row c by aug[c, c].inv() (constant time)
-            let inv = aug.get(c, c).inv();
-            let piv_slice = aug.row_mut(c);
-            for j in c..=k {
-                piv_slice[j] = piv_slice[j] * inv;
-            }
-            piv_buf[c..=k].copy_from_slice(&piv_slice[c..=k]);
-
-            // Eliminate column c from ALL rows i != c using NEON Barrett u16!
-            for i in 0..m {
-                if i != c {
-                    let factor = aug.get(i, c);
-                    ct_row_elim(&mut aug.row_mut(i)[c..=k], factor, &piv_buf[c..=k]);
-                }
-            }
-        }
-
-        // Check consistency on rows k..m in constant time
-        let mut consistent_mask: u8 = 0xFF;
-        for i in k..m {
-            consistent_mask &= aug.get(i, k).ct_is_zero_mask();
-        }
-
         let mut x = vec![Fp::ZERO; k];
-        for i in 0..k {
-            x[i] = aug.get(i, k);
-        }
-        aug.zeroize();
-        zeroize_fp(&mut piv_buf);
-        (x, full_rank_mask & consistent_mask)
+        let mut work_fp = vec![Fp::ZERO; (m + 1) * (k + 1)];
+        let ok = crate::decaps_core::ct_solve_unique(&a_in.data, b_in, m, k, &mut x, &mut work_fp);
+        (x, ok)
     }
 
     /// 100% branchless, constant-time overdetermined linear solver for `A * x = b0 + b1` (`m x k`, `m >= k`)
@@ -538,12 +387,12 @@ impl Matrix {
                 if c != i {
                     let b0_c = b0[c];
                     let b0_i = b0[i];
-                    b0[c] = core::hint::black_box(Fp::ct_select(b0_i, b0_c, swap_m));
-                    b0[i] = core::hint::black_box(Fp::ct_select(b0_c, b0_i, swap_m));
+                    b0[c] = crate::ct::opaque(Fp::ct_select(b0_i, b0_c, swap_m));
+                    b0[i] = crate::ct::opaque(Fp::ct_select(b0_c, b0_i, swap_m));
                     let b1_c = b1[c];
                     let b1_i = b1[i];
-                    b1[c] = core::hint::black_box(Fp::ct_select(b1_i, b1_c, swap_m));
-                    b1[i] = core::hint::black_box(Fp::ct_select(b1_c, b1_i, swap_m));
+                    b1[c] = crate::ct::opaque(Fp::ct_select(b1_i, b1_c, swap_m));
+                    b1[i] = crate::ct::opaque(Fp::ct_select(b1_c, b1_i, swap_m));
                 }
                 found_mask |= nz;
             }
@@ -556,9 +405,9 @@ impl Matrix {
                 piv_slice[j] = piv_slice[j] * inv;
             }
             piv_buf[c..k].copy_from_slice(&piv_slice[c..k]);
-            let p_b0 = core::hint::black_box(b0[c] * inv);
+            let p_b0 = crate::ct::opaque(b0[c] * inv);
             b0[c] = p_b0;
-            let p_b1 = core::hint::black_box(b1[c] * inv);
+            let p_b1 = crate::ct::opaque(b1[c] * inv);
             b1[c] = p_b1;
 
             // Eliminate column c from ALL rows i != c; apply linearly to b0 and b1 separately
@@ -566,8 +415,8 @@ impl Matrix {
                 if i != c {
                     let factor = a.get(i, c);
                     ct_row_elim(&mut a.row_mut(i)[c..k], factor, &piv_buf[c..k]);
-                    b0[i] = core::hint::black_box(b0[i] - factor * p_b0);
-                    b1[i] = core::hint::black_box(b1[i] - factor * p_b1);
+                    b0[i] = crate::ct::opaque(b0[i] - factor * p_b0);
+                    b1[i] = crate::ct::opaque(b1[i] - factor * p_b1);
                 }
             }
         }
@@ -615,16 +464,16 @@ impl Matrix {
                 if c != i {
                     let b0_c = b0[c];
                     let b0_i = b0[i];
-                    b0[c] = core::hint::black_box(Fp::ct_select(b0_i, b0_c, swap_m));
-                    b0[i] = core::hint::black_box(Fp::ct_select(b0_c, b0_i, swap_m));
+                    b0[c] = crate::ct::opaque(Fp::ct_select(b0_i, b0_c, swap_m));
+                    b0[i] = crate::ct::opaque(Fp::ct_select(b0_c, b0_i, swap_m));
                     let b1_c = b1[c];
                     let b1_i = b1[i];
-                    b1[c] = core::hint::black_box(Fp::ct_select(b1_i, b1_c, swap_m));
-                    b1[i] = core::hint::black_box(Fp::ct_select(b1_c, b1_i, swap_m));
+                    b1[c] = crate::ct::opaque(Fp::ct_select(b1_i, b1_c, swap_m));
+                    b1[i] = crate::ct::opaque(Fp::ct_select(b1_c, b1_i, swap_m));
                     let b2_c = b2[c];
                     let b2_i = b2[i];
-                    b2[c] = core::hint::black_box(Fp::ct_select(b2_i, b2_c, swap_m));
-                    b2[i] = core::hint::black_box(Fp::ct_select(b2_c, b2_i, swap_m));
+                    b2[c] = crate::ct::opaque(Fp::ct_select(b2_i, b2_c, swap_m));
+                    b2[i] = crate::ct::opaque(Fp::ct_select(b2_c, b2_i, swap_m));
                 }
                 found_mask |= nz;
             }
@@ -636,20 +485,20 @@ impl Matrix {
                 piv_slice[j] = piv_slice[j] * inv;
             }
             piv_buf[c..k].copy_from_slice(&piv_slice[c..k]);
-            let p_b0 = core::hint::black_box(b0[c] * inv);
+            let p_b0 = crate::ct::opaque(b0[c] * inv);
             b0[c] = p_b0;
-            let p_b1 = core::hint::black_box(b1[c] * inv);
+            let p_b1 = crate::ct::opaque(b1[c] * inv);
             b1[c] = p_b1;
-            let p_b2 = core::hint::black_box(b2[c] * inv);
+            let p_b2 = crate::ct::opaque(b2[c] * inv);
             b2[c] = p_b2;
 
             for i in 0..m {
                 if i != c {
                     let factor = a.get(i, c);
                     ct_row_elim(&mut a.row_mut(i)[c..k], factor, &piv_buf[c..k]);
-                    b0[i] = core::hint::black_box(b0[i] - factor * p_b0);
-                    b1[i] = core::hint::black_box(b1[i] - factor * p_b1);
-                    b2[i] = core::hint::black_box(b2[i] - factor * p_b2);
+                    b0[i] = crate::ct::opaque(b0[i] - factor * p_b0);
+                    b1[i] = crate::ct::opaque(b1[i] - factor * p_b1);
+                    b2[i] = crate::ct::opaque(b2[i] - factor * p_b2);
                 }
             }
         }

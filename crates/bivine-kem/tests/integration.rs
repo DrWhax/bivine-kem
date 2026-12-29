@@ -155,7 +155,7 @@ fn test_pke_aead_properties() {
 
     // Tampered tag -> rejected
     let mut ct_tag = ct.clone();
-    ct_tag.tag[31] ^= 0x01;
+    ct_tag.tag[15] ^= 0x01;
     assert!(decrypt(&sk, &ct_tag, aad).is_none());
 
     // Tampered KEM ciphertext -> implicit rejection -> wrong DEM keys -> MAC fails
@@ -184,9 +184,9 @@ fn test_bit_exact_python_differential_kat() {
     let (ct, ss_enc) = encaps_deterministic(&pk, &m);
     let ss_dec = decaps(&sk, &ct);
 
-    let expected_pk_hash = hex_to_32("4ef47de0d12a322f0e7680f12b83839306394fbcb7b068c80f8f61a0f3fd4d58");
-    let expected_ct_hash = hex_to_32("e19f8e6303553e206bdd2f3529c9a247c2a0319ba62d03a68c0233798599afd3");
-    let expected_ss = hex_to_32("da8ee663c671fe0734c34b9334ed342fb27795d908528c8a556fd4e580f15d07");
+    let expected_pk_hash = hex_to_32("815143dc81e45d7c2173fadd4d2422cf471eaee9056279dd5d7e98e079898675");
+    let expected_ct_hash = hex_to_32("e2ff53a4c9e9765674b2351a666b415c37b07513a6b0f7b0bcc90d26abd64399");
+    let expected_ss = hex_to_32("7291aee17a135d300dda6cb9b662ff9141e7538fcba9bffd4b123cb0a9fb634d");
 
     assert_eq!(pk.hash(), expected_pk_hash, "pk_hash diverged from Python reference!");
     let ct_bytes = ct.to_bytes();
@@ -446,7 +446,7 @@ fn test_randomized_os_csprng_apis_and_key_serialization() {
 }
 
 /// Adversarial regression tests verifying:
-///   1. SecretKey::from_bytes rejects corrupted/mismatched (S_L, S_R, pk) trapdoors,
+///   1. SecretKey::from_bytes rejects a wrong id or length and re-derives the key from the seed,
 ///   2. Invalid Params (n <= o, r_e >= o) are rejected cleanly without underflow/panic,
 ///   3. Malformed Ciphertext with inconsistent Matrix::data length does not panic in decaps,
 ///   4. Debug formatting on SecretKey / MaskedSecretKey / ZeroizingBytes redacts all secrets.
@@ -460,13 +460,16 @@ fn test_adversarial_hardening_regressions() {
     let (_pk, sk) = keygen(params).expect("OS keygen");
     let sk_bytes = sk.to_bytes();
 
-    // 1. Corrupt 1 entry of S_L inside serialized SecretKey -> trapdoor check rejects it!
+    // 1. The serialized SecretKey is `id || seed`, re-derived on load: a wrong id or length is
+    //    rejected, and a changed seed loads as a different key (there is no trapdoor to mismatch).
     let mut bad_sk = sk_bytes.as_slice().to_vec();
-    bad_sk[1] = (bad_sk[1] + 1) % 251;
-    assert!(
-        SecretKey::from_bytes(params, &bad_sk).is_none(),
-        "Mismatched SecretKey trapdoor MUST be rejected on deserialization!"
-    );
+    bad_sk[0] ^= 1;
+    assert!(SecretKey::from_bytes(params, &bad_sk).is_none(), "wrong id must be rejected");
+    assert!(SecretKey::from_bytes(params, &sk_bytes.as_slice()[1..]).is_none(), "short key must be rejected");
+    let mut other_sk = sk_bytes.as_slice().to_vec();
+    other_sk[1] ^= 1;
+    let sk_other = SecretKey::from_bytes(params, &other_sk).expect("any seed is a valid key");
+    assert_ne!(sk_other.to_bytes().as_slice(), sk_bytes.as_slice());
 
     // 2. Degenerate Params (n <= o, r_e >= o, v < 4, or usize overflow) rejected without panic
     let bad_params_1 = Params {

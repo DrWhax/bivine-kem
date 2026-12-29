@@ -67,6 +67,7 @@ use crate::params::{Params, REJ_SEED_BYTES};
 #[cfg(feature = "std")]
 use crate::rng::{RngError, os_random_32};
 use crate::simd::{axpy_u32, ct_row_elim, dot_fp};
+use crate::domain;
 use crate::xof::{Shake256, Shake256x2, shake256_32};
 
 /// Number of independent homomorphic linear MAC rows and Freivalds verification rounds.
@@ -96,11 +97,13 @@ const fn trapdoor_check_rounds(params: Params) -> usize {
 const PROJ_EXTRA_ROWS: usize = 28;
 
 /// Control-Flow Integrity (CFI) stage domain tags absorbed in strict order into the 3-share CFI sponge.
-const CFI_S1_MAC: &[u8] = b"BiVine-CFI-S1-MAC";
-const CFI_S2_FREIV: &[u8] = b"BiVine-CFI-S2-FREIVALDS";
-const CFI_S3_RREF: &[u8] = b"BiVine-CFI-S3-RREF";
-const CFI_S4_FO: &[u8] = b"BiVine-CFI-S4-FO-PASS2";
-const CFI_S5_DUAL: &[u8] = b"BiVine-CFI-S5-DUAL-CHK";
+/// These are stage labels inside one sponge, compared against a recomputed expected state; they are
+/// not XOF headers, so they are absorbed as is.
+const CFI_S1_MAC: &[u8] = domain::CFI_S1;
+const CFI_S2_FREIV: &[u8] = domain::CFI_S2;
+const CFI_S3_RREF: &[u8] = domain::CFI_S3;
+const CFI_S4_FO: &[u8] = domain::CFI_S4;
+const CFI_S5_DUAL: &[u8] = domain::CFI_S5;
 
 /// Explicit error returned by `decaps_masked_dfa` / `decaps_masked_os` if a hardware glitch,
 /// RAM bit-flip, instruction skip, CFI stage skip, or OS CSPRNG failure is detected.
@@ -147,9 +150,7 @@ struct FaultHooks {
 
 /// Per-call mask seed `SHAKE256("BiVine2-MASK-CALL-SEED" || id || LE64(counter) || entropy)`.
 fn call_seed_for(params_id: u8, counter: u64, fresh_entropy: &[u8; 32]) -> [u8; 32] {
-    shake256_32(
-        b"BiVine2-MASK-CALL-SEED",
-        &[&[params_id], &counter.to_le_bytes(), fresh_entropy],
+    domain::shake256_32(domain::MASK_CALL_SEED, params_id, &[&counter.to_le_bytes(), fresh_entropy],
     )
 }
 
@@ -186,17 +187,16 @@ struct MaskRng {
 
 impl MaskRng {
     fn new(params_id: u8, fresh_entropy: &[u8; 32]) -> Self {
-        let mut in0 = [0u8; 50];
-        let mut in1 = [0u8; 50];
-        in0[..16].copy_from_slice(b"BiVine-ISW-MASK0");
-        in0[16] = params_id;
-        in0[17..49].copy_from_slice(fresh_entropy);
-        in0[49] = 0;
-
-        in1[..16].copy_from_slice(b"BiVine-ISW-MASK1");
-        in1[16] = params_id;
-        in1[17..49].copy_from_slice(fresh_entropy);
-        in1[49] = 1;
+        // header(ISW_MASK, id) || entropy || lane
+        const ISW_IN_LEN: usize = domain::header_len(domain::ISW_MASK) + 33;
+        let h = domain::Header::new(domain::ISW_MASK, params_id);
+        let hl = h.len();
+        let mut in0 = [0u8; ISW_IN_LEN];
+        in0[..hl].copy_from_slice(h.as_bytes());
+        in0[hl..hl + 32].copy_from_slice(fresh_entropy);
+        let mut in1 = in0;
+        in0[hl + 32] = 0;
+        in1[hl + 32] = 1;
 
         let x2 = Shake256x2::new_absorbed_short(&in0, &in1);
         zeroize_bytes(&mut in0);
@@ -280,28 +280,29 @@ fn ct_u8_nonzero_mask(x: u8) -> u8 {
     !is_zero
 }
 
-/// Compiler barrier for `u64` Boolean shares.
-#[inline(never)]
+/// Compiler barrier for `u64` Boolean shares (see `ct::opaque`).
+#[inline(always)]
 fn share_barrier_u64(x: u64) -> u64 {
-    core::hint::black_box(x)
+    crate::ct::opaque(x)
 }
 
-/// Compiler barrier for `u8` Boolean shares.
-#[inline(never)]
+/// Compiler barrier for `u8` Boolean shares (see `ct::opaque`).
+#[inline(always)]
 fn share_barrier_u8(x: u8) -> u8 {
-    core::hint::black_box(x)
+    crate::ct::opaque(x)
 }
 
-/// Compiler barrier for `Fp` arithmetic shares.
-#[inline(never)]
+/// Compiler barrier for `Fp` arithmetic shares (see `ct::opaque`).
+#[inline(always)]
 fn share_barrier_fp(x: Fp) -> Fp {
-    core::hint::black_box(x)
+    crate::ct::opaque(x)
 }
 
-/// Compiler barrier for slice-level share separation between share passes.
-#[inline(never)]
+/// Compiler barrier for slice-level share separation between share passes: the slice must be
+/// in memory before the barrier and is re-read after it (see `ct::opaque`).
+#[inline(always)]
 fn share_barrier_slice(s: &[Fp]) {
-    core::hint::black_box(s);
+    crate::ct::opaque(s);
 }
 
 /// Barthe et al. 2-SNI 3-share Boolean refresh using 3 independent pairwise masks `(r01, r02, r12)`.
@@ -671,7 +672,7 @@ fn a2b_fp251_zero_and_poison3(
                 poison[s][(idx + j) & 31] ^= share_barrier_u8(v);
             }
         }
-        lanes_a = core::hint::black_box(lanes_a + take);
+        lanes_a = crate::ct::opaque(lanes_a + take);
         idx += take;
     }
 
@@ -683,7 +684,7 @@ fn a2b_fp251_zero_and_poison3(
         e[1][i] = r[1];
         e[2][i] = r[2];
     }
-    let len_b = if abort_pass == 2 { 0 } else { core::hint::black_box(expected_len) };
+    let len_b = if abort_pass == 2 { 0 } else { crate::ct::opaque(expected_len) };
     let mut lanes_b = 0usize;
     let mut idx = 0;
     while idx < len_b {
@@ -706,7 +707,7 @@ fn a2b_fp251_zero_and_poison3(
             let bp_inv = sec_not3_u64(sec_refresh3_u64(bp, rng));
             comp_zero = sec_and3_u64(comp_zero, bp_inv, rng);
         }
-        lanes_b = core::hint::black_box(lanes_b + take);
+        lanes_b = crate::ct::opaque(lanes_b + take);
         idx += take;
     }
     for s in 0..3 {
@@ -1671,10 +1672,10 @@ fn sample_full_rank_mac_a(v: usize, xof: &mut Shake256) -> Matrix {
     out
 }
 
-fn compute_mac_a_commit(pk_hash: &[u8; 32], mac_a_l: &Matrix, mac_a_r: &Matrix) -> [u8; 32] {
+fn compute_mac_a_commit(params_id: u8, pk_hash: &[u8; 32], mac_a_l: &Matrix, mac_a_r: &Matrix) -> [u8; 32] {
     let al_b = mac_a_l.to_bytes();
     let ar_b = mac_a_r.to_bytes();
-    shake256_32(b"BiVine-MACA-COMMIT", &[pk_hash, &al_b, &ar_b])
+    domain::shake256_32(domain::MACA_COMMIT, params_id, &[pk_hash, &al_b, &ar_b])
 }
 
 impl MaskedSecretKey {
@@ -1725,9 +1726,7 @@ impl MaskedSecretKey {
         assert!(sk.params.validate(), "invalid BiVine-KEM parameter set");
         let v = sk.params.v();
         let o = sk.params.o;
-        let mut xof = Shake256::new();
-        xof.update(b"BiVine-MASK3-INIT");
-        xof.update(&[sk.params.id]);
+        let mut xof = domain::shake256(domain::MASK3_INIT, sk.params.id);
         xof.update(mask_seed);
 
         let mut sl0_data = vec![Fp::ZERO; v * o];
@@ -1773,8 +1772,8 @@ impl MaskedSecretKey {
         full_tl.zeroize();
         full_tr.zeroize();
 
-        let mac_a_commit = compute_mac_a_commit(&sk.pk_hash, &mac_a_l, &mac_a_r);
-        let s_rej_commit = shake256_32(b"BiVine-SREJ-MAC", &[&sk.pk_hash, &sk.s_rej]);
+        let mac_a_commit = compute_mac_a_commit(sk.params.id, &sk.pk_hash, &mac_a_l, &mac_a_r);
+        let s_rej_commit = domain::shake256_32(domain::SREJ_COMMIT, sk.params.id, &[&sk.pk_hash, &sk.s_rej]);
 
         let msk = Self {
             params: sk.params,
@@ -1830,7 +1829,7 @@ impl MaskedSecretKey {
             diff_acc |= dr.value();
         }
 
-        let mut mac_com = compute_mac_a_commit(&self.pk_hash, &self.mac_a_l, &self.mac_a_r);
+        let mut mac_com = compute_mac_a_commit(self.params.id, &self.pk_hash, &self.mac_a_l, &self.mac_a_r);
         for i in 0..32 {
             diff_acc |= mac_com[i] ^ self.mac_a_commit[i];
         }
@@ -1839,7 +1838,7 @@ impl MaskedSecretKey {
         for i in 0..REJ_SEED_BYTES {
             s_rej_tmp[i] = self.s_rej0[i] ^ self.s_rej1[i] ^ self.s_rej2[i];
         }
-        let mut com = shake256_32(b"BiVine-SREJ-MAC", &[&self.pk_hash, &s_rej_tmp]);
+        let mut com = domain::shake256_32(domain::SREJ_COMMIT, self.params.id, &[&self.pk_hash, &s_rej_tmp]);
         for i in 0..32 {
             diff_acc |= com[i] ^ self.s_rej_commit[i];
         }
@@ -1896,14 +1895,14 @@ impl MaskedSecretKey {
             }
         }
 
-        let mut mac_com = compute_mac_a_commit(&self.pk_hash, &self.mac_a_l, &self.mac_a_r);
+        let mut mac_com = compute_mac_a_commit(self.params.id, &self.pk_hash, &self.mac_a_l, &self.mac_a_r);
         for i in 0..32 {
             diff_acc |= mac_com[i] ^ self.mac_a_commit[i];
         }
 
         let mut com = {
             let mut xof = MaskedShake256::new(mask_rng);
-            xof.update_public(b"BiVine-SREJ-MAC", mask_rng);
+            xof.update_public(domain::Header::new(domain::SREJ_COMMIT, self.params.id).as_bytes(), mask_rng);
             xof.update_public(&self.pk_hash, mask_rng);
             xof.update_masked(&self.s_rej0, &self.s_rej1, &self.s_rej2, mask_rng);
             xof.squeeze_32(mask_rng)
@@ -1934,9 +1933,7 @@ impl MaskedSecretKey {
     pub fn refresh_shares(&mut self, refresh_seed: &[u8; 32]) {
         let len = self.s_l0.data.len();
         let tlen = self.mac_t_l0.data.len();
-        let mut xof = Shake256::new();
-        xof.update(b"BiVine-MASK3-REFRESH");
-        xof.update(&[self.params.id]);
+        let mut xof = domain::shake256(domain::MASK3_REFRESH, self.params.id);
         xof.update(refresh_seed);
 
         let mut l01 = vec![Fp::ZERO; len];
@@ -2905,16 +2902,13 @@ fn decaps_masked_dfa_inner(
     // Fresh Fisher-Yates permutation for Pass 1 and Pass 2 public-matrix iteration
     let mut perm_k = mask_rng.fisher_yates_perm(params.k);
 
-    let mut rng = Shake256::new();
-    rng.update(b"BiVine-MASK3-DECAPS");
-    rng.update(&[params.id]);
+    let mut rng = domain::shake256(domain::MASK3_DECAPS, params.id);
     rng.update(fresh_entropy);
 
     // 3-share implicit rejection key `ss_rej[0..3]` via MaskedShake256 — NEVER unmasks `s_rej`!
     let mut ss_rej = {
         let mut xof = MaskedShake256::new(&mut mask_rng);
-        xof.update_public(b"BiVine2-REJ", &mut mask_rng);
-        xof.update_public(&[params.id], &mut mask_rng);
+        xof.update_public(domain::Header::new(domain::REJ, params.id).as_bytes(), &mut mask_rng);
         xof.update_public(&msk.pk_hash, &mut mask_rng);
         xof.update_masked(&msk.s_rej0, &msk.s_rej1, &msk.s_rej2, &mut mask_rng);
         xof.update_public(&c_bytes, &mut mask_rng);
@@ -3573,8 +3567,8 @@ fn decaps_masked_dfa_inner(
             for s in 0..3 {
                 axpy_u32(&mut a1[s], r_hat1[s][idx].value(), &ms[idx].data);
                 axpy_u32(&mut a2[s], r_hat2[s][idx].value(), &ms[idx].data);
-                core::hint::black_box(&a1[s]);
-                core::hint::black_box(&a2[s]);
+                crate::ct::opaque(&a1[s]);
+                crate::ct::opaque(&a2[s]);
             }
         }
         let m1 = core::array::from_fn(|s| {
@@ -3612,8 +3606,7 @@ fn decaps_masked_dfa_inner(
         let r_b = a2b_fp251_slice3(&r_sh[0], &r_sh[1], &r_sh[2], mrng);
 
         let mut xof = MaskedShake256::new(mrng);
-        xof.update_public(b"BiVine2-E", mrng);
-        xof.update_public(&[params.id], mrng);
+        xof.update_public(domain::Header::new(domain::E, params.id).as_bytes(), mrng);
         xof.update_public(&msk.pk_hash, mrng);
         xof.update_masked(&r_b[0], &r_b[1], &r_b[2], mrng);
 
@@ -3687,7 +3680,7 @@ fn decaps_masked_dfa_inner(
             d_sh[0][i] = share_barrier_fp(share_barrier_fp(qm[0][0].data[i] - r01) - r02 - e_hat[0][i]);
             d_sh[1][i] = share_barrier_fp(share_barrier_fp(qm[1][1].data[i] + z01) - r12 - e_hat[1][i]);
             d_sh[2][i] = share_barrier_fp(share_barrier_fp(qm[2][2].data[i] + z02) + z12 - e_hat[2][i]);
-            d_cnt = core::hint::black_box(d_cnt + 1);
+            d_cnt = crate::ct::opaque(d_cnt + 1);
         }
 
         let zc = a2b_fp251_zero_and_poison3(&d_sh[0], &d_sh[1], &d_sh[2], n * n, abort_pass, mrng);
@@ -3711,7 +3704,7 @@ fn decaps_masked_dfa_inner(
     let (fo2, fo2_dup, fo2_cmp, mut p2) = (zc2.is_zero, zc2.dup_zero, zc2.cmp_zero, zc2.poison);
     // Public loop-completion check: an aborted or truncated zero-check pass is a fault even if
     // its accumulators were left in their initial "zero" state.
-    let nn = core::hint::black_box(n * n);
+    let nn = crate::ct::opaque(n * n);
     let lane_syn = ((zc1.lanes_a != nn)
         | (zc1.lanes_b != nn)
         | (zc2.lanes_a != nn)
@@ -3888,8 +3881,7 @@ fn decaps_masked_dfa_inner(
     // 3-share masked `SHAKE256("BiVine2-SS" || id || pk_hash || r_infected || c_bytes)`
     let mut ss_ok = {
         let mut xof = MaskedShake256::new(&mut mask_rng);
-        xof.update_public(b"BiVine2-SS", &mut mask_rng);
-        xof.update_public(&[params.id], &mut mask_rng);
+        xof.update_public(domain::Header::new(domain::SS, params.id).as_bytes(), &mut mask_rng);
         xof.update_public(&msk.pk_hash, &mut mask_rng);
         xof.update_masked(&r_inf[0], &r_inf[1], &r_inf[2], &mut mask_rng);
         xof.update_public(&c_bytes, &mut mask_rng);
@@ -3919,12 +3911,10 @@ fn decaps_masked_dfa_inner(
 
     // Infectively overwrite `out_a` on ANY late-MAC, CFI, or selection fault using TWO
     // independent mask evaluations so even skipping a final `Err` branch cannot leak `out_a`!
-    let mut fault_scramble = shake256_32(
-        b"BiVine2-FAULT-REJ",
-        &[&[params.id], &msk.pk_hash, fresh_entropy, &c_bytes],
+    let mut fault_scramble = domain::shake256_32(domain::FAULT_REJ, params.id, &[&msk.pk_hash, fresh_entropy, &c_bytes],
     );
-    let fm1 = core::hint::black_box(ct_u8_nonzero_mask(late_mac | cfi_syn | sel_m));
-    let fm2 = core::hint::black_box(
+    let fm1 = crate::ct::opaque(ct_u8_nonzero_mask(late_mac | cfi_syn | sel_m));
+    let fm2 = crate::ct::opaque(
         ct_u8_nonzero_mask(late_mac) | ct_u8_nonzero_mask(cfi_syn) | sel_m,
     );
     for i in 0..32 {
@@ -3993,7 +3983,7 @@ fn decaps_masked_dfa_inner(
         return Err(FaultError::FinalizationFault);
     }
     // Redundant fault gate closing single-instruction skip on any of the 3 branches above
-    if core::hint::black_box(fm1 | fm2) != 0 {
+    if crate::ct::opaque(fm1 | fm2) != 0 {
         zeroize_bytes(&mut out_a);
         return Err(FaultError::FinalizationFault);
     }
@@ -4051,9 +4041,7 @@ pub fn decaps_masked(
                 msk.call_counter.wrapping_sub(1),
                 fresh_entropy,
             ));
-            SharedSecret::new(shake256_32(
-                b"BiVine2-FAULT-REJ",
-                &[&[msk.params.id], &msk.pk_hash, &seed.0, &c_bytes],
+            SharedSecret::new(domain::shake256_32(domain::FAULT_REJ, msk.params.id, &[&msk.pk_hash, &seed.0, &c_bytes],
             ))
         }
     }
@@ -4076,9 +4064,7 @@ pub fn decaps_masked_expanded(
                 emsk.msk.call_counter.wrapping_sub(1),
                 fresh_entropy,
             ));
-            SharedSecret::new(shake256_32(
-                b"BiVine2-FAULT-REJ",
-                &[&[emsk.msk.params.id], &emsk.msk.pk_hash, &seed.0, &c_bytes],
+            SharedSecret::new(domain::shake256_32(domain::FAULT_REJ, emsk.msk.params.id, &[&emsk.msk.pk_hash, &seed.0, &c_bytes],
             ))
         }
     }
@@ -4341,7 +4327,7 @@ mod tests {
             msk_zero.mac_t_r1.zeroize();
             msk_zero.mac_t_r2.zeroize();
             msk_zero.mac_a_commit =
-                compute_mac_a_commit(&msk_zero.pk_hash, &msk_zero.mac_a_l, &msk_zero.mac_a_r);
+                compute_mac_a_commit(msk_zero.params.id, &msk_zero.pk_hash, &msk_zero.mac_a_l, &msk_zero.mac_a_r);
             let raw = msk_zero.to_bytes();
             assert!(MaskedSecretKey::from_bytes(params, &raw, &[0x33u8; 32]).is_none());
             assert!(MaskedSecretKey::from_bytes_unmasked_check(params, &raw).is_none());
@@ -4568,9 +4554,7 @@ mod tests {
         }
         let crafted = Ciphertext { c: sum };
         let r_bytes: Vec<u8> = r.iter().map(|x| x.value()).collect();
-        let attacker_ss = shake256_32(
-            b"BiVine2-SS",
-            &[&[params.id], &pk_hash, &r_bytes, &crafted.c.to_bytes()],
+        let attacker_ss = domain::shake256_32(domain::SS, params.id, &[&pk_hash, &r_bytes, &crafted.c.to_bytes()],
         );
         // Unfaulted, the crafted ciphertext is rejected (implicit rejection, not the r-key).
         assert_ne!(decaps(&sk, &crafted).as_bytes(), &attacker_ss);
@@ -4694,9 +4678,7 @@ mod tests {
         let mut seeds = Vec::new();
         for i in 0..4u64 {
             assert_eq!(msk.call_counter, i);
-            seeds.push(shake256_32(
-                b"BiVine2-MASK-CALL-SEED",
-                &[&[params.id], &i.to_le_bytes(), &reused],
+            seeds.push(domain::shake256_32(domain::MASK_CALL_SEED, params.id, &[&i.to_le_bytes(), &reused],
             ));
             assert_eq!(decaps_masked_dfa(&mut msk, &ct, &reused).unwrap(), ss_enc);
         }

@@ -19,9 +19,19 @@ Models ALL known public-key and ciphertext attacks conservatively:
        both ultra-conservative 3*(r_E+1)*M^2 and standard 3*(r_E+1)*K_eff*M^2 Wiedemann costs
     8. Kipnis-Shamir Bilinear XL modeling
     9. Bilinear Dual Attack (novel attack threshold check)
+
+Parameter design rule (SPEC.md, Section 2.3), checked for every production set:
+  - DFR <= 2^-(lambda + 64): with at most 2^64 random-oracle queries, the decryption-failure term
+    of the classical-ROM FO bound stays below 2^-lambda. (The QROM bound 4q*sqrt(DFR) is not
+    used for sizing: it is vacuous at q = 2^64 for any DFR a practical scheme can reach.)
+  - floor >= lambda + 10, where floor is the cheapest of: (Double-KKM Support Minors or
+    row-annihilator rank drop, costed at the Krylov limit (r+1)*M^2, i.e. the conservative
+    3*(r+1)*M^2 figure minus log2(3)) and the quantum Support Minors, kernel, Kipnis-Shamir and
+    wedge/Schur costs.
 """
 
 import math
+import sys
 from dataclasses import dataclass
 
 
@@ -48,7 +58,8 @@ class ParamSet:
 
     @property
     def bytes_per_elem(self) -> int:
-        return (self.q.bit_length() + 7) // 8
+        # Elements of F_q are stored in ceil(log2(q) / 8) bytes (one byte for q = 251 and 256).
+        return ((self.q - 1).bit_length() + 7) // 8
 
     @property
     def pk_bytes_compressed(self) -> int:
@@ -373,24 +384,53 @@ def analyze_param_set(ps: ParamSet):
     if ann_info is None:
         print("    Row-Annihilator Drop:    INAPPLICABLE")
     else:
-        print(f"    Row-Annihilator Drop:    {ann_kkm:6.1f}b KKM cons | {ann_std:6.1f}b KKM std | {ann_sq:6.1f}b SM quantum "
-              f"(s={ann_info[0]}, n_B={ann_info[1]}, r={ann_info[2]}, b={ann_info[3][0]}, n'_eff={ann_info[3][1]})")
+        kinfo = ann_info[3]
+        kstr = f", b={kinfo[0]}, n'_eff={kinfo[1]}" if kinfo is not None else ", KKM inapplicable"
+        fmt = lambda x: f"{x:6.1f}b" if x < 1e8 else "   n/a "
+        print(f"    Row-Annihilator Drop:    {fmt(ann_kkm)} KKM cons | {fmt(ann_std)} KKM std | {fmt(ann_sq)} SM quantum "
+              f"(s={ann_info[0]}, n_B={ann_info[1]}, r={ann_info[2]}{kstr})")
     print(f"    Bilinear Dual Attack:    {'BLOCKED ((r_E+1)K >= n)' if dual_safe else 'VULNERABLE!'}")
     print(f"  --> OVERALL CONSERVATIVE SECURITY: {min_c:.1f}b classical | {min_q:.1f}b post-quantum")
+    floor = rule_floor(ps, kkm_cons, ann_kkm, min(sm_q_cons, ann_sq, ws_cost, ker_q, ks_q))
+    ok = True
+    if ps.nist_level in LAMBDA and ps.mode == "bipartite":
+        lam = LAMBDA[ps.nist_level]
+        dfr_ok = ps.dfr_log2 >= lam + DFR_SLACK_BITS
+        margin_ok = floor >= lam + MARGIN_BITS
+        ok = dfr_ok and margin_ok
+        print(f"  Design rule: DFR <= 2^-{lam + DFR_SLACK_BITS} {'OK' if dfr_ok else 'FAILS'} (2^-{ps.dfr_log2:.1f}); "
+              f"floor >= {lam + MARGIN_BITS} {'OK' if margin_ok else 'FAILS'} ({floor:.1f}b, margin {floor - lam:+.1f})")
     print()
+    return ok
+
+
+# Design rule (SPEC.md, Section 2.3).
+LAMBDA = {1: 128, 3: 192, 5: 256}
+DFR_SLACK_BITS = 64   # log2 of the random-oracle query budget
+MARGIN_BITS = 10      # required bits above lambda for the cheapest known attack
+
+
+def rule_floor(ps: ParamSet, kkm_cons: float, ann_kkm: float, other_q: float) -> float:
+    """Cheapest attack for the design rule: Double-KKM / row-annihilator at the Krylov limit
+    (conservative 3*(r+1)*M^2 cost minus log2(3)), or any other quantum cost if lower."""
+    return min(min(kkm_cons, ann_kkm) - math.log2(3), other_q)
 
 
 def main():
     params = [
         ParamSet("BiVine-Toy (TEST ONLY)", 0, 251, 10, 30, 20, 6, "bipartite"),
-        ParamSet("BiVine-KEM-128", 1, 251, 62, 186, 124, 38, "bipartite"),
-        ParamSet("BiVine-KEM-192", 3, 251, 91, 273, 180, 59, "bipartite"),
-        ParamSet("BiVine-KEM-256", 5, 251, 120, 360, 240, 80, "bipartite"),
+        ParamSet("BiVine-KEM-128", 1, 251, 52, 156, 101, 40, "bipartite"),
+        ParamSet("BiVine-KEM-192", 3, 251, 76, 228, 152, 60, "bipartite"),
+        ParamSet("BiVine-KEM-256", 5, 251, 102, 306, 202, 82, "bipartite"),
         # Comparison against textbook alternating UOV with K=o
         ParamSet("AltOV-KEM-128 (comparison)", 1, 256, 96, 288, 96, 76, "alternating"),
     ]
+    all_ok = True
     for ps in params:
-        analyze_param_set(ps)
+        all_ok &= analyze_param_set(ps)
+    if not all_ok:
+        print("A production parameter set violates the design rule.")
+        sys.exit(1)
 
 
 if __name__ == "__main__":
