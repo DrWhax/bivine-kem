@@ -492,7 +492,7 @@ pub fn run() {
 
     println!("\n== Encaps-shaped kernel: C = sum_(i<K) r_i M_i, M_i pre-expanded in memory, 1 thread ==");
     println!("   (includes final reduction; 'L1-resident' variant reuses one M to isolate compute)");
-    for &(name, n, k) in &[("L1 (52,156,101,40)", 156usize, 101usize), ("L3 (76,228,152,60)", 228, 152), ("L5 (102,306,202,82)", 306, 202), ("old L1 (62,186,124,38)", 186, 124)] {
+    for &(name, n, k) in &[("L1 (52,156,101,40)", 156usize, 101usize), ("L3 (76,228,152,60)", 228, 152), ("L5 (102,306,202,82)", 306, 202)] {
         let nn = n * n;
         let m251: Vec<u8> = (0..k * nn).map(|_| rng.f251()).collect();
         let m256: Vec<u8> = (0..k * nn).map(|_| rng.byte()).collect();

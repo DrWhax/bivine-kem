@@ -3,7 +3,7 @@
 //! Zero external dependencies; bit-exact verified against standard NIST FIPS-202
 //! test vectors and Python `hashlib.shake_128` / `hashlib.shake_256`.
 //!
-//! Uses `SHAKE128` (rate 168 bytes) for public matrix expansion (`BiVine2-PUB`, matching
+//! Uses `SHAKE128` (rate 168 bytes) for public matrix expansion (`BiVine3/PUB`, matching
 //! NIST FIPS 203 ML-KEM) and `SHAKE256` (rate 136 bytes) for all secret derivations and FO hashes.
 
 use crate::field::{Fp, zeroize_bytes, zeroize_u64};
@@ -1420,8 +1420,8 @@ mod tests {
         assert_eq!(out, expected);
 
         // Verify Shake128x2 bit-exactness against two independent Shake128s
-        let in0 = b"BiVine2-PUB\x010123456789abcdef0123456789abcdef\x00\x00\x00\x00";
-        let in1 = b"BiVine2-PUB\x010123456789abcdef0123456789abcdef\x01\x00\x00\x00";
+        let in0 = b"BiVine3/PUB\x010123456789abcdef0123456789abcdef\x00\x00\x00\x00";
+        let in1 = b"BiVine3/PUB\x010123456789abcdef0123456789abcdef\x01\x00\x00\x00";
         let mut s0 = Shake128::new();
         s0.update(in0);
         let mut s1 = Shake128::new();
@@ -1441,10 +1441,10 @@ mod tests {
 
     #[test]
     fn test_shake128x4_bit_exact() {
-        let in0 = b"BiVine2-PUB\x010123456789abcdef0123456789abcdef\x00\x00\x00\x00";
-        let in1 = b"BiVine2-PUB\x010123456789abcdef0123456789abcdef\x01\x00\x00\x00";
-        let in2 = b"BiVine2-PUB\x010123456789abcdef0123456789abcdef\x02\x00\x00\x00";
-        let in3 = b"BiVine2-PUB\x010123456789abcdef0123456789abcdef\x03\x00\x00\x00";
+        let in0 = b"BiVine3/PUB\x010123456789abcdef0123456789abcdef\x00\x00\x00\x00";
+        let in1 = b"BiVine3/PUB\x010123456789abcdef0123456789abcdef\x01\x00\x00\x00";
+        let in2 = b"BiVine3/PUB\x010123456789abcdef0123456789abcdef\x02\x00\x00\x00";
+        let in3 = b"BiVine3/PUB\x010123456789abcdef0123456789abcdef\x03\x00\x00\x00";
 
         let mut s = [Shake128::new(), Shake128::new(), Shake128::new(), Shake128::new()];
         s[0].update(in0);

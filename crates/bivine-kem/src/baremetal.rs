@@ -1,7 +1,7 @@
 //! Zero-`alloc`, Pure `#![no_std]` Bare-Metal Secure-Element API (`baremetal`).
 //!
 //! Compiles with `--no-default-features` (**zero `std`, zero `alloc`, zero heap**) so
-//! `BiVine-KEM v2` **KeyGen, Encaps, oblivious constant-time Decaps**, and 3-share ($2$-SNI)
+//! `BiVine-KEM` **KeyGen, Encaps, oblivious constant-time Decaps**, and 3-share ($2$-SNI)
 //! masked primitives can run directly on bare-metal smartcards, ARM Cortex-M, or RISC-V
 //! secure enclaves using caller-provided static scratchpads.
 //!
@@ -328,7 +328,7 @@ pub fn expand_sk_baremetal(
     Ok(ValidatedSecretKey { params_id: params.id, digest })
 }
 
-/// Pure `#![no_std]` zero-`alloc` deterministic `BiVine-KEM v2` Encapsulation reading canonical
+/// Pure `#![no_std]` zero-`alloc` deterministic `BiVine-KEM` Encapsulation reading canonical
 /// `pk_bytes` (`params.pk_bytes()`) and writing the ciphertext directly into `ct_out`
 /// (`params.ct_bytes()`). 100% bit-exact to `kem::encaps_deterministic`.
 pub fn encaps_baremetal(

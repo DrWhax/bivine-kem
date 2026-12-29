@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """
 Non-Linear Cryptanalysis of the Simultaneous Rank-Relaxed Subspace Problem SRSP(n, o, r_E, T):
-  Given T >= T_info = ceil(2*o*v / (o - r_E)^2) ciphertexts C_1, ..., C_T (e.g. T = 88 for BiVine-KEM-128),
+  Given T >= T_info = ceil(2*o*v / (o - r_E)^2) ciphertexts C_1, ..., C_T (T = 76 for BiVine-KEM-128),
   find (O_L, O_R) such that rank(O_L^T C_t O_R) <= r_E for all t = 1..T WITHOUT expanding degree-2(r_E+1) minors!
 
 Investigates 4 concrete non-linear approaches:
   1. Exact Flat-Landscape Basin-of-Attraction Theorem over F_q (why finite-field alternating
      projection / local search / simulated annealing fails completely unless dim(U cap O_L) > r_E).
   2. Quadratic (Degree-2) & Trilinear (Degree-3) Kernel-Witness Modeling (dropping algebraic
-     degree from 2(r_E+1) = 90 all the way down to degree 2 and degree 3!) + exact Macaulay/F4
+     degree from 2(r_E+1) = 82 all the way down to degree 2 and degree 3!) + exact Macaulay/F4
      regularity degree & complexity bounds on BiVine-KEM-128 / 192 / 256.
   3. Empirical Macaulay XL test on the actual Kernel-Witness system at small scale (o=2, n=4, r_E=1)
      and verification of the exact rank-drop landscape dim(U cap O_L) = d -> rank = min(o, r_E + o - d).
@@ -88,9 +88,9 @@ def test_flat_landscape_theorem() -> None:
     print("\n  Probability of hitting the rank-drop basin (d >= r_E + 1) by random sampling on BiVine-KEM:")
     for name, q_p, o_p, n_p, r_p in [
         ("BiVine-Toy",     251,  10,  30,  6),
-        ("BiVine-KEM-128", 251,  62, 186, 38),
-        ("BiVine-KEM-192", 251,  91, 273, 59),
-        ("BiVine-KEM-256", 251, 120, 360, 80),
+        ("BiVine-KEM-128", 251,  52, 156, 40),
+        ("BiVine-KEM-192", 251,  76, 228, 60),
+        ("BiVine-KEM-256", 251, 102, 306, 82),
     ]:
         # Pr[dim(U cap O_L) >= d] ~ q^{-d * (n - 2o + d)} = q^{-d * (o + d)} for n = 3o
         d_min = r_p + 1
@@ -104,18 +104,18 @@ def analyze_kernel_witness_systems() -> None:
     print("[2] NON-LINEAR KERNEL-WITNESS POLYNOMIAL SYSTEMS (DEGREE 2 & DEGREE 3 AT T = T_info CIPHERTEXTS!)")
     print("=" * 110)
     print("  Rewriting rank(O_L^T C_t O_R) <= r_E via kernel witnesses W_t in F_q^{o x (o-r_E)}:")
-    print("    - Cubic (degree 3):     O_L(S_L)^T C_t O_R(S_R) W_t = 0       (drops degree 2(r_E+1)=90 -> 3!)")
-    print("    - Quadratic (degree 2): X_t = O_R W_t, O_L^T C_t X_t = 0      (drops degree 90 -> 2!)")
+    print("    - Cubic (degree 3):     O_L(S_L)^T C_t O_R(S_R) W_t = 0       (drops degree 2(r_E+1)=82 -> 3 at level 1)")
+    print("    - Quadratic (degree 2): X_t = O_R W_t, O_L^T C_t X_t = 0      (drops degree 82 -> 2 at level 1)")
     print("    - Fixed-Left / Hybrid:  guessing a entries of S_L or using T >= T_info CTs.")
 
     for name, q_p, o_p, n_p, r_p in [
         ("BiVine-Toy",     251,  10,  30,  6),
-        ("BiVine-KEM-128", 251,  62, 186, 38),
-        ("BiVine-KEM-192", 251,  91, 273, 59),
-        ("BiVine-KEM-256", 251, 120, 360, 80),
+        ("BiVine-KEM-128", 251,  52, 156, 40),
+        ("BiVine-KEM-192", 251,  76, 228, 60),
+        ("BiVine-KEM-256", 251, 102, 306, 82),
     ]:
         v_p = n_p - o_p
-        s = o_p - r_p  # kernel dim per CT (12 for L1/L3, 16 for L5)
+        s = o_p - r_p  # kernel dim per CT (12 / 16 / 20 at levels 1 / 3 / 5)
         T_info = math.ceil((2 * o_p * v_p) / (s * s))
         print(f"\n  === {name} (o={o_p}, v={v_p}, r_E={r_p}, ker_dim s={s}, T_info={T_info} CTs) ===")
 
@@ -225,16 +225,24 @@ def main() -> None:
     analyze_kernel_witness_systems()
     test_small_nonlinear_witness_macaulay()
     print("\n" + "=" * 110)
-    print("VERDICT ON NON-LINEAR SRSP (T ~ 27 CIPHERTEXTS) AGAINST BiVine-KEM-128:")
-    print("  1. Alternating/Local-Search over F_251: BLOCKED by exact Flat-Landscape Barrier (rank == o everywhere")
-    print("     outside a 2^-31,400 basin where dim(U cap O_L) >= 39). Zero finite-field gradient.")
-    print("  2. Kernel-Witness Gröbner/XL (dropping degree 78 -> degree 2 or 3): Adding per-CT kernel witnesses")
-    print("     explodes variables to 40,000 (cubic) or 120,352 (quadratic) at m/n ~ 1.004 — even pure degree-3")
-    print("     Macaulay linearization already exceeds 2^86 ops, and true semi-regular d_reg = Theta(n) >> 1000!")
-    print("  3. Direct Determinantal Gröbner/XL (zero witness vars, 15,376 vars, deg 78): degree 78 in 15,376 vars")
-    print("     already exceeds 2^1200 ops at d=78 alone.")
-    print("  --> Despite T_info = 27 ciphertexts uniquely determining (O_L, O_R) information-theoretically, EVERY")
-    print("      known non-linear algebraic & local-search algorithm over F_251 remains massively exponential (>2^500).")
+    o_p, n_p, r_p = 52, 156, 40  # BiVine-KEM-128
+    v_p, s_p = n_p - o_p, o_p - r_p
+    t_info = math.ceil((2 * o_p * v_p) / (s_p * s_p))
+    cub = 2 * o_p * v_p + t_info * s_p * r_p
+    quad = 2 * o_p * v_p + t_info * s_p * (v_p + r_p)
+    m_cub = t_info * s_p * o_p
+    deg = 2 * (r_p + 1)
+    glob = 2 * o_p * v_p
+    print(f"VERDICT ON NON-LINEAR SRSP (T = T_info = {t_info} CIPHERTEXTS) AGAINST BiVine-KEM-128:")
+    print("  1. Alternating/Local-Search over F_251: BLOCKED by the flat landscape (rank == o everywhere")
+    print(f"     outside the basin dim(U cap O_L) >= {r_p + 1}; its density is printed in [1] above).")
+    print(f"  2. Kernel-Witness Gröbner/XL (dropping degree {deg} -> degree 2 or 3): per-CT kernel witnesses")
+    print(f"     give {cub:,} (cubic) or {quad:,} (quadratic) variables at m/n ~ {m_cub / cub:.3f}; pure degree-3")
+    print(f"     Macaulay linearization already costs 2^{2.0 * log2_comb(cub + 3, 3):.1f} ops, and d_reg = Theta(n).")
+    print(f"  3. Direct Determinantal Gröbner/XL ({glob:,} vars, degree {deg}): the degree-{deg} Macaulay matrix")
+    print(f"     alone costs 2^{2.0 * log2_comb(glob + deg, deg):.1f} ops.")
+    print(f"  --> T_info = {t_info} ciphertexts determine (O_L, O_R) information-theoretically, but every")
+    print("      non-linear algebraic and local-search algorithm tested here remains exponential.")
     print("=" * 110)
 
 

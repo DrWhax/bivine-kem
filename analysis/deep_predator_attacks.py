@@ -428,9 +428,9 @@ def run_attack_11():
     for name, n, K, rE, np in [
         ("BiVine-Chal-31", 30, 20, 6, 11),
         ("BiVine-Chal-37", 36, 24, 8, 14),
-        ("BiVine-KEM-128", 186, 124, 38,  60),
-        ("BiVine-KEM-192", 273, 180, 59,  89),
-        ("BiVine-KEM-256", 360, 240, 80, 115),
+        ("BiVine-KEM-128", 156, 101, 40,  59),
+        ("BiVine-KEM-192", 228, 152, 60,  88),
+        ("BiVine-KEM-256", 306, 202, 82, 119),
     ]:
         da = n - K
         tot = math.comb(np, rE)

@@ -250,9 +250,9 @@ def test_mechanism_c_and_d_sharp_threshold_barrier():
 
     print("\n  Exact Sharp-Threshold Oracle Barrier on the Current BiVine-KEM Production Sets:")
     for name, o_p, n_p, K_p in [
-        ("BiVine-KEM-128", 62, 186, 124),
-        ("BiVine-KEM-192", 91, 273, 180),
-        ("BiVine-KEM-256", 120, 360, 240),
+        ("BiVine-KEM-128", 52, 156, 101),
+        ("BiVine-KEM-192", 76, 228, 152),
+        ("BiVine-KEM-256", 102, 306, 202),
     ]:
         bits_r1 = o_p * math.log2(251)
         bits_gen = (o_p * o_p) * math.log2(251)

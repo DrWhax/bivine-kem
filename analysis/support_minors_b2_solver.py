@@ -2,8 +2,8 @@
 """
 Empirical Support-Minors b=2 Sparse Wiedemann Solver & Estimator Calibration over F_251.
 
-Constructs concrete Bipartite Oil-and-Vinegar MinRank instances at the exact BiVine-KEM v2
-aspect ratio (r = n/o = 3, r_E/o = 0.80) where:
+Constructs concrete Bipartite Oil-and-Vinegar MinRank instances at the BiVine-KEM
+aspect ratio (r = n/o = 3, r_E/o of about 0.8) where:
   - Support-Minors b=1 is STRICTLY UNDERDETERMINED (A_1 < M_1 - 1),
   - Support-Minors b=2 IS SOLVABLE (A_2 >= M_2 - 1).
 

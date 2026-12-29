@@ -301,9 +301,9 @@ def nist_maxdepth_quantum_estimator():
     # Params: (name, NIST_L, q, o, n, K, r_E); SM bits = conservative quantum Support Minors
     # cost from security_estimator.support_minors_cost (max_delta=8), as in Table 4's SM row.
     sets = [
-        ("BiVine-KEM-128", 1, 251, 62, 186, 124, 38),
-        ("BiVine-KEM-192", 3, 251, 91, 273, 180, 59),
-        ("BiVine-KEM-256", 5, 251, 120, 360, 240, 80),
+        ("BiVine-KEM-128", 1, 251, 52, 156, 101, 40),
+        ("BiVine-KEM-192", 3, 251, 76, 228, 152, 60),
+        ("BiVine-KEM-256", 5, 251, 102, 306, 202, 82),
     ]
     d_oracle_log2 = 14.0  # conservative depth of one F_251 Gaussian elimination check
     g_oracle_log2 = 22.0  # conservative gate count of one F_251 linear solve oracle

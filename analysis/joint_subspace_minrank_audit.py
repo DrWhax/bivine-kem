@@ -311,10 +311,10 @@ def test_2_dec_bipss_invariants_r2_vs_r3():
 
     print()
     # (3) Summarize Subspace-Hybrid Chain excess degrees of freedom on the current BiVine-KEM-128
-    #     (o=62, n=186, K=124, r_E=38)
-    print("[3] SUBSPACE-HYBRID CHAIN EXCESS CONSTRAINTS ON BiVine-KEM-128 (o=62, n=186, K=124)")
+    #     (o=52, n=156, K=101, r_E=40)
+    print("[3] SUBSPACE-HYBRID CHAIN EXCESS CONSTRAINTS ON BiVine-KEM-128 (o=52, n=156, K=101)")
     print("-" * 104)
-    o, n, K = 62, 186, 124
+    o, n, K = 52, 156, 101
     v = n - o
     for d in (1, 2, 3, 10, o):
         # Constraints imposed by O_L^T M_i O_R = 0 with dim(O_L) = o, dim(O_R) = d:

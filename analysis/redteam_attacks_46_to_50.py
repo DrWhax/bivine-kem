@@ -176,9 +176,9 @@ def run_attack_46():
     #      and solving the dense (b/(K+b)*M) x (b/(K+b)*M) system STILL costs ((b/(K+b))*M)^omega!
     print("  [46B Real BiVine-KEM Multi-Target Amortization Barrier (Double-KKM optimal b)]:")
     for name, n_p, K_p, rE_p in [
-        ("BiVine-KEM-128", 186, 124, 38),
-        ("BiVine-KEM-192", 273, 180, 59),
-        ("BiVine-KEM-256", 360, 240, 80),
+        ("BiVine-KEM-128", 156, 101, 40),
+        ("BiVine-KEM-192", 228, 152, 60),
+        ("BiVine-KEM-256", 306, 202, 82),
     ]:
         c_wied, _, _, best = double_kkm_support_minors_cost(n_p, n_p, K_p, rE_p, 251, max_b=8)
         b_opt, _np_eff, _t_used, _kp, logm = best
@@ -283,9 +283,9 @@ def run_attack_48():
     print("\n=== ATTACK 48 (Dec-MinRank): Two-Sided Asymmetric Rectangular Double-KKM (n'_L x n'_R) ===")
     print("  Testing whether projecting BOTH rows (n'_L < n) and cols (n'_R < n) beats 1-sided Double-KKM:")
     for name, n_p, K_p, rE_p in [
-        ("BiVine-KEM-128", 186, 124, 38),
-        ("BiVine-KEM-192", 273, 180, 59),
-        ("BiVine-KEM-256", 360, 240, 80),
+        ("BiVine-KEM-128", 156, 101, 40),
+        ("BiVine-KEM-192", 228, 152, 60),
+        ("BiVine-KEM-256", 306, 202, 82),
     ]:
         # Baseline 1-sided Double-KKM (m_rows = n_p) + Block-Lanczos (-0.585 bits)
         c1_wied, _, c1_std, b1 = double_kkm_support_minors_cost(n_p, n_p, K_p, rE_p, 251, max_b=8)

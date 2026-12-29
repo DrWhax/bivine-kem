@@ -4,14 +4,14 @@
 //!   1. Support-Minors (b=1) up to 31 bits: ACTUALLY BREAKS `Params::TOY` (o=10, n=30, K=20,
 //!      rE=6, 9900 x 9702 matrix) from (pk, ct) alone, recovering the exact 256-bit shared
 //!      secret `ss`, and verifies exact rank parity against Uniform Random MinRank.
-//!   2. Support-Minors (b=2) at the BiVine-KEM-128/192/256 aspect ratio (rE/o = 0.613..0.667;
-//!      instances at rE/o = 0.600, 0.625, 0.667, where b=1 is strictly underdetermined at the chosen
-//!      n') up to 11424 x 8568, recovering exact (r, E) and
+//!   2. Support-Minors (b=2) at rE/o = 0.600, 0.625, 0.667 (below the production ratios
+//!      0.769 / 0.789 / 0.804), where b=1 is strictly underdetermined at the chosen
+//!      n', up to 11424 x 8568, recovering exact (r, E) and
 //!      verifying rank parity against Uniform Random MinRank (0 hidden subspace leakage).
 //!   3. Multi-threaded Combinatorial Kernel Attack up to 24 bits (q=251, rE=1, 2, 3 -> up to
 //!      ~15.8M trials), recovering exact (r, E) and checking the exact q^{r_E} scaling law.
 //!   4. Bipartite Kipnis-Shamir Key Recovery:
-//!      (a) r=2 (n=2o) all the way to FULL NIST Level-1 o=62, n=124!
+//!      (a) r=2 (n=2o) all the way to the level-1 oil dimension o=52, n=104!
 //!      (b) Hybrid Eigenvector + Left-Nullspace Oracle at n=2o+1 (q^1) and n=2o+2 (q^2 = 63k),
 //!      empirically proving the exact q^{n-2o} exponential wall up to r=3 (n=3o).
 
@@ -28,7 +28,7 @@ use bivine_kem::kem::{encaps_deterministic, expand_public_blocks, keygen_determi
 use bivine_kem::linalg::Matrix;
 use bivine_kem::params::Params;
 use bivine_kem::simd::{ct_row_elim, dot_fp};
-use bivine_kem::xof::{Shake256, shake256_32, shake256_96};
+use bivine_kem::xof::{Shake256, shake256_96};
 
 // ============================================================================
 // Fast Multi-Threaded ARM64 NEON Row-Echelon + Right-Nullspace Solver (F_251)
@@ -635,7 +635,7 @@ fn mt_combinatorial_kernel_break(
 }
 
 // ============================================================================
-// ATTACK 4: Bipartite Kipnis-Shamir (r=2 up to o=62, n=124 + Hybrid n=2o+1, 2o+2!)
+// ATTACK 4: Bipartite Kipnis-Shamir (r=2 up to o=52, n=104 + Hybrid n=2o+1, 2o+2)
 // ============================================================================
 
 fn mat_inv_fp(a: &[Fp], n: usize) -> Option<Vec<Fp>> {
@@ -810,7 +810,7 @@ fn poly_powmod_u128(base: &[Fp], mut exp: u128, modp: &[Fp]) -> Vec<Fp> {
 }
 /// Compute `base^((251^d - 1)/2) mod modp` cleanly for arbitrary `d >= 1` via repeated `p`-th powers!
 /// Note: `(q^d - 1)/2 = ((q - 1)/2) * (1 + q + q^2 + ... + q^{d-1})`, so we just accumulate
-/// `prod_{j=0}^{d-1} (base^{(q-1)/2})^{(q^j)}`! Works for ANY `d` (even `d = 62`, zero overflow!).
+/// `prod_{j=0}^{d-1} (base^{(q-1)/2})^{(q^j)}`! Works for ANY `d` (even `d = 52`, zero overflow!).
 fn poly_pow_half_qd(base: &[Fp], d: usize, modp: &[Fp]) -> Vec<Fp> {
     let cur_half = poly_powmod_u128(base, 125, modp); // (251 - 1)/2 = 125
     let mut prod = cur_half.clone();
@@ -1250,7 +1250,7 @@ fn main() {
         let r_bytes: Vec<u8> = r_hat.iter().map(|x| x.value()).collect();
         let c_bytes = ct.c.to_bytes();
         let pk_hash = pk.hash();
-        let ss_hat = shake256_32(b"BiVine2-SS", &[&[p.id], &pk_hash, &r_bytes, &c_bytes]);
+        let ss_hat = bivine_kem::domain::shake256_32(bivine_kem::domain::SS, p.id, &[&pk_hash, &r_bytes, &c_bytes]);
         assert_eq!(ss_hat, ss_true, "Recovered 256-bit shared secret must match!");
 
         // Compare rank against Uniform Random MinRank of IDENTICAL 9900 x 9702 dimensions!
@@ -1264,11 +1264,10 @@ fn main() {
     }
 
     // ------------------------------------------------------------------------
-    // ATTACK 2: Real Support-Minors (b=2) at the BiVine-KEM-128/192/256 Aspect Ratio!
-    // (production rE/o = 38/62 = 0.613, 59/91 = 0.648, 80/120 = 0.667; the instances
-    //  below sit at 0.600, 0.625 and 0.667)
+    // ATTACK 2: Real Support-Minors (b=2) at rE/o = 0.600, 0.625 and 0.667
+    // (production rE/o = 40/52 = 0.769, 60/76 = 0.789, 82/102 = 0.804)
     // ------------------------------------------------------------------------
-    println!("\n[2] HIGH-BIT SUPPORT-MINORS (b=2) AT BiVine-KEM-128/192/256 ASPECT RATIO (rE/o = 0.61..0.67, WHERE b=1 FAILS!)");
+    println!("\n[2] HIGH-BIT SUPPORT-MINORS (b=2) AT rE/o = 0.60..0.67 (PRODUCTION 0.77..0.80), WHERE b=1 FAILS");
     println!("------------------------------------------------------------------------------------------------------------------------");
     for &(label, o, n, k, r_e, np, pred_a2) in &[
         ("SM-b2 (o=5, rE=3, 0.60o)", 5usize, 15usize, 10usize, 3usize, 5usize, 705usize),
@@ -1315,11 +1314,11 @@ fn main() {
     }
 
     // ------------------------------------------------------------------------
-    // ATTACK 4: Bipartite Kipnis-Shamir (r=2 at Full L1 o=62 + Hybrid n=2o+1, 2o+2)
+    // ATTACK 4: Bipartite Kipnis-Shamir (r=2 at the level-1 o=52 + Hybrid n=2o+1, 2o+2)
     // ------------------------------------------------------------------------
-    println!("\n[4] BIPARTITE KIPNIS-SHAMIR KEY RECOVERY: r=2 UP TO FULL L1 (o=62, n=124) & HYBRID n=2o+1, 2o+2!");
+    println!("\n[4] BIPARTITE KIPNIS-SHAMIR KEY RECOVERY: r=2 UP TO THE L1 OIL DIMENSION (o=52, n=104) & HYBRID n=2o+1, 2o+2!");
     println!("------------------------------------------------------------------------------------------------------------------------");
-    for &o in &[24usize, 62usize] {
+    for &o in &[24usize, 52usize] {
         let (degs, checked, ok, ms) = ks_r2_break(o);
         assert!(ok, "KS r=2 must break o={o}!");
         println!(

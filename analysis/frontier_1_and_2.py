@@ -4,7 +4,8 @@ Frontiers 1 & 2 Red-Team Verification:
   Frontier 1: Empirical proof of the Novel 1-Row Annihilator Rank-Drop Reduction on
               square MinRank with K < n (demonstrated on actual BiVine-Toy: drops r_E = 6 -> 5
               on n' = 9 columns with ZERO secret key, reducing column count from 9,702 -> 2,394
-              at a = 1; and quantifies exact +86.6b/+196.4b/+305.1b penalty on L1/L3/L5).
+              at a = 1; and compares the dropped instance with plain Support Minors on the
+              production sets using security_estimator.row_annihilator_cost).
   Frontier 2: Invariant-Theory & Multi-Contraction Audit of the (o, o)-Shrunk Subspace Problem
               at r = 3:
                 - Proves & verifies empirically that degree-s multi-contractions Phi_s factor
@@ -20,6 +21,7 @@ import math
 import random
 from typing import List
 
+from security_estimator import double_kkm_support_minors_cost, row_annihilator_cost
 from challenge_breaker import (
     generate_bivine_instance,
     mat_mul,
@@ -27,6 +29,11 @@ from challenge_breaker import (
     mat_vec,
     rref_and_nullspace,
 )
+
+
+PRODUCTION_SETS = [("BiVine-KEM-128", (52, 156, 101, 40)),
+                   ("BiVine-KEM-192", (76, 228, 152, 60)),
+                   ("BiVine-KEM-256", (102, 306, 202, 82))]
 
 
 def test_frontier_1_one_row_annihilator() -> None:
@@ -87,8 +94,12 @@ def test_frontier_1_one_row_annihilator() -> None:
     print(f"    a^T C B_a == a^T E B_a verified EXACTLY (zero secret key, zero guessing!)")
     print(f"    rank(E * B_a) = {rk_full} -> after quotienting known row 0: rank(E_red) = {rk_red} == r_E - 1 = {r_e - 1}!")
     print(f"    Impact on BiVine-Toy: shrinks SM columns from 9,702 (n'=11, rE=6) to 2,394 (n'=9, rE=5, a=1) (-0.1b).")
-    print(f"    Impact on BiVine-KEM-128/192/256: column cap n' <= o-1 = 55/71/95 forces +86.6b / +196.4b / +305.1b penalty")
-    print(f"    (and keeping full n'=69 leaves only C(56,44)/C(69,44) = 2^-22.9 minors inside B_a -> <1e-5b effect).")
+    for name, (po, pn, pk, pr) in PRODUCTION_SETS:
+        plain = double_kkm_support_minors_cost(pn, pn, pk, pr, q, max_b=8)[0]
+        dropped = row_annihilator_cost(pn, pk, pr, q)[0]
+        verdict = (f"{dropped:.1f}b ({dropped - plain:+.1f}b vs plain {plain:.1f}b)"
+                   if dropped < 1e8 else f"too small for Double-KKM (plain {plain:.1f}b)")
+        print(f"    Impact on {name} (n-K = {pn - pk}, gap o-r_E = {po - pr}): dropped instance {verdict}")
     assert rk_full == r_e and rk_red == r_e - 1
 
 

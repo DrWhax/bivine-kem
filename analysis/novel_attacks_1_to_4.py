@@ -364,9 +364,9 @@ def run_avenue_2() -> None:
     cand_parts = sorted(cand_parts_set, key=lambda p: (sum(p), len(p), p))
 
     for name, q, o, n, K in [
-        ("BiVine-KEM-128", 251,  62, 186, 124),
-        ("BiVine-KEM-192", 251,  91, 273, 180),
-        ("BiVine-KEM-256", 251, 120, 360, 240),
+        ("BiVine-KEM-128", 251,  52, 156, 101),
+        ("BiVine-KEM-192", 251,  76, 228, 152),
+        ("BiVine-KEM-256", 251, 102, 306, 202),
     ]:
         v = n - o
         log2q = math.log2(q)
@@ -566,9 +566,9 @@ def run_avenue_3() -> None:
 
     print("\n[3B] Exact Scaling of Multi-Ciphertext Compound-Matrix Attack on Production BiVine-KEM:")
     for name, o_p, n_p, r_p in [
-        ("BiVine-KEM-128",  62, 186, 38),
-        ("BiVine-KEM-192",  91, 273, 59),
-        ("BiVine-KEM-256", 120, 360, 80),
+        ("BiVine-KEM-128",  52, 156, 40),
+        ("BiVine-KEM-192",  76, 228, 60),
+        ("BiVine-KEM-256", 102, 306, 82),
     ]:
         v_p = n_p - o_p
         # Unknowns = C(v + rE + 1, rE + 1)^2; data needed T >= unknowns; solve cost ~ unknowns^2!
@@ -577,7 +577,22 @@ def run_avenue_3() -> None:
             f"  {name}: rE+1={r_p+1:2d}, m=v+rE+1={v_p+r_p+1:3d} -> "
             f"unknowns T >= 2^{log_dim:5.1f} ciphertexts, linear-solve cost >= 2^{2*log_dim:5.1f} ops (MASSIVELY SAFE!)"
         )
-        # Note: if someone foolishly picked rE = 1..2 on L1, T = C(114, 2)^2 = 2^25.3 -> BROKEN by multi-CT!
+        # Compound-wedge contraction at d in [rE+1, o]: contract the Plucker tensor of d-dim
+        # subspaces A <= O_L, B <= O_R (affine chart: C(v+d, d)^2 unknowns) with wedge^{rE+1} C_t;
+        # each ciphertext gives C(n, d-rE-1)^2 equations. d = rE+1 is the line above.
+        def lc(a_, b_):
+            return (math.lgamma(a_ + 1) - math.lgamma(b_ + 1) - math.lgamma(a_ - b_ + 1)) / math.log(2.0)
+        sweep = []
+        for d in range(r_p + 1, o_p + 1):
+            unk = 2.0 * lc(v_p + d, d)
+            sweep.append((unk - 2.0 * lc(n_p, d - r_p - 1), 2.0 * unk, d))
+        t_min = min(sweep)
+        c_min = min(sweep, key=lambda x: x[1])
+        print(
+            f"    compound-wedge sweep d in [{r_p+1}, {o_p}]: fewest ciphertexts T >= 2^{t_min[0]:5.1f} "
+            f"at d={t_min[2]} (solve >= 2^{t_min[1]:5.1f}); cheapest solve 2^{c_min[1]:5.1f} at d={c_min[2]} "
+            f"(T >= 2^{c_min[0]:5.1f})"
+        )
 
 
 # =============================================================================
@@ -633,9 +648,9 @@ def run_avenue_4() -> None:
     #   nc-rank(A^T M B) <= 2m - (d1 + d2) <= m - 1 < m!).
     # Note: we ALSO check the Kipnis-Shamir boundary d1 + d2 == m (when m >= 2)!
     for name, q_p, o_p, n_p in [
-        ("BiVine-KEM-128", 251,  62, 186),
-        ("BiVine-KEM-192", 251,  91, 273),
-        ("BiVine-KEM-256", 251, 120, 360),
+        ("BiVine-KEM-128", 251,  52, 156),
+        ("BiVine-KEM-192", 251,  76, 228),
+        ("BiVine-KEM-256", 251, 102, 306),
     ]:
         v_p = n_p - o_p
         log2q = math.log2(q_p)

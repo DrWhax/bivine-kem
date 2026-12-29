@@ -39,7 +39,7 @@ def run_attack_71():
     # In Support-Minors, eqs at degree b are: (monomial of deg <= b-1 in r_0..r_{K-1}) * (linear eq in (1, r_0..r_{K-1}) * c_S).
     # Number of inhomogeneous monomials of deg <= b in K vars = C(K + b, b).
     # Number of homogeneous monomials of deg == b in K+1 vars = C((K + 1) + b - 1, b) = C(K + b, b) — IDENTICAL!
-    for name, K_p, b in [("L1", 124, 2), ("L3", 180, 3), ("L5", 240, 5)]:
+    for name, K_p, b in [("L1", 101, 2), ("L3", 152, 3), ("L5", 202, 5)]:
         inhom = sum(math.comb(K_p + d - 1, d) for d in range(b + 1))
         hom = math.comb(K_p + b, b)
         assert inhom == hom
@@ -271,9 +271,9 @@ def run_attack_72():
     print("\n=== ATTACK 72 (MinRank Opt!): PARTIAL-SYZYGY REVLEX DOUBLE-KKM + BLOCK-LANCZOS ===")
     bl_shift = math.log2(3.0 / 2.0)
     for name, n_p, K_p, rE_p in [
-        ("BiVine-KEM-128", 186, 124, 38),
-        ("BiVine-KEM-192", 273, 180, 59),
-        ("BiVine-KEM-256", 360, 240, 80),
+        ("BiVine-KEM-128", 156, 101, 40),
+        ("BiVine-KEM-192", 228, 152, 60),
+        ("BiVine-KEM-256", 306, 202, 82),
     ]:
         cw0, _, cs0, inf0 = double_kkm_support_minors_cost(n_p, n_p, K_p, rE_p, 251, max_b=8)
         base_bl = cw0 - bl_shift
@@ -296,9 +296,9 @@ def run_attack_73():
     bl_shift = math.log2(3.0 / 2.0)
     for name, n_p, K_p, rE_p in [
         ("BiVine-Toy (n=30,K=20,rE=6)", 30, 20, 6),
-        ("BiVine-KEM-128 (n=186,K=124,rE=38)", 186, 124, 38),
-        ("BiVine-KEM-192 (n=273,K=180,rE=59)", 273, 180, 59),
-        ("BiVine-KEM-256 (n=360,K=240,rE=80)", 360, 240, 80),
+        ("BiVine-KEM-128 (n=156,K=101,rE=40)", 156, 101, 40),
+        ("BiVine-KEM-192 (n=228,K=152,rE=60)", 228, 152, 60),
+        ("BiVine-KEM-256 (n=306,K=202,rE=82)", 306, 202, 82),
     ]:
         cw0, _, cs0, inf0 = double_kkm_support_minors_cost(n_p, n_p, K_p, rE_p, 251, max_b=8)
         base_bl = cw0 - bl_shift
@@ -323,9 +323,9 @@ def run_attack_74():
     print("  For every (col, S) with col not in S, contracting W_col (m x kp) * V_{col,S} (kp x L) is a dense GEMM")
     print("  with L >> kp EVEN AT B = 1 (O(M) RAM!), realizing Fast-MM speedups on `std` Support-Minors:")
     for name, n_p, K_p, rE_p in [
-        ("BiVine-KEM-128", 186, 124, 38),
-        ("BiVine-KEM-192", 273, 180, 59),
-        ("BiVine-KEM-256", 360, 240, 80),
+        ("BiVine-KEM-128", 156, 101, 40),
+        ("BiVine-KEM-192", 228, 152, 60),
+        ("BiVine-KEM-256", 306, 202, 82),
     ]:
         kp = K_p + 1
         cw, cg, cs, inf = double_kkm_support_minors_cost(n_p, n_p, K_p, rE_p, 251, max_b=8)
@@ -348,9 +348,9 @@ def run_attack_74():
 def run_attack_75():
     print("\n=== ATTACK 75 (Sensitivity): Hardened L1/L3/L5 Margin Curve under Sharpest Partial-Syz Double-KKM + BL ===")
     for name, n_p, K_p, rE_p, target in [
-        ("BiVine-KEM-128", 186, 124, 38, 128),
-        ("BiVine-KEM-192", 273, 180, 59, 192),
-        ("BiVine-KEM-256", 360, 240, 80, 256),
+        ("BiVine-KEM-128", 156, 101, 40, 128),
+        ("BiVine-KEM-192", 228, 152, 60, 192),
+        ("BiVine-KEM-256", 306, 202, 82, 256),
     ]:
         row = []
         for dr in [-1, 0, +1]:

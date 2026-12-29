@@ -930,9 +930,10 @@ fn main() {
     let r_rec: Vec<u8> = (0..chal31.k)
         .map(|idx| (Fp::new_checked(ker[(idx + 1) * num_c31 + piv_m]) * inv_c0).value())
         .collect();
-    let ss_rec = shake256_32(
-        b"BiVine2-SS",
-        &[&[chal31.id], &pk31.hash(), &r_rec, &ct31.to_bytes()],
+    let ss_rec = bivine_kem::domain::shake256_32(
+        bivine_kem::domain::SS,
+        chal31.id,
+        &[&pk31.hash(), &r_rec, &ct31.to_bytes()],
     );
     let commit = shake256_32(
         b"BiVine-CHAL-SS-COMMIT",
@@ -988,9 +989,10 @@ fn main() {
     let r_ac_rec: Vec<u8> = (0..chal31.k)
         .map(|idx| (Fp::new_checked(ker_ac[(idx + 1) * num_c31_ac + piv_ac]) * inv_ac).value())
         .collect();
-    let ss_ac_rec = shake256_32(
-        b"BiVine2-SS",
-        &[&[chal31.id], &pk31.hash(), &r_ac_rec, &ct31.to_bytes()],
+    let ss_ac_rec = bivine_kem::domain::shake256_32(
+        bivine_kem::domain::SS,
+        chal31.id,
+        &[&pk31.hash(), &r_ac_rec, &ct31.to_bytes()],
     );
     let commit_ac = shake256_32(
         b"BiVine-CHAL-SS-COMMIT",
@@ -1046,9 +1048,10 @@ fn main() {
     let r_b2_rec: Vec<u8> = (0..b2_p.k)
         .map(|idx| (Fp::new_checked(ker_b2[(idx + 1) * num_c_b2 + piv_b2]) * inv_c0_b2).value())
         .collect();
-    let ss_b2_rec = shake256_32(
-        b"BiVine2-SS",
-        &[&[b2_p.id], &pk_b2.hash(), &r_b2_rec, &ct_b2.to_bytes()],
+    let ss_b2_rec = bivine_kem::domain::shake256_32(
+        bivine_kem::domain::SS,
+        b2_p.id,
+        &[&pk_b2.hash(), &r_b2_rec, &ct_b2.to_bytes()],
     );
     assert_eq!(ss_b2_rec, ss_b2_true, "Rust CSR b=2 shared-secret mismatch!");
 
@@ -1092,9 +1095,10 @@ fn main() {
     let r_rev_rec: Vec<u8> = (0..b2_p.k)
         .map(|idx| (Fp::new_checked(ker_rev[(idx + 1) * num_c_rev + piv_rev]) * inv_c0_rev).value())
         .collect();
-    let ss_rev_rec = shake256_32(
-        b"BiVine2-SS",
-        &[&[b2_p.id], &pk_b2.hash(), &r_rev_rec, &ct_b2.to_bytes()],
+    let ss_rev_rec = bivine_kem::domain::shake256_32(
+        bivine_kem::domain::SS,
+        b2_p.id,
+        &[&pk_b2.hash(), &r_rev_rec, &ct_b2.to_bytes()],
     );
     assert_eq!(ss_rev_rec, ss_b2_true, "Rust CSR Revlex b=2 shared-secret mismatch!");
 
@@ -1201,9 +1205,10 @@ fn main() {
         let r2_rec: Vec<u8> = (0..chal37.k)
             .map(|idx| (Fp::new_checked(ker2[(idx + 1) * num_c37_15 + piv2]) * inv2).value())
             .collect();
-        let ss2_rec = shake256_32(
-            b"BiVine2-SS",
-            &[&[chal37.id], &pk37.hash(), &r2_rec, &ct37.to_bytes()],
+        let ss2_rec = bivine_kem::domain::shake256_32(
+            bivine_kem::domain::SS,
+            chal37.id,
+            &[&pk37.hash(), &r2_rec, &ct37.to_bytes()],
         );
         let commit2 = shake256_32(
             b"BiVine-CHAL-SS-COMMIT",

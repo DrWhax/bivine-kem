@@ -311,9 +311,9 @@ def main():
 
     print("\n=== 2. Tightened Double-KKM Security Bounds on BiVine-KEM-128 / 192 / 256 ===")
     for name, o, n, k, r_e in [
-        ("BiVine-KEM-128",  62, 186, 124, 38),
-        ("BiVine-KEM-192",  91, 273, 180, 59),
-        ("BiVine-KEM-256", 120, 360, 240, 80),
+        ("BiVine-KEM-128",  52, 156, 101, 40),
+        ("BiVine-KEM-192",  76, 228, 152, 60),
+        ("BiVine-KEM-256", 102, 306, 202, 82),
     ]:
         std_cons, std_full, std_info = support_minors_cost(n, n, k, r_e, 251, quantum=True, max_b=5, max_delta=4)
         best, _ = double_kkm_opt(n, k, r_e, max_b=8)

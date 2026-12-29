@@ -80,7 +80,7 @@ We accept this, for three reasons:
 
 1. **It is a proof artifact.** The square root comes from the generic O2H step and applies to every scheme with a nonzero DFR. The same bound gives about $2^{-3.5}$ for ML-KEM-512 ($\delta = 2^{-139}$), and ML-KEM is sized with a DFR criterion, not with this term. No attack is known that turns decryption failures into a $\sqrt{\delta}$ advantage; failure-boosting attacks need about $1/\delta$ queries.
 2. **The bound is not tight anyway.** It also loses a square root on $\mathrm{Adv}_{\text{OW-CPA}}$, at every DFR.
-3. **The cost is large.** Making $4q\sqrt{\delta_{\text{DFR}}} \le 2^{-\lambda}$ at $q = 2^{64}$ needs $\delta_{\text{DFR}} \le 2^{-(2\lambda + 132)}$. The v2 parameter sets did this, with $o - r_E = 24$, 32 and 40, and their public keys were 465.5 KB, 1,455.7 KB and 3,375.0 KB, against 266.7 KB, 857.4 KB and 2,052.4 KB now.
+3. **The cost is large.** Making $4q\sqrt{\delta_{\text{DFR}}} \le 2^{-\lambda}$ at $q = 2^{64}$ needs $\delta_{\text{DFR}} \le 2^{-(2\lambda + 132)}$. Under that rule ($o - r_E = 24$, 32 and 40, margin $+10$) the parameter search `analysis/param_search.py` gives public keys of 504.0 KB, 1,561.9 KB and 3,532.1 KB, against 266.7 KB, 857.4 KB and 2,052.4 KB for the parameter sets.
 
 The parameters are therefore sized with the classical-ROM term $q \cdot \delta_{\text{DFR}} \le 2^{-\lambda}$ (column 4), and the QROM theorem is stated for what it is: a qualitative IND-CCA2 guarantee in the QROM whose concrete value at $q = 2^{64}$ is dominated by a generic loss.
 

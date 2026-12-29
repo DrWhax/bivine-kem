@@ -112,9 +112,9 @@ def run_attack_51():
     log2_q = math.log2(251)
     bl_shift = math.log2(3.0 / 2.0)  # Block-Lanczos 2M vs Wiedemann 3M (-0.585 bits)
     for name, n_p, K_p, rE_p in [
-        ("BiVine-KEM-128", 186, 124, 38),
-        ("BiVine-KEM-192", 273, 180, 59),
-        ("BiVine-KEM-256", 360, 240, 80),
+        ("BiVine-KEM-128", 156, 101, 40),
+        ("BiVine-KEM-192", 228, 152, 60),
+        ("BiVine-KEM-256", 306, 202, 82),
     ]:
         c0_w, _, c0_s, info0 = double_kkm_support_minors_cost(n_p, n_p, K_p, rE_p, 251, max_b=8)
         base_cons = c0_w - bl_shift
@@ -204,7 +204,7 @@ def run_attack_52():
 
     print("  [52B Asymptotic Sample Complexity on Real BiVine-KEM (F_251, r=3)]:")
     print("       Exact singular bias Delta ~= (1 - q^-1)^... * q^{-(o+1)} => samples N ~= 1/Delta^2 ~= q^{2(o+1)}:")
-    for name, o_p in [("BiVine-KEM-128", 62), ("BiVine-KEM-192", 91), ("BiVine-KEM-256", 120)]:
+    for name, o_p in [("BiVine-KEM-128", 52), ("BiVine-KEM-192", 76), ("BiVine-KEM-256", 102)]:
         # Exact log2(|Delta|) using log1p expansion: Delta = P_uni * (1 - prod_{o+1..2o}(1-q^-i)/prod_{2o+1..3o}(1-q^-i))
         # Dominant term: P_uni * q^{-(o+1)} where P_uni ~= 1 - 1/251 - 1/251^2
         p_uni = 1.0 - 1.0 / 251.0 - 1.0 / (251.0 ** 2)

@@ -101,9 +101,9 @@ def run_attack_37():
     # 37B: Check H_b 1 column below threshold on hardened BiVine-KEM-128 / 192 / 256!
     print("  [37B Asymptotic Barrier on Hardened L1/L3/L5] (1 col below integer b-threshold):")
     for name, n_p, K_p, rE_p, b_p, np_below in [
-        ("BiVine-KEM-128", 186, 124, 38, 2, 59),
-        ("BiVine-KEM-192", 273, 180, 59, 3, 88),
-        ("BiVine-KEM-256", 360, 240, 80, 5, 114),
+        ("BiVine-KEM-128", 156, 101, 40, 3, 58),
+        ("BiVine-KEM-192", 228, 152, 60, 4, 87),
+        ("BiVine-KEM-256", 306, 202, 82, 5, 118),
     ]:
         hb = kkm_hb([(np_below, rE_p + 1)], n_p, K_p + 1, b_p)
         log_h = math.log2(hb)
@@ -201,9 +201,9 @@ def run_attack_40():
     print("\n=== ATTACK 40 (Dec-MinRank): Full Re-Attack on Hardened BiVine-KEM (Block-Lanczos + Double-KKM + Hybrid) ===")
     log2q = math.log2(251)
     for name, o, n, K, rE in [
-        ("BiVine-KEM-128", 62, 186, 124, 38),
-        ("BiVine-KEM-192", 91, 273, 180, 59),
-        ("BiVine-KEM-256", 120, 360, 240, 80),
+        ("BiVine-KEM-128", 52, 156, 101, 40),
+        ("BiVine-KEM-192", 76, 228, 152, 60),
+        ("BiVine-KEM-256", 102, 306, 202, 82),
     ]:
         best_lanczos = (1e9, None)
         best_wied = (1e9, None)

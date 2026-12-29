@@ -202,7 +202,7 @@ def print_complete_ledger():
     print("  " + "-" * 118)
 
     rows = []
-    tiers = [("L1", 186, 124, 38), ("L3", 273, 180, 59), ("L5", 360, 240, 80)]
+    tiers = [("L1", 156, 101, 40), ("L3", 228, 152, 60), ("L5", 306, 202, 82)]
     bardet_std = []
     dkkm_std_bl = []
     strassen_2m = []

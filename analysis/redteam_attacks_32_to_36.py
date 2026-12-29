@@ -273,9 +273,9 @@ def run_attack_33():
     # 33B: Why does this fail at L1/L3/L5? Because d_null = M_1 - A_1 scales with C(n', rE)!
     print("  [33B Asymptotic Barrier on Hardened L1/L3/L5] (1 col below integer b=1 threshold):")
     for name, n_p, K_p, rE_p, np_below in [
-        ("BiVine-KEM-128", 186, 124, 38, 64),
-        ("BiVine-KEM-192", 273, 180, 59, 98),
-        ("BiVine-KEM-256", 360, 240, 80, 134),
+        ("BiVine-KEM-128", 156, 101, 40, 66),
+        ("BiVine-KEM-192", 228, 152, 60, 100),
+        ("BiVine-KEM-256", 306, 202, 82, 137),
     ]:
         c0 = math.comb(np_below, rE_p)
         c1 = math.comb(np_below, rE_p + 1)
@@ -355,9 +355,9 @@ def run_attack_36():
     print("\n=== ATTACK 36 (Quantum / MitM Limits): Hardened BiVine-KEM-128 / 192 / 256 (r_E=79) ===")
     log2q = math.log2(251)
     for name, o, n, K, rE in [
-        ("BiVine-KEM-128", 62, 186, 124, 38),
-        ("BiVine-KEM-192", 91, 273, 180, 59),
-        ("BiVine-KEM-256", 120, 360, 240, 80),
+        ("BiVine-KEM-128", 52, 156, 101, 40),
+        ("BiVine-KEM-192", 76, 228, 152, 60),
+        ("BiVine-KEM-256", 102, 306, 202, 82),
     ]:
         kkm_cons, kkm_gemm, kkm_std, kkm_info = double_kkm_support_minors_cost(n, n, K, rE, 251, max_b=8)
         ker_pq = 0.5 * rE * log2q + 2.0 * math.log2(n)  # BBBV-tight Grover Kernel (amortized U_v)

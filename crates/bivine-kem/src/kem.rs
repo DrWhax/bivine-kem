@@ -166,7 +166,7 @@ pub struct Ciphertext {
 }
 
 /// Optional pre-expanded Public Key storing all `K` unstructured matrices `M_0..M_{K-1}`
-/// in RAM (~1.6 MB on BiVine-KEM-128 v2) to eliminate 100% of XOF expansion during
+/// in RAM (`K * n * n` bytes: about 2.5 MB at level 1) to eliminate 100% of XOF expansion during
 /// high-throughput server/daemon `encaps_expanded` and `decaps_expanded`.
 /// Internal fields are private to prevent key/matrix desynchronization.
 #[must_use]
@@ -712,7 +712,7 @@ fn ct_derive_r_from_seed(params: Params, pk_hash: &[u8; 32], seed: &[u8; ENCAPS_
 }
 
 /// 100% fixed-schedule, branchless 1-shot noise factor derivation `(U, V)` directly from `r`:
-/// `(U, V) = SHAKE256("BiVine2-E" || id || pk_hash || r_bytes)` (`E = U * V^T`, rank `<= r_E`).
+/// `(U, V) = SHAKE256(H(E) || pk_hash || r_bytes)` (header `H` as in `domain`) (`E = U * V^T`, rank `<= r_E`).
 pub(crate) fn ct_derive_e_factors(
     params: Params,
     pk_hash: &[u8; 32],

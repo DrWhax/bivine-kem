@@ -23,9 +23,9 @@ Oracle. The FO-invalid ciphertext `C' = sum r_i M_i + U V'^T` decodes to the enc
 and fails the re-encryption check, so the key a faulted decapsulation could wrongly release is
 `ss_accept = H(SS, pk_hash, r, C')`, which `fi_target` knows. A run is critical if it outputs
 `ss_accept` (exit 99), at least 4 bytes of it in place (97, a torn output mux), or, in the
-corrupted-share campaign, returns `Ok` at all (98). Earlier versions used a merely tampered
-ciphertext and compared against the original key; since the shared secret hashes the
-ciphertext, that oracle could not detect an FO bypass.
+corrupted-share campaign, returns `Ok` at all (98). (Comparing a merely tampered ciphertext
+against the original key would not work: the shared secret hashes the ciphertext, so even a full
+FO bypass could not reproduce the original key.)
 
 Outcomes: FAULT_DETECTED (an error was returned), SAFE_REJECT (the unfaulted output),
 OTHER_OUTPUT (a different 32-byte key that matches `ss_accept` in fewer than 4 bytes),

@@ -51,7 +51,7 @@ def run_attack_41():
     #       ker(Y) has w with V*^T (O_R w) = 0 -> E* x = 0 -> C* x = 0 (CONSISTENT with r = 0!!)
     #       -> solve_ok1 = 0xFF, r_hat1 = [0, 0, ..., 0] (HW == 0.0 on ALL K bytes, IDENTICAL every trace!!)
     #   - Even if (D_A, D_b) is fixed to be consistent (closing solve_ok1), unmasked r_hat1 = 0 vs
-    #     random r_dummy STILL leaks 100%-SNR across 2 traces at FO Pass 2 / SHAKE256("BiVine2-E")!
+    #     random r_dummy STILL leaks 100%-SNR across 2 traces at FO Pass 2 / SHAKE256(H(BiVine3/E))!
     o, K = 4, 8
     n, v = 3 * o, 2 * o
     SL = [[rng.randrange(q) for _ in range(o)] for _ in range(v)]
@@ -129,7 +129,7 @@ def run_attack_41():
     print(f"       HIT gives solve_ok1=0xFF & r_hat1=0x00..00 (HW=0, 100% SNR!) -> RECOVERED 100% OF (O_L, O_R) in {traces} traces!")
     print("  [41B Root Cause & Fix]:")
     print("       1) Immediate fix: make dummy (D_A, D_b) CONSISTENT (D_b = D_A * r_dummy) so solve_ok1 is ALWAYS 0xFF.")
-    print("       2) Fundamental FO limit: unmasking r_hat1 before SHAKE256('BiVine2-E') still distinguishes deterministic")
+    print("       2) Fundamental FO limit: unmasking r_hat1 before SHAKE256(H(BiVine3/E)) still distinguishes deterministic")
     print("          r_hat1=0 (HIT) vs random r_dummy (MISS) across 2 traces unless FO Pass 2 + Keccak are also masked!")
 
 
@@ -204,9 +204,9 @@ def run_attack_42():
     # 42B: Hardened BiVine-KEM-128 / 192 / 256 bounds under O(M)-mem (2*M) vs unbounded-RAM (1*M)!
     print("  [42B Hardened L1/L3/L5 Bounds] (Double-KKM + Asymmetric Block-Wiedemann):")
     for name, o, n, K, rE in [
-        ("BiVine-KEM-128", 62, 186, 124, 38),
-        ("BiVine-KEM-192", 91, 273, 180, 59),
-        ("BiVine-KEM-256", 120, 360, 240, 80),
+        ("BiVine-KEM-128", 52, 156, 101, 40),
+        ("BiVine-KEM-192", 76, 228, 152, 60),
+        ("BiVine-KEM-256", 102, 306, 202, 82),
     ]:
         c_wied, c_gemm, c_std, _ = double_kkm_support_minors_cost(n, n, K, rE, 251, max_b=8)
         c_2m = c_wied - math.log2(3.0 / 2.0)  # O(M) memory: 2*M SpMVs
@@ -393,7 +393,7 @@ def run_attack_44():
     print(f"  [44A Live F_3 Break] o={o}, n={n}, K={K} (|P^5(F_3)|=364):")
     print(f"       BipSS exact (o,o)-bicliques = {len(found_bicliques)} (twin bucket size={twin_sz}) vs Uniform = {uni_bicliques} -> RECOVERED 100% EXACT (O_L, O_R)!!")
     print("  [44B Asymptotic Cost] Finding a twin pair in P^{3o-1}(F_251) requires hitting P(O_R) (density q^{-2o}):")
-    for name, o_p in [("BiVine-KEM-128", 62), ("BiVine-KEM-192", 91), ("BiVine-KEM-256", 120)]:
+    for name, o_p in [("BiVine-KEM-128", 52), ("BiVine-KEM-192", 76), ("BiVine-KEM-256", 102)]:
         cl_bits = 2 * o_p * math.log2(251)
         pq_bits = o_p * math.log2(251)
         print(f"    {name}: classical = {cl_bits:.1f} bits | Grover = {pq_bits:.1f} bits (2x harder than Kipnis-Shamir!)")

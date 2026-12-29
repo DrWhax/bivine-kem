@@ -32,7 +32,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from security_estimator import support_minors_cost  # noqa: E402
 
 # BiVine-KEM-128 (NIST L1) production parameters, used only for the extrapolation summary.
-L1_Q, L1_O, L1_N, L1_K, L1_RE = 251, 62, 186, 124, 38
+L1_Q, L1_O, L1_N, L1_K, L1_RE = 251, 52, 156, 101, 40
 
 
 # =============================================================================

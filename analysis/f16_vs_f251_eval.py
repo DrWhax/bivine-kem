@@ -4,15 +4,17 @@ Scientific Evaluation of Bipartite Unstructured BiVine-KEM over F_16 vs F_251.
 
 Directly searches for the Pareto-optimal (smallest PK) zero-structure bipartite
 F_16 parameter set (r = n/o = 3, K <= v = 2o) meeting the EXACT same conservative
-PQ security and DFR targets as compact v2 BiVine-KEM-128 / 192 / 256 over F_251.
+PQ security and DFR targets as v3 BiVine-KEM-128 / 192 / 256 over F_251
+(DFR <= 2^-(lambda+64), the v3 classical-ROM rule; the security target is each F_251 set's own
+estimate under this script's cost model).
 
 Mathematical result:
   Because Combinatorial Kernel scales as q^{r_E / 2} and Dual-Branch DFR scales as
   q^{-2(o - r_E + 1)}, halving the field bit-width from F_251 (8 bits) to F_16 (4 bits)
   forces every dimension (o, n, r_E) to ~1.7x-2.0x larger:
-    - Public key size K * o^2 * log2(q) scales as ~ 1 / (log2 q)^2 (F_16 is 35%-55% LARGER!)
-    - Ciphertext size n^2 * log2(q) scales as ~ 1 / log2(q) (F_16 is 28%-42% LARGER!)
-    - Matrix work K * n^2 scales as ~ 1 / (log2 q)^3 (F_16 requires ~4x-5x MORE ops!)
+    - Public key size K * o^2 * log2(q) scales as ~ 1 / (log2 q)^2 (F_16: 14%-18% larger)
+    - Ciphertext size n^2 * log2(q) scales as ~ 1 / log2(q) (F_16: 37%-39% larger)
+    - Matrix work K * n^2 scales as ~ 1 / (log2 q)^3 (F_16: 2.3x-2.4x more operations)
   Therefore F_251 strictly dominates F_16 across ALL NIST security levels.
 """
 
@@ -111,25 +113,25 @@ def optimize_f16(label: str, target_pq: float, target_dfr: float, o_range):
 
 
 def main():
-    f251_l1 = evaluate("F_251 (v2 L1)", 251, 62, 124, 38)
-    f251_l3 = evaluate("F_251 (v2 L3)", 251, 91, 180, 59)
-    f251_l5 = evaluate("F_251 (v2 L5)", 251, 120, 240, 80)
+    f251_l1 = evaluate("F_251 (v3 L1)", 251, 52, 101, 40)
+    f251_l3 = evaluate("F_251 (v3 L3)", 251, 76, 152, 60)
+    f251_l5 = evaluate("F_251 (v3 L5)", 251, 102, 202, 82)
 
-    # DFR targets make the QROM term 4q*sqrt(DFR) at q = 2^64 at most 2^-lambda.
+    # DFR targets: the v3 rule DFR <= 2^-(lambda + 64).
     # Security targets: the F_251 set's own estimate under this script's cost model.
     t1, t3, t5 = (math.floor(r["min_q"] * 10) / 10 for r in (f251_l1, f251_l3, f251_l5))
-    f16_l1 = optimize_f16("F_16  (opt L1)", t1, 388.0, range(90, 220, 2))
-    f16_l3 = optimize_f16("F_16  (opt L3)", t3, 516.0, range(130, 280, 2))
-    f16_l5 = optimize_f16("F_16  (opt L5)", t5, 644.0, range(170, 340, 2))
+    f16_l1 = optimize_f16("F_16  (opt L1)", t1, 192.0, range(40, 220, 2))
+    f16_l3 = optimize_f16("F_16  (opt L3)", t3, 256.0, range(60, 280, 2))
+    f16_l5 = optimize_f16("F_16  (opt L5)", t5, 320.0, range(80, 340, 2))
 
     pairs = [
-        (f"NIST L1 (target >= {t1} bits PQ, DFR <= 2^-388)", f251_l1, f16_l1),
-        (f"NIST L3 (target >= {t3} bits PQ, DFR <= 2^-516)", f251_l3, f16_l3),
-        (f"NIST L5 (target >= {t5} bits PQ, DFR <= 2^-644)", f251_l5, f16_l5),
+        (f"NIST L1 (target >= {t1} bits PQ, DFR <= 2^-192)", f251_l1, f16_l1),
+        (f"NIST L3 (target >= {t3} bits PQ, DFR <= 2^-256)", f251_l3, f16_l3),
+        (f"NIST L5 (target >= {t5} bits PQ, DFR <= 2^-320)", f251_l5, f16_l5),
     ]
 
     print("=" * 120)
-    print("Pareto-Optimal Field Evaluation: Packed F_16 (4 bits/elem) vs Compact v2 F_251 (8 bits/elem)")
+    print("Pareto-Optimal Field Evaluation: Packed F_16 (4 bits/elem) vs v3 F_251 (8 bits/elem)")
     print("=" * 120)
     for title, r251, r16 in pairs:
         print(f"\n--- {title} ---")

@@ -50,9 +50,9 @@ from security_estimator import double_kkm_support_minors_cost, support_minors_co
 
 
 TIERS = [
-    ("BiVine-KEM-128", 62, 186, 124, 38, 128),
-    ("BiVine-KEM-192", 91, 273, 180, 59, 192),
-    ("BiVine-KEM-256", 120, 360, 240, 80, 256),
+    ("BiVine-KEM-128", 52, 156, 101, 40, 128),
+    ("BiVine-KEM-192", 76, 228, 152, 60, 192),
+    ("BiVine-KEM-256", 102, 306, 202, 82, 256),
 ]
 Q = 251
 BL_SHIFT = math.log2(3.0 / 2.0)

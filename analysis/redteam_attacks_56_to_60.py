@@ -109,7 +109,7 @@ def min_bipss_corank_codim(o, c):
 
 def run_attack_56():
     print("\n=== ATTACK 56 (Dec-BipSS): Exact Corank-c Codimension Phase Transition at r = 3 ===")
-    for name, o, K in [("Toy (o=10, K=20)", 10, 20), ("BiVine-KEM-128 (o=62, K=124)", 62, 124), ("BiVine-KEM-192 (o=91, K=180)", 91, 180), ("BiVine-KEM-256 (o=120, K=240)", 120, 240)]:
+    for name, o, K in [("Toy (o=10, K=20)", 10, 20), ("BiVine-KEM-128 (o=52, K=101)", 52, 101), ("BiVine-KEM-192 (o=76, K=152)", 76, 152), ("BiVine-KEM-256 (o=102, K=202)", 102, 202)]:
         first_drop = None
         for c in range(1, 3 * o + 1):
             cod_b, cfg = min_bipss_corank_codim(o, c)
@@ -138,9 +138,9 @@ def run_attack_57():
     fp_mul_gates = math.log2(200.0)
     print("  Comparing Ultra-Conservative Field-Ops vs Physical Gate-Count & Mandatory RAM Footprint:")
     for name, n_p, K_p, rE_p, nist_gate_target in [
-        ("BiVine-KEM-128", 186, 124, 38, 143.0),  # NIST L1 AES-128 classical gate equiv ~= 2^143
-        ("BiVine-KEM-192", 273, 180, 59, 207.0), # NIST L3 AES-192 classical gate equiv ~= 2^207
-        ("BiVine-KEM-256", 360, 240, 80, 272.0), # NIST L5 AES-256 classical gate equiv ~= 2^272
+        ("BiVine-KEM-128", 156, 101, 40, 143.0),  # NIST L1 AES-128 classical gate equiv ~= 2^143
+        ("BiVine-KEM-192", 228, 152, 60, 207.0), # NIST L3 AES-192 classical gate equiv ~= 2^207
+        ("BiVine-KEM-256", 306, 202, 82, 272.0), # NIST L5 AES-256 classical gate equiv ~= 2^272
     ]:
         cw, c_gemm, cs, info = double_kkm_support_minors_cost(n_p, n_p, K_p, rE_p, 251, max_b=8)
         b_opt, _np_eff, _t_u, _kp, logm = info
@@ -172,9 +172,9 @@ def run_attack_58():
     bl_shift = math.log2(3.0 / 2.0)
 
     for name, n_p, K_p, rE_p in [
-        ("BiVine-KEM-128", 186, 124, 38),
-        ("BiVine-KEM-192", 273, 180, 59),
-        ("BiVine-KEM-256", 360, 240, 80),
+        ("BiVine-KEM-128", 156, 101, 40),
+        ("BiVine-KEM-192", 228, 152, 60),
+        ("BiVine-KEM-256", 306, 202, 82),
     ]:
         cw0, _, cs0, info0 = double_kkm_support_minors_cost(n_p, n_p, K_p, rE_p, 251, max_b=8)
         base_bl = cw0 - bl_shift
@@ -222,14 +222,14 @@ def run_attack_59():
     print("\n=== ATTACK 59 (FO / Protocol): Multi-User QROM FO Tightness & Malicious-PK Binding Audit ===")
     # Using Lean Theorem 70 (`qrom_fo_ind_cca2_dual_o2h_sharp`):
     #   Adv_CCA2 <= 2*q_H*sqrt(DFR) + 2*q_H*sqrt(Adv_OW)
-    # With pk_hash bound into EVERY XOF (BiVine2-R, BiVine2-E, BiVine2-SS, BiVine2-REJ, BiVine-DEM, BiVine-MAC),
+    # With pk_hash bound into EVERY XOF (BiVine3/R, BiVine3/E, BiVine3/SS, BiVine3/REJ, BiVine3/DEM, BiVine3/MAC),
     # multi-user (U = 2^32 users) DFR term scales as 2*q_H*sqrt(DFR) (NO U factor on salted O2H!),
     # while worst-case multi-target OW degrades by at most sqrt(U) = 2^16 on Grover search (0 on algebraic MinRank!).
     q_h = 64.0  # log2(q_H = 2^64)
     for name, o_p, rE_p, dfr_log2 in [
-        ("BiVine-KEM-128", 62, 38, -398.6),
-        ("BiVine-KEM-192", 91, 59, -526.1),
-        ("BiVine-KEM-256", 120, 80, -653.7),
+        ("BiVine-KEM-128", 52, 40, -207.2),
+        ("BiVine-KEM-192", 76, 60, -271.0),
+        ("BiVine-KEM-256", 102, 82, -334.8),
     ]:
         # DFR contribution in sharp factor-2 O2H: log2(2 * q_H * sqrt(DFR)) = 1 + q_H + 0.5*dfr_log2
         dfr_o2h_log2 = 1.0 + q_h + 0.5 * dfr_log2

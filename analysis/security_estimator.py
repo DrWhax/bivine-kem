@@ -74,7 +74,7 @@ class ParamSet:
 
     @property
     def ct_bytes(self) -> int:
-        # Pure single-matrix ciphertext C (v2: r is the message directly, no separate mask d)
+        # Pure single-matrix ciphertext C (r is encapsulated directly, no separate mask d)
         if self.mode == "bipartite":
             c_elems = self.n * self.n
         elif self.mode == "symmetric":

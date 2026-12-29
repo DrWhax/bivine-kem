@@ -20,20 +20,20 @@ Deep Research Analysis of the Two Open Theoretical Problems for BiVine-KEM:
           |aux| >= (K o^2 - 2 o v) * log2(q) bits (even for unbounded KeyGen!),
           and |aux| >= K o^2 * log2(q) bits for pk_seed-independent (O_L, O_R).
         Compares the floors with the actual Petzoldt-compressed public keys of the current
-        parameter sets (BiVine-KEM-128: 476,689 B = 465.5 KB).
+        parameter sets (BiVine-KEM-128: 273,137 B = 266.7 KB).
     2B. Exact Pareto Frontier Search over ALL unstructured parameters (q, o, n >= 3o, K <= v, r_E)
         subject to ALL known attacks (Support-Minors b=1..5 + hybrid, Multi-Row Annihilator
         Rank-Drop for K < v, Combinatorial Kernel, Kipnis-Shamir, Bipartite Wedge/Schur,
         2-Vec Rectangular MinRank) >= 128 bits PQ, run twice:
           (a) the original search: DFR <= 2^{-128}, gap o - r_E >= max(7, ceil(64/log2 q)),
-              o step 2, K step 4 (reproduces the earlier 155.5 KB / 169.5 KB result);
-          (b) the current design rule: QROM term 4 q_H sqrt(DFR) <= 2^{-128} at q_H = 2^64,
-              i.e. DFR <= 2^{-388}, on the original grid and on a fine grid (o, K step 1).
+              o step 2, K step 4;
+          (b) the v3 DFR rule DFR <= 2^{-(lambda + 64)} = 2^{-192}, on the original grid and on a
+              fine grid (o, K step 1).
 
 Current parameter sets (q = 251, n = 3o, v = 2o):
-  BiVine-KEM-128: o=62,  n=186, K=124, r_E=38  (DFR < 2^-398.6)
-  BiVine-KEM-192: o=91,  n=273, K=180, r_E=59  (DFR < 2^-526.1)
-  BiVine-KEM-256: o=120, n=360, K=240, r_E=80  (DFR < 2^-653.7)
+  BiVine-KEM-128: o=52,  n=156, K=101, r_E=40  (DFR < 2^-207.2)
+  BiVine-KEM-192: o=76,  n=228, K=152, r_E=60  (DFR < 2^-271.0)
+  BiVine-KEM-256: o=102, n=306, K=202, r_E=82  (DFR < 2^-334.8)
 """
 
 from __future__ import annotations
@@ -53,9 +53,9 @@ from security_estimator import (
 
 # Current production parameter sets: (name, o, n, K, q, r_E)
 PRODUCTION_SETS = [
-    ("BiVine-KEM-128", 62, 186, 124, 251, 38),
-    ("BiVine-KEM-192", 91, 273, 180, 251, 59),
-    ("BiVine-KEM-256", 120, 360, 240, 251, 80),
+    ("BiVine-KEM-128", 52, 156, 101, 251, 40),
+    ("BiVine-KEM-192", 76, 228, 152, 251, 60),
+    ("BiVine-KEM-256", 102, 306, 202, 251, 82),
 ]
 
 
@@ -362,11 +362,11 @@ def run_part2_compression():
     pareto_search(dfr_min=128.0, q_list=[31, 61, 127, 251], gap_rule="original",
                   o_step=2, k_step=4, o_max=110)
 
-    print("\n  (b1) QROM design rule DFR <= 2^-388 (4 q_H sqrt(DFR) <= 2^-128 at q_H = 2^64), original grid (o step 2, K step 4):")
+    print("\n  (b1) v3 DFR rule DFR <= 2^-192 (lambda + 64 at level 1), original grid (o step 2, K step 4):")
     pareto_search(dfr_min=DFR_MIN_L1, q_list=[31, 61, 127, 251], gap_rule="dfr",
                   o_step=2, k_step=4, o_max=200)
 
-    print("\n  (b2) QROM design rule DFR <= 2^-388, fine grid (o step 1, K step 1), incl. larger primes q:")
+    print("\n  (b2) v3 DFR rule DFR <= 2^-192, fine grid (o step 1, K step 1), incl. larger primes q:")
     pareto_search(dfr_min=DFR_MIN_L1, q_list=[31, 61, 127, 251, 509, 1021, 2039, 4093], gap_rule="dfr",
                   o_step=1, k_step=1, o_max=200)
 
@@ -387,7 +387,7 @@ def run_part2_compression():
     p0 = ParamSet("core", 1, q, o, n, k0, r_e)
     print(f"\n[2C] K-Sweep at Fixed {name} Core (q={q}, o={o}, n={n}, rE={r_e}, DFR < 2^-{p0.dfr_log2:.1f}):")
     print(f"     (Shows how much PK shrinks by reducing K < v={v} before Support-Minors / Annihilator hit!)")
-    for k in [122, 120, 112, 104, 96, 88, 80, 72, 64]:
+    for k in [100, 96, 92, 88, 84, 80, 72, 64]:
         p = ParamSet(f"K={k}", 1, q, o, n, k, r_e)
         pk_kb = (33 + k * o * o) / 1024.0
         sm_b, _, sm_info = support_minors_cost(n, n, k, r_e, q, quantum=True, max_b=4)
@@ -400,9 +400,8 @@ def run_part2_compression():
         )
 
 
-# QROM design rule at level 1: 4 * q_H * sqrt(DFR) <= 2^-128 with q_H = 2^64
-#   <=> DFR <= 2^-(2*128 + 2*(64 + 2)) = 2^-388.
-DFR_MIN_L1 = 2 * 128 + 2 * (64 + 2)
+# v3 DFR rule at level 1: DFR <= 2^-(lambda + 64) = 2^-192.
+DFR_MIN_L1 = 128 + 64
 
 
 def min_gap_for_dfr(q: int, dfr_min: float) -> int:

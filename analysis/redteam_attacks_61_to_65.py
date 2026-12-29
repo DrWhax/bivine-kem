@@ -129,9 +129,9 @@ def run_attack_62():
     # Stacking s vectors y_1..y_s in O_L (normalized to [s_j; e_j]) gives an (s*K) x n matrix
     # of rank <= v = 2o, linear in N_var = s*v unknowns! (Transpose: n x (s*K), rank v, N_var = s*v)
     for name, o_p, n_p, K_p in [
-        ("BiVine-KEM-128", 62, 186, 124),
-        ("BiVine-KEM-192", 91, 273, 180),
-        ("BiVine-KEM-256", 120, 360, 240),
+        ("BiVine-KEM-128", 52, 156, 101),
+        ("BiVine-KEM-192", 76, 228, 152),
+        ("BiVine-KEM-256", 102, 306, 202),
     ]:
         v_p = n_p - o_p
         best_s = (1e9, 0, 0)
@@ -198,7 +198,7 @@ def run_attack_63():
     print(f"  Single `Fp::from_u64` (2^64 mod 251 = {rem}): exact TV = 2^{log2_tv1:.2f} | max |DFT(t)| = 2^{log2_dft1:.2f}")
     # Under product U_{i,l} * V_{j,l} mod 251: multiplicative bias <= (q-1)*max_dft^2? Actually exact convolution on F_251*:
     # Even conservatively bounding product DFT by max_dft^2, summing r_E independent products raises DFT to (max_dft^2)^{r_E}!
-    for name, K_p, rE_p in [("BiVine-KEM-128", 124, 38), ("BiVine-KEM-192", 180, 59), ("BiVine-KEM-256", 240, 80)]:
+    for name, K_p, rE_p in [("BiVine-KEM-128", 101, 40), ("BiVine-KEM-192", 152, 60), ("BiVine-KEM-256", 202, 82)]:
         log2_sum_r = K_p * log2_dft1
         log2_e_entry = (2 * rE_p) * log2_dft1
         print(
@@ -314,7 +314,7 @@ def run_attack_65():
         else:
             assert rk_sec == v and rk_rnd == v + 1
 
-    print("  Production check: L1 (K=124 <= v=124), L3 (K=180 <= v=182), L5 (K=240 <= v=240) ALL satisfy K <= v!")
+    print("  Production check: L1 (K=101 <= v=104), L3 (K=152 <= v=152), L5 (K=202 <= v=204) ALL satisfy K <= v!")
 
 
 def main():

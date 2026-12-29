@@ -148,7 +148,7 @@ struct FaultHooks {
     disable_branch: u8,
 }
 
-/// Per-call mask seed `SHAKE256("BiVine2-MASK-CALL-SEED" || id || LE64(counter) || entropy)`.
+/// Per-call mask seed `SHAKE256(H(MASK_CALL_SEED) || LE64(counter) || entropy)`.
 fn call_seed_for(params_id: u8, counter: u64, fresh_entropy: &[u8; 32]) -> [u8; 32] {
     domain::shake256_32(domain::MASK_CALL_SEED, params_id, &[&counter.to_le_bytes(), fresh_entropy],
     )
@@ -3878,7 +3878,7 @@ fn decaps_masked_dfa_inner(
         r_inf[2][i] = share_barrier_u8(r_sel[2][i] ^ psel[2][i & 31] ^ cfi_delta[2][i & 31] ^ not_any_m[2]);
     }
 
-    // 3-share masked `SHAKE256("BiVine2-SS" || id || pk_hash || r_infected || c_bytes)`
+    // 3-share masked `SHAKE256(H(SS) || pk_hash || r_infected || c_bytes)`
     let mut ss_ok = {
         let mut xof = MaskedShake256::new(&mut mask_rng);
         xof.update_public(domain::Header::new(domain::SS, params.id).as_bytes(), &mut mask_rng);
@@ -4524,7 +4524,7 @@ mod tests {
     /// Regression for the single-fault FO bypass in `verify_one_masked3`: skipping the
     /// `D = U' V'^T - E_hat` share loop used to leave `D` identically zero, so all three FO
     /// encodings, the lane counters, the CFI tag, and both muxes agreed on "accept" and
-    /// `decaps_masked_dfa` returned `SHAKE256("BiVine2-SS" || id || pk_hash || r || C')` for a
+    /// `decaps_masked_dfa` returned `SHAKE256(H(SS) || pk_hash || r || C')` for a
     /// crafted `C' = sum r_i M_i + E2` (E2 not derived from r): an attacker-verifiable decryption
     /// oracle. `D` now starts at a non-zero sentinel and its loop count is bound into the lane
     /// syndrome and the CFI tag, so the fault must abort.
@@ -4715,7 +4715,7 @@ mod tests {
     #[test]
     fn test_masked_shake256_3share_matches_fips202() {
         let mut rng = MaskRng::new(0, &[0x33u8; 32]);
-        let pub_prefix = b"BiVine2-E-3SHARE-DOMAIN";
+        let pub_prefix = b"BiVine3/E-3SHARE-DOMAIN";
         let secret: Vec<u8> = (0..211u16).map(|i| (i % 251) as u8).collect();
         let pub_suffix: Vec<u8> = (0..300u16).map(|i| ((i * 37) & 0xFF) as u8).collect();
 

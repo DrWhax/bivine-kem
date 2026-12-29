@@ -12,6 +12,7 @@
 use std::time::Instant;
 
 use bivine_kem::field::Fp;
+use bivine_kem::params::Params;
 use bivine_kem::simd::ct_row_elim;
 use bivine_kem::xof::Shake256;
 
@@ -193,6 +194,24 @@ fn plucker_relations(n_prime: usize, r: usize, minors: &[Vec<usize>]) -> Vec<Vec
 
 /// Compare Standard Support-Minors b=1 (bi-deg (1,1)), Standard Support-Minors b=2 (bi-deg (2,1)),
 /// and Plucker-Augmented Support-Minors in Bi-Degree (1, 2) (linear in y, quadratic in minors c_I)!
+/// First column count n' at which the degree-b = 2 Support-Minors system (no variable guessing)
+/// meets the rank condition of `support_minors_cost` in `analysis/security_estimator.py`:
+/// `raw >= M_b` and `A_b = t_1 - t_2 >= M_b` with `t_2 <= t_1`. Every quantity is divided by
+/// `C(n', r)`, so the binomials never overflow.
+fn sm_b2_first_np(m: usize, n: usize, k: usize, r: usize) -> usize {
+    let (m, kf, rf) = (m as f64, k as f64, r as f64);
+    let m_b = kf * (kf + 1.0) / 2.0; // C(K+1, 2)
+    for np in r + 2..=n {
+        let d = (np - r) as f64;
+        let t1 = m * kf * d / (rf + 1.0); // m * K * C(n', r+1)
+        let t2 = d * (d - 1.0) / ((rf + 1.0) * (rf + 2.0)) * m * (m + 1.0) / 2.0; // C(m+1, 2) * C(n', r+2)
+        if t1 >= m_b && t2 <= t1 && t1 - t2 >= m_b {
+            return np;
+        }
+    }
+    n
+}
+
 fn test_plucker_bidegree_12(o: usize, n: usize, k: usize, r_e: usize, np: usize, label: &str) {
     let inst = gen_bivine(o, n, k, r_e, label.as_bytes());
     let kh = k + 1;
@@ -335,11 +354,9 @@ fn main() {
 
     println!("\n[5B] Asymptotic Analysis of Plucker Bi-Degree (1,2) & Bilateral Cauchy-Binet det(E[I,J]) = d_I * c_J on BiVine-128/192/256:");
     println!("------------------------------------------------------------------------------------------------------------------------");
-    for &(name, k, r_e, np_b2) in &[
-        ("BiVine-KEM-128", 124usize, 38usize,  59usize),
-        ("BiVine-KEM-192", 180,      59,       92),
-        ("BiVine-KEM-256", 240,      80,      126),
-    ] {
+    for p in [Params::BIVINE_128, Params::BIVINE_192, Params::BIVINE_256] {
+        let (name, k, r_e) = (p.name, p.k, p.r_e);
+        let np_b2 = sm_b2_first_np(p.n, p.n, k, r_e);
         // Compute log2 of C(np, rE)
         let mut log_c = 0.0f64;
         for i in 0..r_e {
@@ -356,7 +373,7 @@ fn main() {
             log_cb += ((k + r_e - i) as f64 / (i + 1) as f64).log2();
         }
         println!(
-            "  {name:<14} | Std b=2 (2,1) log2(cols)={log_cols_21:5.1} | Plucker (1,2) log2(cols)={log_cols_12:5.1} (WORSE by +{:.1}b!) | Cauchy-Binet deg-rE log2(mon)={log_cb:5.1}",
+            "  {name:<14} | n'={np_b2:3} | Std b=2 (2,1) log2(cols)={log_cols_21:5.1} | Plucker (1,2) log2(cols)={log_cols_12:5.1} (WORSE by +{:.1}b!) | Cauchy-Binet deg-rE log2(mon)={log_cb:5.1}",
             log_cols_12 - log_cols_21
         );
     }
@@ -364,16 +381,12 @@ fn main() {
     println!("\n[5C] Partial-Key Leakage Resilience (How many leaked O_L vectors collapse O_R via linear algebra?)");
     println!("------------------------------------------------------------------------------------------------------------------------");
     // If an attacker learns d_L basis vectors of O_L (from side-channel/cold-boot),
-    // the linear system O_L_known^T * M_i * y = 0 gives (K * d_L) linear equations in n = 3o unknowns y in O_R!
-    // Since K = 2o = v, EVEN A SINGLE LEAKED VECTOR u in O_L (d_L = 1) gives K = 2o linear equations
-    // u^T M_i y = 0 in n = 3o unknowns -> right nullspace IS THE ENTIRE o-DIMENSIONAL SUBSPACE O_R!!
-    // And once O_R is known, O_L = ker([M_i O_R]^T) recovers ALL of O_L instantaneously!
-    for &(name, o, n, k) in &[
-        ("BiVine-Toy",      10usize,  30usize,  20usize),
-        ("BiVine-KEM-128",  62,      186,      124),
-        ("BiVine-KEM-192",  91,      273,      180),
-        ("BiVine-KEM-256", 120,      360,      240),
-    ] {
+    // the linear system O_L_known^T * M_i * y = 0 gives (K * d_L) linear equations in n = 3o unknowns y in O_R.
+    // Even a single leaked vector u in O_L (d_L = 1) gives K linear equations u^T M_i y = 0 in n unknowns,
+    // whose solution space has dimension n - K >= o and contains the whole o-dimensional O_R.
+    // Once O_R is known, O_L = ker([M_i O_R]^T) recovers all of O_L.
+    for p in [Params::TOY, Params::BIVINE_128, Params::BIVINE_192, Params::BIVINE_256] {
+        let (name, o, n, k) = (p.name, p.o, p.n, p.k);
         let ker_dim = n - k;
         println!(
             "  {name:<14} | o={o:3} n={n:3} K={k:3} | 1 leaked vector in O_L -> {k} linear eqs in {n} vars -> {ker_dim}-dim kernel (excess {}) containing full O_R!",

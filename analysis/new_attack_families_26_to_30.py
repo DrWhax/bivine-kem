@@ -253,9 +253,9 @@ def run_attack_27():
     # 27B: Asymptotic bi-graded Hilbert XL complexity on BiVine-KEM-128 / 192 / 256!
     print("  [27B Bi-Graded Hilbert XL] tr(D_s^T U V^T) = c_s across submatrix m' x n':")
     for name, n_p, K_p, rE_p in [
-        ("BiVine-KEM-128", 186, 124, 38),
-        ("BiVine-KEM-192", 273, 180, 59),
-        ("BiVine-KEM-256", 360, 240, 80),
+        ("BiVine-KEM-128", 156, 101, 40),
+        ("BiVine-KEM-192", 228, 152, 60),
+        ("BiVine-KEM-256", 306, 202, 82),
     ]:
         # Optimal overdetermined submatrix: m' = n_p, n' = n_p -> n_u = (n-rE)*rE, n_v = n*rE, m = n^2 - K
         # Note: even at bi-deg (1,1), monomials = (n_u+1)*(n_v+1) >> m; check degree via bihomog_hilbert_dreg!
@@ -519,7 +519,7 @@ def run_attack_30():
 
     # 30B: Offline Failure-Boosting Immunity Proof for FO-hardened BiVine-KEM
     print("  [30B BiVine-KEM Offline Failure-Boosting Audit] (ct_derive_e_factors via SHAKE256):")
-    for name, n_p, rE_p in [("BiVine-KEM-128", 186, 38), ("BiVine-KEM-192", 273, 59), ("BiVine-KEM-256", 360, 80)]:
+    for name, n_p, rE_p in [("BiVine-KEM-128", 156, 40), ("BiVine-KEM-192", 228, 60), ("BiVine-KEM-256", 306, 82)]:
         rank_drop_bits = (n_p - rE_p + 1) * math.log2(q)
         print(
             f"    {name}: All rank-{rE_p} E have IDENTICAL DFR (GL_n transitivity); "

@@ -90,7 +90,7 @@ The parameter sets are the smallest public keys (searched over $o$, $K$ and $r_E
 
 The rule does not use the generic QROM bound $4q\sqrt{\mathrm{DFR}}$. At $q = 2^{64}$ queries that term would need $\mathrm{DFR} \le 2^{-388}$ for $\lambda = 128$, which would almost double the public key while protecting against a proof artifact rather than a known attack. The QROM statement in [paper/proofs/qrom_fo_and_s2d.md](paper/proofs/qrom_fo_and_s2d.md) still holds; it only gives a weaker concrete bound at these parameters.
 
-`python3 analysis/security_estimator.py` checks both conditions for each production set and exits with an error if one fails. `python3 analysis/param_search.py` repeats the search, and also prints the smallest keys under a 5- or 15-bit margin and under the ML-KEM-like and v2 DFR rules.
+`python3 analysis/security_estimator.py` checks both conditions for each production set and exits with an error if one fails. `python3 analysis/param_search.py` repeats the search, and also prints the smallest keys under a 5- or 15-bit margin and under the ML-KEM-like DFR rule and the QROM rule $4q\sqrt{\mathrm{DFR}} \le 2^{-\lambda}$.
 
 ---
 

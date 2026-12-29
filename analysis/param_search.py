@@ -7,7 +7,7 @@ row-annihilator drop, minus log2(3), or any cheaper modeled attack. Prints one t
 
   - ML-KEM-like DFR (gaps 8 / 10 / 10)
   - classical-ROM rule q * DFR <= 2^-lambda at q = 2^64 (gaps 12 / 16 / 20): the v3 sets, margin +10
-  - v2 rule 4q * sqrt(DFR) <= 2^-lambda (gaps 24 / 32 / 40)
+  - QROM rule 4q * sqrt(DFR) <= 2^-lambda (gaps 24 / 32 / 40)
 
 Paper Section 4.1 and SPEC.md Section 2.3 quote its output. It uses every core and takes
 minutes to tens of minutes (37 min on a loaded 15-core M5 Pro); K is found by binary search,
@@ -57,7 +57,7 @@ if __name__ == "__main__":
     # gap rules: (label, {lam: gap})
     rules = [("ML-KEM-like DFR", {128: 8, 192: 10, 256: 10}),
              ("classical-ROM q*DFR<=2^-lam @2^64", {128: 12, 192: 16, 256: 20}),
-             ("v2 QROM 4q*sqrt(DFR)", {128: 24, 192: 32, 256: 40})]
+             ("QROM 4q*sqrt(DFR)", {128: 24, 192: 32, 256: 40})]
     for label, gaps in rules:
         for margin in (5, 10, 15):
             row = []

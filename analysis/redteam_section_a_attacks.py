@@ -40,9 +40,9 @@ from security_estimator import (  # noqa: E402
 )
 
 TIERS = [
-    ("BiVine-KEM-128", 186, 124, 38, 128),
-    ("BiVine-KEM-192", 273, 180, 59, 192),
-    ("BiVine-KEM-256", 360, 240, 80, 256),
+    ("BiVine-KEM-128", 156, 101, 40, 128),
+    ("BiVine-KEM-192", 228, 152, 60, 192),
+    ("BiVine-KEM-256", 306, 202, 82, 256),
 ]
 Q = 251
 BL_SHIFT = math.log2(3.0 / 2.0)
