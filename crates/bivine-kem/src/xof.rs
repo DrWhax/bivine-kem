@@ -287,7 +287,9 @@ impl Drop for Shake256x2 {
     }
 }
 
-#[cfg(target_arch = "aarch64")]
+// Reachable only with runtime detection (std) or a compile-time sha3 baseline: on generic
+// aarch64-linux without std it would be dead code.
+#[cfg(all(target_arch = "aarch64", any(feature = "std", target_feature = "sha3")))]
 #[target_feature(enable = "sha3")]
 unsafe fn keccak_f1600x2_sha3(s0: &mut [u64; 25], s1: &mut [u64; 25]) {
     use core::arch::aarch64::*;
