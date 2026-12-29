@@ -12,14 +12,16 @@
 //! decapsulation steps, of the constant-time Gauss–Jordan nullspace / unique-solve kernels and
 //! of the fault-checked FO accept/reject decision of `decaps_core`. `gf256` adds constant-time
 //! `GF(2^8)` (AES polynomial `0x11B`) addition, multiplication, inversion, row elimination and
-//! 2-/3-share ISW multiplication for the binary-field evaluation (43 verified functions in
-//! total).
+//! 2-/3-share ISW multiplication for the binary-field evaluation, and `gf256_gauss_jordan` the
+//! constant-time nullspace / unique-solve kernels over `GF(2^8)` with the refinement proofs of
+//! `gauss_jordan_refinement` carried over (45 verified functions in total).
 
 #![allow(clippy::too_many_arguments)]
 
 pub mod decaps_refinement;
 pub mod gauss_jordan_refinement;
 pub mod gf256;
+pub mod gf256_gauss_jordan;
 pub use decaps_refinement::{
     ct_decaps_fo_finalize_verified, ct_decaps_masked3_select_ss_verified, ct_dot_slice_verified,
     ct_eq_slice_verified, ct_project_y_verified, ct_select_slice_verified, fold16_mod250_verified,
@@ -32,6 +34,7 @@ pub use gf256::{
     gf_add_verified, gf_inv_verified, gf_isw_mul_verified, gf_isw_mul3_verified,
     gf_isw_refresh_verified, gf_mul_verified, gf_row_elim_verified, gf_xtime_verified,
 };
+pub use gf256_gauss_jordan::{gf_ct_right_nullspace_fixed_verified, gf_ct_solve_unique_verified};
 
 inlean::lean!(r#"
 /-- Constant-time canonical F_251 addition matching `bivine_kem::field::Fp::add`. -/

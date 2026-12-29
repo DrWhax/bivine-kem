@@ -2,7 +2,7 @@
 //! binary-field BiVine-KEM: `GF(2^8) = F_2[x] / (x^8 + x^4 + x^3 + x + 1)` (AES polynomial
 //! `0x11B`), a byte holding the polynomial whose `x^i` coefficient is bit `i`.
 //!
-//! Eight exported functions (43 verified functions in this crate in total), all constant time:
+//! Eight exported functions (45 verified functions in this crate in total), all constant time:
 //! no table, no secret-dependent branch or index.
 //!
 //! * [`gf_add_verified`]: addition (= subtraction), XOR.

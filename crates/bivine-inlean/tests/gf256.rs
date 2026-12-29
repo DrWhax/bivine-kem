@@ -4,8 +4,9 @@
 //! (`0x11B`). The reference branches on its inputs; it is a test oracle, not constant time.
 
 use bivine_inlean::{
-    gf_add_verified, gf_inv_verified, gf_isw_mul_verified, gf_isw_mul3_verified,
-    gf_isw_refresh_verified, gf_mul_verified, gf_row_elim_verified, gf_xtime_verified,
+    gf_add_verified, gf_ct_right_nullspace_fixed_verified, gf_ct_solve_unique_verified,
+    gf_inv_verified, gf_isw_mul_verified, gf_isw_mul3_verified, gf_isw_refresh_verified,
+    gf_mul_verified, gf_row_elim_verified, gf_xtime_verified,
 };
 
 const POLY: u16 = 0x11B;
@@ -34,6 +35,137 @@ fn reduce_ref(mut p: u16) -> u8 {
 
 fn mul_ref(a: u8, b: u8) -> u8 {
     reduce_ref(clmul_ref(a, b))
+}
+
+/// Inverse by exhaustive search (`0 -> 0`).
+fn inv_ref(a: u8) -> u8 {
+    (1..=255u8).find(|&b| mul_ref(a, b) == 1).unwrap_or(0)
+}
+
+fn dot_ref(row: &[u8], w: &[u8]) -> u8 {
+    row.iter()
+        .zip(w)
+        .fold(0, |acc, (&x, &y)| acc ^ mul_ref(x, y))
+}
+
+/// Rank of a row-major `rows x cols` matrix by plain Gaussian elimination.
+fn rank_ref(a: &[u8], rows: usize, cols: usize) -> usize {
+    let mut m = a.to_vec();
+    let mut r = 0;
+    for c in 0..cols {
+        let Some(p) = (r..rows).find(|&i| m[i * cols + c] != 0) else {
+            continue;
+        };
+        for j in 0..cols {
+            m.swap(r * cols + j, p * cols + j);
+        }
+        let inv = inv_ref(m[r * cols + c]);
+        for j in 0..cols {
+            m[r * cols + j] = mul_ref(m[r * cols + j], inv);
+        }
+        for i in 0..rows {
+            let f = m[i * cols + c];
+            if i != r && f != 0 {
+                for j in 0..cols {
+                    m[i * cols + j] ^= mul_ref(f, m[r * cols + j]);
+                }
+            }
+        }
+        r += 1;
+    }
+    r
+}
+
+/// Reference for `ct_right_nullspace_fixed` (branching): RREF taking as pivot of column `c` the
+/// first unused row with a nonzero entry, rows left in place; then one vector per free column
+/// `fc` (`1` at `fc`, the pivot rows' entries in column `fc` at the pivot columns, `-x = x`),
+/// placed into the first `t` slots.
+fn nullspace_ref(a: &[u8], rows: usize, cols: usize, t: usize) -> (Vec<Vec<u8>>, u8) {
+    let mut m = a.to_vec();
+    let mut row_used = vec![false; rows];
+    let mut piv_row: Vec<Option<usize>> = vec![None; cols];
+    for c in 0..cols {
+        let Some(p) = (0..rows).find(|&i| !row_used[i] && m[i * cols + c] != 0) else {
+            continue;
+        };
+        row_used[p] = true;
+        piv_row[c] = Some(p);
+        let inv = inv_ref(m[p * cols + c]);
+        for j in 0..cols {
+            m[p * cols + j] = mul_ref(m[p * cols + j], inv);
+        }
+        for i in 0..rows {
+            if i != p {
+                let f = m[i * cols + c];
+                for j in 0..cols {
+                    m[i * cols + j] ^= mul_ref(f, m[p * cols + j]);
+                }
+            }
+        }
+    }
+    let mut out = vec![vec![0u8; cols]; t];
+    let mut filled = 0;
+    for fc in 0..cols {
+        if piv_row[fc].is_none() && filled < t {
+            let mut v = vec![0u8; cols];
+            v[fc] = 1;
+            for pc in 0..cols {
+                if let Some(p) = piv_row[pc] {
+                    v[pc] = m[p * cols + fc];
+                }
+            }
+            out[filled] = v;
+            filled += 1;
+        }
+    }
+    (out, if filled > 0 { 0xFF } else { 0x00 })
+}
+
+/// Reference for `ct_solve_unique` (branching): augmented `[A | b]`; for each column `c < cols`
+/// the first row `>= c` with a nonzero entry is swapped into row `c`, row `c` is scaled by the
+/// inverse of the pivot (by 0 when there is none) from column `c` on, and every other row has
+/// `factor * row c` subtracted from column `c` on; flag = full rank and rows `cols..rows` of
+/// the last column zero.
+fn solve_ref(a: &[u8], b: &[u8], rows: usize, cols: usize) -> (Vec<u8>, u8) {
+    let w = cols + 1;
+    let mut aug = vec![0u8; rows * w];
+    for i in 0..rows {
+        for j in 0..cols {
+            aug[i * w + j] = a.get(i * cols + j).copied().unwrap_or(0);
+        }
+        aug[i * w + cols] = b.get(i).copied().unwrap_or(0);
+    }
+    let mut full = true;
+    for c in 0..cols.min(rows) {
+        match (c..rows).find(|&i| aug[i * w + c] != 0) {
+            Some(p) => {
+                for j in 0..w {
+                    aug.swap(c * w + j, p * w + j);
+                }
+            }
+            None => full = false,
+        }
+        let inv = inv_ref(aug[c * w + c]);
+        for j in c..w {
+            aug[c * w + j] = mul_ref(aug[c * w + j], inv);
+        }
+        for i in 0..rows {
+            if i != c {
+                let f = aug[i * w + c];
+                for j in c..w {
+                    aug[i * w + j] ^= mul_ref(f, aug[c * w + j]);
+                }
+            }
+        }
+    }
+    if cols > rows {
+        full = false;
+    }
+    let consistent = (cols..rows).all(|i| aug[i * w + cols] == 0);
+    let x = (0..cols)
+        .map(|i| if i < rows { aug[i * w + cols] } else { 0 })
+        .collect();
+    (x, if full && consistent { 0xFF } else { 0x00 })
 }
 
 /// SplitMix64 PRNG for reproducible random inputs.
@@ -153,4 +285,124 @@ fn test_gf256_isw_gadgets() {
         assert_eq!(d2, mul_ref(a2, b2) ^ z02 ^ z12);
         assert_eq!(d0 ^ d1 ^ d2, mul_ref(a0 ^ a1 ^ a2, b0 ^ b1 ^ b2));
     }
+}
+
+/// A random `rows x cols` matrix of rank at most `rank` (product of random factors), or
+/// uniformly random when `rank >= min(rows, cols)`.
+fn random_matrix(rng: &mut Rng, rows: usize, cols: usize, rank: usize) -> Vec<u8> {
+    if rank >= rows.min(cols) {
+        return rng.bytes(rows * cols);
+    }
+    let l = rng.bytes(rows * rank);
+    let r = rng.bytes(rank * cols);
+    let mut m = vec![0u8; rows * cols];
+    for i in 0..rows {
+        for j in 0..cols {
+            m[i * cols + j] =
+                (0..rank).fold(0, |acc, k| acc ^ mul_ref(l[i * rank + k], r[k * cols + j]));
+        }
+    }
+    m
+}
+
+fn check_gf_nullspace(a: &[u8], rows: usize, cols: usize, t: usize) {
+    let (vecs, flag) = gf_ct_right_nullspace_fixed_verified(a, rows as u64, cols as u64, t as u64);
+    let (ref_vecs, ref_flag) = nullspace_ref(a, rows, cols, t);
+    assert_eq!(vecs, ref_vecs, "nullspace vectors ({rows}x{cols}, t={t})");
+    assert_eq!(flag, ref_flag, "nullspace flag ({rows}x{cols}, t={t})");
+    let nullity = cols - rank_ref(a, rows, cols);
+    assert_eq!(flag, if t > 0 && nullity > 0 { 0xFF } else { 0x00 });
+    for (s, w) in vecs.iter().enumerate() {
+        assert_eq!(w.len(), cols);
+        for r in 0..rows {
+            assert_eq!(
+                dot_ref(&a[r * cols..(r + 1) * cols], w),
+                0,
+                "Y*w != 0 (slot {s})"
+            );
+        }
+        assert_eq!(
+            w.iter().any(|&x| x != 0),
+            s < nullity,
+            "slot {s} fill vs nullity {nullity}"
+        );
+    }
+}
+
+fn check_gf_solve(a: &[u8], b: &[u8], rows: usize, cols: usize) -> u8 {
+    let (x, flag) = gf_ct_solve_unique_verified(a, b, rows as u64, cols as u64);
+    let (ref_x, ref_flag) = solve_ref(a, b, rows, cols);
+    assert_eq!(x, ref_x, "solution ({rows}x{cols})");
+    assert_eq!(flag, ref_flag, "solve flag ({rows}x{cols})");
+    let full_rank = rank_ref(a, rows, cols) == cols;
+    let consistent = (0..rows).all(|r| dot_ref(&a[r * cols..(r + 1) * cols], &x) == b[r]);
+    assert_eq!(
+        flag == 0xFF,
+        full_rank && consistent,
+        "solve flag semantics ({rows}x{cols})"
+    );
+    flag
+}
+
+#[test]
+fn test_gf256_ct_right_nullspace_fixed() {
+    let mut rng = Rng(0x6766_6e75_6c6c_7370);
+    for &(rows, cols) in &[(0usize, 0usize), (0, 3), (3, 0), (1, 1), (1, 5), (5, 1)] {
+        for t in 0..4 {
+            let m = rng.bytes(rows * cols);
+            check_gf_nullspace(&m, rows, cols, t);
+            check_gf_nullspace(&vec![0u8; rows * cols], rows, cols, t);
+        }
+    }
+    let mut flagged = 0;
+    for o in [2usize, 3, 7, 16, 17, 32, 33] {
+        for _ in 0..6 {
+            let rank = (rng.next_u64() as usize) % (o + 1);
+            let m = random_matrix(&mut rng, o, o, rank);
+            let t = 1 + (rng.next_u64() as usize) % 3;
+            check_gf_nullspace(&m, o, o, t);
+            flagged += usize::from(rank < o);
+        }
+        let (rows, cols) = (o, o + 1 + (rng.next_u64() as usize) % 4);
+        check_gf_nullspace(&rng.bytes(rows * cols), rows, cols, 2);
+    }
+    assert!(flagged > 0);
+}
+
+#[test]
+fn test_gf256_ct_solve_unique() {
+    let mut rng = Rng(0x6766_736f_6c76_6531);
+    let mut solved = 0;
+    for &(rows, cols) in &[(0usize, 0usize), (2, 0), (0, 2), (1, 1), (3, 5), (5, 3)] {
+        let a = rng.bytes(rows * cols);
+        let b = rng.bytes(rows);
+        check_gf_solve(&a, &b, rows, cols);
+    }
+    for k in [1usize, 2, 5, 16, 17, 32, 40] {
+        for extra in [0usize, 1, 7] {
+            let rows = k + extra;
+            // Consistent system with a planted solution (full rank with high probability).
+            let a = rng.bytes(rows * k);
+            let x0 = rng.bytes(k);
+            let b: Vec<u8> = (0..rows)
+                .map(|r| dot_ref(&a[r * k..(r + 1) * k], &x0))
+                .collect();
+            if check_gf_solve(&a, &b, rows, k) == 0xFF {
+                solved += 1;
+                assert_eq!(
+                    gf_ct_solve_unique_verified(&a, &b, rows as u64, k as u64).0,
+                    x0
+                );
+            }
+            // Random right-hand side (inconsistent when rows > k, with high probability).
+            check_gf_solve(&a, &rng.bytes(rows), rows, k);
+            // Rank-deficient matrix.
+            let low = random_matrix(&mut rng, rows, k, k.saturating_sub(1));
+            let b2: Vec<u8> = (0..rows)
+                .map(|r| dot_ref(&low[r * k..(r + 1) * k], &x0))
+                .collect();
+            assert_eq!(check_gf_solve(&low, &b2, rows, k), 0x00);
+        }
+    }
+    assert!(solved > 10);
 }

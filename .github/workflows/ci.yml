@@ -86,7 +86,7 @@ jobs:
       - name: Run Avenue 5 Plucker/Bilateral audit
         working-directory: crates/bivine-kem
         run: cargo run --release --example novel_attack_avenue5
-      - name: Verify offline inlean Rust-Lean equivalence crate (43 verified functions)
+      - name: Verify offline inlean Rust-Lean equivalence crate (45 verified functions)
         working-directory: crates/bivine-inlean
         env:
           INLEAN_OFFLINE: "1"
