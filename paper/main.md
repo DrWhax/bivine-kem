@@ -340,7 +340,14 @@ The Rust crate `crates/bivine-kem` has no dependencies and no C code. It provide
 **Constant time.** The plain decapsulation has no secret-dependent branches or memory accesses. The tools that check this are:
 
 - **`dudect`:** a Welch $t$-test of valid against invalid ciphertexts (`cargo run --release -- --dudect`; threshold 4.5). For the shared decapsulation core, three runs at a load average of about 6 gave $|t|$ between 0.60 and 1.79 at `BiVine-Toy` and between 0.02 and 0.35 at level 1; single-threaded, 0.30 and 0.02. Masked decapsulation gave $|t|$ between 0.17 and 0.82 (Toy and level 1, streaming and pre-expanded), and at most 0.73 single-threaded.
-- **`scripts/audit_asm.py`:** an assembly audit. It finds no division instructions on x86-64 and ARM64. On Cortex-M3 it also finds no `UMULL`/`UMLAL` that touch secret data, because these instructions have variable latency on that core. On 32-bit targets, all field reductions use 32-bit folding (Lean: `fold16_mod251_exact`, `fold16_mod250_exact`).
+- **`scripts/audit_asm.py`:** an assembly audit. It finds no division instructions on x86-64 and ARM64. On Cortex-M3 it also finds no `UMULL`/`UMLAL` that touch secret data, because these instructions have variable latency on that core. On 32-bit targets, all field reductions use 32-bit folding (Lean: `fold16_mod251_exact`, `fold16_mod250_exact`). On every target it also applies constant-time rules to every function (`scripts/ct_audit.py`):
+  - no memory address computed from loaded data, followed through registers and flags;
+  - no gathers;
+  - no 256- or 512-byte tables;
+  - no load or store predicated on data (Cortex-M3);
+  - no branch on a single bit of data.
+
+  Five named exceptions apply, each on data that is public. Each run includes a negative self-test that the rules must catch.
 
 **Masked decapsulation** (`decaps_masked_dfa`, `crates/bivine-kem/src/masked.rs`). Internal red-team rounds found three implementation weaknesses, and we fixed them:
 

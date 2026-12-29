@@ -4,7 +4,7 @@
 
 > Measure the platforms without carry-less multiply (x86 without GFNI, Cortex-M3/M4) before promising speed-ups there.
 
-This note covers Cortex-M3 (static estimate) and x86_64 (measured on a GitHub Actions runner, Section 4.3; fixed and restructured since, Section 4.4, measured on an Intel i5-12400T, Section 4.5). Section 5 is a design note for condition 1 (no secret-indexed table loads), as enforced in `scripts/audit_asm.py`.
+This note covers Cortex-M3 (static estimate) and x86_64 (measured on a GitHub Actions runner, Section 4.3; fixed and restructured since, Section 4.4, measured on an Intel i5-12400T, Section 4.5). Section 5 covers condition 1 (no secret-indexed table loads, no secret-keyed branches or predication): the rules now enforced by `scripts/audit_asm.py`, their results, and a compiler-introduced branch they found.
 
 Every figure is labelled with how it was obtained:
 
@@ -308,35 +308,96 @@ GitHub Actions run [52446377931](https://github.com/DrWhax/bivine-kem/actions/ru
 
 **The GFNI anomaly is resolved.** With the `memcpy` tail fixed, GFNI beats PSHUFB in every Gauss–Jordan design (old design 0.92–1.23× of F₂₅₁, against 0.26–0.38× on the first run), as the diagnosis in Section 4.4 predicted.
 
-## 5. Condition 1: checking for secret-indexed table loads in `audit_asm.py` (design note)
+## 5. Condition 1: the constant-time rules in `audit_asm.py` (implemented, measured)
 
-Today `scripts/audit_asm.py` checks two things. It finds no hardware division anywhere. On Cortex-M3 it finds no `UMLAL`/`UDIV`, and allows `UMULL` only as a public overflow check.
+`scripts/audit_asm.py` used to check two things: no hardware division anywhere, and on Cortex-M3 no `UMLAL`/`UDIV`, with `UMULL` allowed only as a public overflow check. It did not check the property condition 1 is about, so a log/exp GF(2⁸) multiply or an S-box would have passed. The rules below close that gap. They live in [`scripts/ct_audit.py`](../../scripts/ct_audit.py), and `audit_asm.py` applies them in every mode, with a negative self-test for the same target. CI runs them on every push: x86-64 with AVX2, aarch64 Linux, aarch64 macOS and thumbv7m, for both the production crate and the GF(2⁸) kernels.
 
-It does not check the property condition 1 is about: no load whose address depends on field data. A log/exp GF(2⁸) multiply or an S-box lookup would pass the audit unnoticed. Four rules would close the gap. Each one fits the existing per-instruction parser.
+### 5.1 Rules
 
-- **Rule A: load-to-address dependency.** This is the signature of every table lookup. Within each basic block and loop body:
-  1. Mark the destination register of every narrow load (`movzbl`/`movzwl`/`movb`; `ldrb`/`ldrh`/`ldrsb`; `vpextrb`/`umov` from a vector of field data) as *field data*.
-  2. Propagate the mark through ALU instructions: and, shift, add, xor, `ubfx`, `uxtb`.
-  3. Flag any load or store whose address uses a marked register as base or index. Examples: `movzbl TAB(%rax), %ecx`, `(%rsi,%rax)`, `ldrb w0, [x1, w2, uxtw]`, `ldrb r0, [r1, r2]`.
+A register holding *data* is the destination of a narrow load (`movzbl`, `ldrb`, `ldrh`, …), a byte or halfword extension (`movzbl %dil`, `uxtb`, `and #0xff`, `ubfx` ≤ 16 bits), or an extraction from a vector register (`pextrb`, `umov`, `movd`/`fmov` to a general register). The mark follows the data:
 
-  Pointer loads (`movq`, 64-bit `ldr`) are not marked, so walking slices of public pointers does not trigger the rule. Loop counters come from immediates and `add #imm`, not from narrow loads, so they stay unmarked.
-- **Rule B: no gathers.** Fail on `vpgather*`/`vgather*`, and on SVE gathers if those are ever added.
-- **Rule C: no 256-entry tables reachable from field code.**
-  1. List the read-only data symbols (`.rodata`, `__const`, `.Lanon.*`) that field and linear-algebra functions reference through `lea sym(%rip)`, `adrp`/`add` or `movw`/`movt :lower16:`.
-  2. Fail if any is 256 or 512 bytes (the log/exp shape), unless it is on an allow-list.
+- **Through data flow.** Every instruction that writes a general register from a marked source marks its destination.
+- **Through the flags.** A compare of data marks the flags. `adc`, `sbb`, `setcc`, `cmov`, `csel`, `cset` and `cinc`, and on Thumb every instruction in an IT block, pass the mark to their destination.
+- **At joins.** The analysis is a dataflow fixpoint over each function's control-flow graph, so a mark carried around a loop is kept.
+- **Not marked.** Full-width loads (pointers, counters, words) and byte loads from a fixed address. A fixed-address byte is a static flag or constant: secrets reach these crates as arguments, never as statics.
+- **Calls.** A call clears the caller-saved registers. The callee is audited on its own.
 
-  Loading a whole constant vector at a fixed address is fine, so this rule reports and rule A decides. Examples are the 16-byte `RED` tables of the NEON code and `vmovdqa .LCPI0_0(%rip)`.
-- **Rule D: predicated memory accesses on Cortex-M3.** A predicated load or store inside an IT block (`ldrbne`, `strne`) skips the bus access when its condition fails, so its time depends on the condition. Flag every predicated load or store.
-  - **Current listing.** The only ones are one `ldrbne.w` and one `strbne.w` in the zero-padded tail of `gf256::axpy_swar`. Their condition is `len % 4`, which is public.
-  - **Allow-list them by symbol**, or have the audit prove the predicate comes from a length compare.
-  - **Predicated data-processing instructions.** The TRM gives these as 1 cycle with no dependence on the condition. Report them, but do not fail on them. The production F₂₅₁ `csub` produces them (`IT LT; MOVLT`: 14 in `f251::reduce_u32`, 21 in `f251::row_elim`).
-  - **The GF(2⁸) kernels** needed the `opaque` barrier of Section 2.2 to avoid `IT MI; EORMI` on secret bits.
+| Rule | Fails on | Enforced |
+|---|---|---|
+| A | A load or store whose base or index register holds data: the signature of every table lookup | yes |
+| B | `vpgather*`, `vgather*` | yes |
+| C | A 256- or 512-byte read-only table referenced from code (the log/exp shape) | yes |
+| D | Cortex-M3: a load or store in an IT block whose condition comes from data. The bus access is skipped when the condition fails. Predicated accesses on public flags, such as the `len % 4` tail of `gf256::axpy_swar`, are counted and allowed, as are predicated data-processing instructions (1 cycle either way) | yes |
+| E | A conditional branch on one bit, other than bit 0, of data: `tbz`/`tbnz #k`; `test $2ᵏ` or `bt $k` then `jcc`; on Thumb `tst #2ᵏ` then `beq`/`bne`, or `lsls #(31−k)` then `bmi`/`bcs`. This is what LLVM's select-to-branch optimization makes of a masked select (Section 5.3). Public booleans are tested on bit 0 | yes |
+| (all other branches on data) | Counted, not enforced. Memory is not tracked, so a public flag that is spilled to the stack and reloaded as a byte comes back marked, and validation results (`if bad_sk != 0`) are data that are public by design | measured |
 
-**Allowed instructions.** `pshufb`/`vpshufb`, `vpermb`, `tbl`/`tbx` and `vgf2p8mulb` take their "table" in a register. They are the approved constant-time constructions and need no rule.
+`pshufb`/`vpshufb`, `vpermb`, `tbl`/`tbx` and `vgf2p8mulb` take their "table" in a register and need no rule.
 
-**Scope.** Apply rules A–C to every symbol, as the division check does now. False positives in public parsing code can go on an allow-list by symbol, with a comment.
+**The negative self-test** compiles a deliberately bad crate for the audited target and requires the expected rule to fire on each case:
+- a log/exp multiply over slices (A, C);
+- the same multiply with byte arguments (A or C);
+- an S-box (A, C);
+- `out[f] = b; f += (b < 251)`, whose index depends on the data only through the flags (A);
+- a branch on bit 2 of a loaded byte (E);
+- a store predicated on a byte (D, Thumb);
+- an AVX2 gather (B, x86).
 
-**Negative test.** The audit's self-test should compile a deliberately bad function under a cfg flag (log/exp-table `gf_mul`, a 256-byte S-box lookup) and require rule A or C to fire on all three targets. Otherwise a broken parser looks like a pass.
+It also requires that the masked shift-xor multiply is *not* flagged. The self-test discriminates (measured):
+- with flag tracking switched off, the compaction case passes on all three ISAs;
+- the GF(2⁸) build from before the fix in Section 5.3 fails with 1,340 rule-E findings.
+
+### 5.2 Scope and results (measured, December 2026)
+
+**Production crate** (`crates/bivine-kem`, every function, the same builds as the division check):
+
+| Target | Functions | Instructions | A–E findings | Exceptions used | Other branches on data (measured) |
+|---|---|---|---|---|---|
+| aarch64-apple-darwin | 637 | 107,023 | 0 | A ×16, C ×1 | 193 |
+| aarch64-unknown-linux-gnu | 424 | 104,211 | 0 | A ×16, C ×1 | 200 |
+| x86_64-unknown-linux-gnu, AVX2 | 427 | 107,300 | 0 | A ×17, C ×1 | 381 |
+| thumbv7m-none-eabi, no_std | 110 | 20,477 | 0 | A ×3, C ×1, D ×3 | 44 |
+
+The exceptions are listed in `KEM_ALLOW` in `audit_asm.py`. Each says why its data is public, and the report prints how often each was used:
+
+- `std::thread::min_stack()`, inlined via `std::thread::scope` into the six functions that spawn threads, parses the `RUST_MIN_STACK` environment variable. The entry matches only a decimal-digit loop in a function that calls `getenv`, so it hides nothing else in `pass1`/`pass2`.
+- `Display`/`Debug` of the error enums: a jump table on an error the API has already returned.
+- `MaskedSecretKey::from_bytes`: a 4-entry switch table indexed by `params.id`.
+- `sha256::compress`: the 256-byte round constants, at the public round index (rule C; rule A finds no data index into them).
+- Cortex-M3 `decaps_baremetal` (rules A and D): `Fp::new_checked` on the S_L/S_R bytes compiles to `cmp r5, #251; itttt lo; strblo …`. The predicate is true on every path that reaches it, because the constant-time `bad_sk` OR-reduction before it rejects any byte ≥ 251. It still carries no information, but a later edit that removed that check would make it a leak. Replacing `new_checked` there with an unconditional conversion would remove the exception.
+
+**GF(2⁸) kernels** (no exceptions):
+- `bench/f256_kernels` is audited at every function reachable from the five wrappers that handle secrets: keygen, encaps, decaps, solve and fixed-padded solve, for each backend the target compiles. The wrappers are kept `#[inline(never)]` for this, and the audit build turns off LTO.
+- `bench/f256_kernels/cortex_m3` is audited at every function.
+
+| Target | Backends | Functions | Instructions | A–E findings | Other branches on data (measured) |
+|---|---|---|---|---|---|
+| aarch64-apple-darwin | NEON TBL + PMULL, NEON TBL, portable | 33 | 63,469 | 0 | 5 |
+| aarch64-unknown-linux-gnu | same | 33 | 55,328 | 0 (1,340 rule E before the fix) | 5 |
+| x86_64-unknown-linux-gnu | GFNI, PSHUFB, portable | 41 | 81,803 | 0 | 31 |
+| thumbv7m-none-eabi | `f256_cm3` (14 kernels) | 14 | 3,354 | 0 | 1 |
+
+The remaining branches on data in the kernels are all public:
+- the profiler's `RefCell` flag (`prof::mark`, harness code);
+- `vec![B::tab(0); v]` checking whether its fill value is zero, so it can use `alloc_zeroed`;
+- a dimension flag spilled to the stack (x86);
+- `f251::reject_public`, the rejection sampler for public XOF output.
+
+### 5.3 Finding: LLVM turned the masked multiply into branches on aarch64 Linux
+
+The first run of rule E's broader form found 1,530 branches on data in the aarch64-unknown-linux-gnu build of the GF(2⁸) kernels, against 2 in the aarch64-apple-darwin build of the same source.
+
+- **The code.** `mul_ct`, the portable `madd` and the scalar tails of the NEON kernels had become a ladder of `tbnz w11, #7` / `tbz w23, #6` … `#0`, one branch per bit of a matrix byte, each choosing between the multiplicand and zero. This happened in the NEON and portable `de`, `en`, `kg`, `so` and `fx`.
+- **The cause.** LLVM rewrites `a & 0u8.wrapping_sub(bit)` as `select(bit, a, 0)`, and its select optimization, which is active for the generic aarch64 Linux CPU and not for Apple's, turns the select into a branch. `mul_ct` already passed `b` through `opaque`. That hides the value of `b` but not that the mask is 0 or all-ones.
+- **The fix.** Every bit-derived mask in `src/gf.rs` (`xtime`, `mul_ct`, the portable `madd`, the SWAR pivot masks) now goes through `opaque` itself. The ELF build is down to 5 branches on data, none on a bit (rule E: 0). The self-test of the backends and the e2e round-trip checks pass unchanged (measured).
+- **What it means.** The macOS and x86 builds measured in Sections 3 and 4.5 were branch-free before the fix, so the timings did not include these branches. The barriers do change the scalar tails of the timed NEON and x86 kernels, though, and the end-to-end figures have not been re-measured since (argued: the tails are shorter than one vector, so the effect should be small).
+- **The lesson.** Source-level constant-time code is not enough: the same Rust is branch-free for one target triple and branchy for another. CI therefore audits the ELF aarch64 build on every push.
+
+### 5.4 Limits
+
+- **Control dependence** is enforced only for single-bit branches (rule E). A secret-dependent branch of another shape is counted, not failed.
+- **Indices from full-width data** (a `u32` word loaded whole and used as an index) are not marked unless a byte extraction makes them data. That covers T-table lookups (`ubfx`, `uxtb`, `and #0xff`), but not a lookup indexed by a whole loaded word.
+- **Not tracked:** memory (spills), vector registers (except through extraction), and the bodies of `asm!` blocks.
+- **One compiler.** The result holds for the toolchain CI uses on each push, not for every compiler. That is the point of running it in CI.
 
 ## 6. Files
 

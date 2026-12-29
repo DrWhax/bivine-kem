@@ -1425,19 +1425,27 @@ pub struct GfImpl {
     pub timed: bool,
 }
 
+// The five wrappers that handle secrets (kg, en, de, so, fx) stay `#[inline(never)]`: one call
+// per operation, and they keep their own symbols for the constant-time audit in
+// scripts/audit_asm.py (--f256-kernels), which audits exactly these functions.
 macro_rules! gf_impl {
     ($name:expr, $B:ty, $timed:expr $(, $feat:literal)?) => {{
+        #[inline(never)]
         $(#[target_feature(enable = $feat)])?
         unsafe fn kg(p: Params, s: &[u8; 96]) -> (GfPk, GfSk) { unsafe { gf_keygen::<$B>(p, s) } }
+        #[inline(never)]
         $(#[target_feature(enable = $feat)])?
         unsafe fn en(pk: &GfPk, s: &[u8; 96]) -> (Vec<u8>, [u8; 32]) { unsafe { gf_encaps::<$B>(pk, s) } }
+        #[inline(never)]
         $(#[target_feature(enable = $feat)])?
         unsafe fn de(sk: &GfSk, ct: &[u8]) -> [u8; 32] { unsafe { gf_decaps::<$B>(sk, ct) } }
+        #[inline(never)]
         $(#[target_feature(enable = $feat)])?
         unsafe fn so(a: &mut [u8], mp: usize, m: usize, k: usize, x: &mut [u8]) -> u8 {
             let mut s = GjScratch::new(mp, k + 1, unsafe { <$B as GfOps>::tab(0) });
             unsafe { solve_colmajor::<Gf<$B>>(a, mp, m, k, x, &mut s) }
         }
+        #[inline(never)]
         $(#[target_feature(enable = $feat)])?
         unsafe fn fx(a: &mut [u8], base: &[u8], m: usize, wp: usize, k: usize) { unsafe { gj_fixed_padded::<$B>(a, base, m, wp, k) } }
         $(#[target_feature(enable = $feat)])?

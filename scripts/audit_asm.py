@@ -15,10 +15,22 @@ variable-latency multiply/divide instructions never touch data:
     high-result register is compared with #0 by the very next instruction. Field and mod-250
     reductions on 32-bit targets use the 32-bit-only fold16 path (constant-time `MUL`).
 
+Every mode then applies the constant-time rules of scripts/ct_audit.py (A: no address computed
+from loaded data, B: no gathers, C: no 256/512-byte tables, D: no load/store predicated on data on
+Cortex-M3) to every function, with the exceptions in KEM_ALLOW, each of which says why its data is
+public, and runs the rules' negative self-test for the same target.
+
+`--f256-kernels` audits the GF(2^8) kernels of analysis/f256_evaluation.md instead (condition 1):
+the backends of bench/f256_kernels (every function reachable from the five secret-handling
+wrappers keygen/encaps/decaps/solve/fixed-padded, for every backend the target compiles: GFNI and
+PSHUFB on x86_64, NEON on aarch64, portable), or with `--target thumbv7m-none-eabi` the Cortex-M3
+kernel library bench/f256_kernels/cortex_m3. No exception is allowed there.
+
 Usage:
   python3 scripts/audit_asm.py                       # audit native host target
   python3 scripts/audit_asm.py --target x86_64-unknown-linux-gnu --avx2
   python3 scripts/audit_asm.py --target thumbv7m-none-eabi
+  python3 scripts/audit_asm.py --f256-kernels [--target thumbv7m-none-eabi]
 """
 
 import argparse
@@ -29,6 +41,63 @@ import re
 import subprocess
 import sys
 import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ct_audit  # noqa: E402
+
+
+def _min_stack_parse(hit):
+    """std::thread::min_stack(), inlined into every function that calls std::thread::scope, reads
+    RUST_MIN_STACK with getenv and parses it as a decimal usize: the flagged load is followed by
+    `- '0'` and a compare with 9."""
+    return any(c.endswith("getenv") for c in hit.calls) and re.search(r"(\$-48|#48)\b.*(\$9|#9)\b", hit.window)
+
+
+_NEW_CHECKED = ("Fp::new_checked on the S_L/S_R bytes in decaps_baremetal: its assert (b < 251) "
+                "holds on every path that reaches it, because the constant-time bad_sk OR-reduction "
+                "before it returns InvalidSecretKey for any byte >= 251")
+
+# Exceptions to the constant-time rules for crates/bivine-kem: (regex on the demangled function
+# path, condition, reason), see ct_audit.audit. Each one must say why its data is public; a
+# finding anywhere else fails the audit, and the report counts every use of every entry.
+KEM_ALLOW = {
+    "A": [
+        (r".", _min_stack_parse,
+         "std::thread::min_stack() (inlined via std::thread::scope) parses the RUST_MIN_STACK "
+         "environment variable"),
+        (r"\b(HpkeError|FaultError|BareMetalError)\b.*::fmt$", None,
+         "Display/Debug of an error enum: jump or switch table on the discriminant of an error "
+         "the API already returned to the caller"),
+        (r"masked::MaskedSecretKey::from_bytes$", "switch.table",
+         "4-entry switch table indexed by params.id, the public parameter-set id"),
+        (r"baremetal::decaps_baremetal$", "#251", _NEW_CHECKED),
+    ],
+    "C": [
+        (r"sha256::compress$", None,
+         "SHA-256 round constants K[0..64] (64 x u32 = 256 bytes), read at the public round "
+         "index; rule A finds no data-dependent index into them"),
+    ],
+    "D": [
+        (r"baremetal::decaps_baremetal$", "#251", _NEW_CHECKED),
+    ],
+}
+
+
+def ct_rules(lines, isa, label, allow, roots=None):
+    """Apply rules A-D; exit 1 on a finding."""
+    rep = ct_audit.audit(lines, isa, allow=allow, roots=roots)
+    if not ct_audit.print_report(rep, label):
+        print(f"FAIL: [{label}] constant-time rule violations (see scripts/ct_audit.py)", file=sys.stderr)
+        sys.exit(1)
+    return rep
+
+
+def ct_self_test(target):
+    """The rules must still catch a log/exp multiply, an S-box, a flag-indexed compaction, ...
+    compiled for this very target (a parser that sees nothing would otherwise pass)."""
+    if not ct_audit.self_test(target):
+        print(f"FAIL: constant-time rules self-test on {target}", file=sys.stderr)
+        sys.exit(1)
 
 
 def audit_target(repo_root: str, target: str | None, avx2: bool):
@@ -102,6 +171,9 @@ def audit_target(repo_root: str, target: str | None, avx2: bool):
             print("FAIL: Expected SIMD vector instructions to be emitted, found 0!", file=sys.stderr)
             sys.exit(1)
         print(f"[{label}] ASM AUDIT PASSED (0 hardware divisions, {simd_ops:,} SIMD ops verified)!")
+    ct_rules(lines, "x86" if is_x86 else "aarch64", label, KEM_ALLOW)
+    ct_self_test(target or ct_audit.host_triple())
+    print(f"[{label}] CONSTANT-TIME RULES PASSED (A-D, with the exceptions listed above)")
 
 
 def is_overflow_check(insns, i, fn, hi, window=4):
@@ -182,15 +254,80 @@ def audit_cortex_m3(crate_dir: str, target: str):
         sys.exit(1)
     print(f"[{target}] CORTEX-M3 ASM AUDIT PASSED (no udiv/sdiv/umlal/smlal; "
           f"all {checked} umull are public checked_mul overflow checks)!")
+    ct_rules(lines, "thumb", target, KEM_ALLOW)
+    ct_self_test(target)
+    print(f"[{target}] CONSTANT-TIME RULES PASSED (A-D, with the exceptions listed above)")
+
+
+def emit_asm(crate_dir, cargo_args, cross):
+    """`cargo rustc <args> -- --emit=asm` in a fresh target dir; the lines of the largest .s file.
+    A binary is still linked; when cross-compiling only that link may fail (the .s comes first)."""
+    with tempfile.TemporaryDirectory(prefix="bivine_asm_audit_") as tmp_target:
+        env = os.environ.copy()
+        env["CARGO_TARGET_DIR"] = tmp_target
+        cmd = ["cargo", "rustc", *cargo_args, "--", "--emit=asm"]
+        print(f"Running: {' '.join(cmd)}  (in {os.path.relpath(crate_dir)})")
+        res = subprocess.run(cmd, cwd=crate_dir, env=env, capture_output=True, text=True)
+        asm_files = glob.glob(os.path.join(tmp_target, "**", "*.s"), recursive=True)
+        if res.returncode != 0 and not (cross and asm_files and "linking with" in res.stderr):
+            print(res.stdout)
+            print(res.stderr, file=sys.stderr)
+            sys.exit(res.returncode or 1)
+        if not asm_files:
+            print("ERROR: No emitted .s assembly file found!", file=sys.stderr)
+            sys.exit(1)
+        with open(max(asm_files, key=os.path.getsize), "r", encoding="utf-8", errors="replace") as f:
+            return f.readlines()
+
+
+# The functions of bench/f256_kernels that handle secrets: the wrappers of gf_impl! in e2e.rs
+# (#[inline(never)] for this audit), one per backend; everything they call is audited with them.
+F256_ROOTS = r"e2e::gf_impls::(kg|en|de|so|fx)$"
+
+
+def audit_f256_kernels(repo_root, target):
+    bench = os.path.join(repo_root, "bench", "f256_kernels")
+    if target and target.startswith("thumbv7m"):
+        lines = emit_asm(os.path.join(bench, "cortex_m3"), ["--lib", "--release", "--target", target], cross=True)
+        label = f"f256_cm3 {target}"
+        rep = ct_rules(lines, "thumb", label, allow={})
+        funcs, _ = ct_audit.parse(lines, "thumb")
+        names = {ct_audit.demangle(f.name) for f in funcs}
+        need = ["gf256::mul", "gf256::axpy_swar", "gf256::dot_swar16", "gf256::dot_bitsliced", "f251::row_elim"]
+        missing = [n for n in need if not any(x.endswith(n) for x in names)]
+    else:
+        host = ct_audit.host_triple()
+        args = ["--release", "--bin", "f256_kernels", "--config", "profile.release.lto=false"]
+        if target:
+            args += ["--target", target]
+        lines = emit_asm(bench, args, cross=bool(target) and target != host)
+        isa = ct_audit.isa_of(target or host)
+        label = f"f256_kernels {target or host}"
+        rep = ct_rules(lines, isa, label, allow={}, roots=F256_ROOTS)
+        funcs, _ = ct_audit.parse(lines, isa)
+        names = {ct_audit.demangle(f.name).rsplit("::", 1)[-1] for f in funcs
+                 if re.search(F256_ROOTS, ct_audit.demangle(f.name))}
+        missing = sorted({"kg", "en", "de", "so", "fx"} - names)
+    if missing:
+        print(f"FAIL: [{label}] audit scope lost, not in the assembly: {missing}", file=sys.stderr)
+        sys.exit(1)
+    ct_self_test(target or ct_audit.host_triple())
+    print(f"[{label}] F256 KERNEL CONSTANT-TIME AUDIT PASSED ({rep.functions} functions, "
+          f"{rep.instructions:,} instructions, rules A-D, no exceptions)")
 
 
 def main():
     parser = argparse.ArgumentParser(description="Audit bivine-kem emitted assembly for 0 divisions & SIMD emission.")
     parser.add_argument("--target", default=None, help="Optional Rust target triple (e.g. x86_64-unknown-linux-gnu)")
     parser.add_argument("--avx2", action="store_true", help="Enable -C target-feature=+avx2 on x86_64")
+    parser.add_argument("--f256-kernels", action="store_true",
+                        help="audit the GF(2^8) kernels in bench/f256_kernels (constant-time rules only)")
     args = parser.parse_args()
     repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    audit_target(repo_root, args.target, args.avx2)
+    if args.f256_kernels:
+        audit_f256_kernels(repo_root, args.target)
+    else:
+        audit_target(repo_root, args.target, args.avx2)
 
 
 if __name__ == "__main__":

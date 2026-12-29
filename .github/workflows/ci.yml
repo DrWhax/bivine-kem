@@ -63,13 +63,15 @@ jobs:
         env:
           RUSTDOCFLAGS: "-D warnings"
         run: cargo doc --no-deps
-      - name: Assembly audit (0 div/idiv/udiv/sdiv + SIMD vector emission)
+      - name: Assembly audit (0 div/idiv/udiv/sdiv + SIMD vector emission + constant-time rules A-E)
         run: |
           if [ "${{ runner.arch }}" = "X64" ]; then
             python3 scripts/audit_asm.py --avx2
           else
             python3 scripts/audit_asm.py
           fi
+      - name: Constant-time audit of the GF(2^8) kernels (condition 1 of analysis/f256_evaluation.md)
+        run: python3 scripts/audit_asm.py --f256-kernels
       - name: Binary fault-injection audit (exhaustive ARM64 instruction skips; masked decaps and the shared core)
         if: runner.os == 'macOS'
         working-directory: crates/bivine-kem
@@ -111,8 +113,10 @@ jobs:
         run: |
           cargo build --release --lib --no-default-features --target thumbv7m-none-eabi
           cargo clippy --lib --no-default-features --target thumbv7m-none-eabi -- -D warnings
-      - name: Cortex-M3 assembly audit (no udiv/sdiv/umlal/smlal; umull only as checked_mul)
+      - name: Cortex-M3 assembly audit (no udiv/sdiv/umlal/smlal; umull only as checked_mul; constant-time rules A-E)
         run: python3 scripts/audit_asm.py --target thumbv7m-none-eabi
+      - name: Constant-time audit of the Cortex-M3 GF(2^8) kernels
+        run: python3 scripts/audit_asm.py --f256-kernels --target thumbv7m-none-eabi
 
   wasm32:
     name: wasm32 (wasm32-wasip1 under wasmtime; 32-bit, single-threaded)

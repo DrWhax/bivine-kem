@@ -11,20 +11,26 @@
 use bivine_kem::ct::opaque;
 
 // ---------------------------------------------------------------- scalar constant-time helpers
+// Every mask made from a bit (`0u8.wrapping_sub(bit)`, `-(x >> 63)`) goes through `opaque`
+// itself. LLVM rewrites `a & mask(bit)` as `select(bit, a, 0)`, and its select optimization
+// may then turn the select into a branch on the bit: on aarch64-unknown-linux-gnu it compiled
+// `mul_ct` and the portable `madd` to one `tbz` per bit of the data (found by rule E of
+// scripts/ct_audit.py). A barrier on an input (`opaque(b)`) hides its value but not the
+// select; a barrier on the mask hides that it is 0 or all-ones.
+
 /// `x * v mod 0x11B` (branch-free).
 #[inline(always)]
 pub fn xtime(v: u8) -> u8 {
-    (v << 1) ^ (0x1B & 0u8.wrapping_sub(v >> 7))
+    (v << 1) ^ (0x1B & opaque(0u8.wrapping_sub(v >> 7)))
 }
 
 /// Constant-time scalar product in GF(2^8): eight masked shift-and-add steps, MSB first.
 #[inline(always)]
 pub fn mul_ct(a: u8, b: u8) -> u8 {
-    let b = opaque(b);
     let mut p = 0u8;
     for i in (0..8).rev() {
         p = xtime(p);
-        p ^= a & 0u8.wrapping_sub((b >> i) & 1);
+        p ^= a & opaque(0u8.wrapping_sub((b >> i) & 1));
     }
     p
 }
@@ -131,7 +137,7 @@ impl GfOps for Portable {
         for (d, &s) in dst.iter_mut().zip(src) {
             let mut p = 0u8;
             for (i, &ti) in t.iter().enumerate() {
-                p ^= ti & 0u8.wrapping_sub((s >> i) & 1);
+                p ^= ti & opaque(0u8.wrapping_sub((s >> i) & 1));
             }
             *d ^= p;
         }
@@ -236,7 +242,7 @@ pub fn pick_first(col: &[u8], label: &mut [u8], pick: &mut [u8], c: u8) -> u8 {
         let cand = nz80(x) & !nz80(!l);
         #[allow(clippy::manual_isolate_lowest_one)] // older toolchains lack the method
         let first = cand & cand.wrapping_neg() & !found;
-        found |= 0u64.wrapping_sub((cand | cand.wrapping_neg()) >> 63);
+        found |= opaque(0u64.wrapping_sub((cand | cand.wrapping_neg()) >> 63));
         let pm = widen80(opaque(first));
         st64(pick, w, pm);
         st64(label, w, (l & !pm) | (cb & pm));
@@ -267,7 +273,7 @@ fn free_rows_zero(label: &[u8], rhs: &[u8]) -> u8 {
         let free = !nz80(!ld64(label, w)) & HI1;
         bad |= ld64(rhs, w) & widen80(free);
     }
-    !(((bad | bad.wrapping_neg()) >> 63) as u8).wrapping_neg()
+    !opaque((((bad | bad.wrapping_neg()) >> 63) as u8).wrapping_neg())
 }
 
 // ---------------------------------------------------------------- column-major Gauss-Jordan
