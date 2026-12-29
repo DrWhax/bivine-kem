@@ -17,7 +17,8 @@ import BiVineProof.QuantumO2H
 /-!
 # BiVineProof — Root Module
 
-Exports all 79 machine-checked theorems across 15 modules for standalone `BiVine-KEM v2` / `BiVine-PKE`
+Exports the 87 headline machine-checked theorems (146 `theorem` declarations including helper lemmas)
+across 15 modules for standalone `BiVine-KEM` / `BiVine-PKE`
 and post-quantum Note 000067 (zero `sorry`, zero custom axioms):
   1. `MatrixAlg`: Bipartite KeyGen orthogonality & signal cancellation.
   2. `DualKernelRecovery`: Right/left-kernel exact recovery, uniqueness, FO equivalence.
@@ -31,12 +32,12 @@ and post-quantum Note 000067 (zero `sorry`, zero custom axioms):
  10. `Rank1S2D`: Exact `v = 0` Rank-1 Hybrid Transition Theorem (`H_d -> H_d` vs `H_d -> H_{d-1}`) and adjacent-hybrid gap.
  11. `MaskedDecaps`: First-order ISW 2-share masked projection, `GL_o x GL_o` blinding, homomorphic share-MAC invariance, masked Freivalds DFA, SIMD 2-share RREF, & dummy-blended solve.
  12. `S2DAndCompression`: Shared rank-`s` perturbation, `r = 3` subspace-shrinking S2D, `GL_n x GL_n x GL_K` orbit invariance, & unconditional PK compression counting lower bound.
- 13. `MaskedProbingSecurity`: Formal full-wire 1-probing security (`t = 1` ISW exact uniform-marginal + all 4 cross-wire secret-independence) for additive shares, share refresh, & ISW multiply, plus `BiVine-KEM v2` pure single-matrix FO soundness.
+ 13. `MaskedProbingSecurity`: Formal full-wire 1-probing security (`t = 1` ISW exact uniform-marginal + all 4 cross-wire secret-independence) for additive shares, share refresh, & ISW multiply, plus `BiVine-KEM` pure single-matrix FO soundness.
  14. `ConcreteGameHopping`: Concrete finite-space probabilistic game-hopping (`FinDist N`): TV bound, pushforward data-processing equality, hybrid telescoping, & sharp Shoup bad-event difference lemma.
  15. `QuantumO2H`: First-principles QROM One-Way-to-Hiding (Ambainis–Hamburg–Unruh) over concrete quantum superposition states `ℤ[i]^N`: unitary oracle norm preservation, oracle difference bound, finite Hilbert Cauchy–Schwarz, & exact `q`-query O2H squared-norm bound.
 -/
 
--- Complete axiom audit across all 85 theorems:
+-- Complete axiom audit across all 87 headline theorems:
 #print axioms BiVineProof.Mat.bivine_keygen_orthogonality
 #print axioms BiVineProof.Mat.bivine_projection_cancels_signal
 #print axioms BiVineProof.right_kernel_exact_recovery
@@ -88,7 +89,7 @@ and post-quantum Note 000067 (zero `sorry`, zero custom axioms):
 #print axioms BiVineProof.additive_share_uniform_marginal
 #print axioms BiVineProof.refresh_shares_uniform_marginal
 #print axioms BiVineProof.isw_mul_first_order_probing_secure
-#print axioms BiVineProof.bivine_v2_pure_matrix_fo_correctness
+#print axioms BiVineProof.bivine_pure_matrix_fo_correctness
 #print axioms BiVineProof.concrete_pmf_distinguishing_le_tv
 #print axioms BiVineProof.concrete_pmf_data_processing
 #print axioms BiVineProof.concrete_pmf_hybrid_telescope

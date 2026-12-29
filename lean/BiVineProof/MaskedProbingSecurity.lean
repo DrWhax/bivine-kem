@@ -7,7 +7,7 @@ import BiVineProof.ConcreteGameHopping
 
 Formal **First-Order ($t = 1$) Ishai–Sahai–Wagner (ISW) Probing Security** (exact uniform-marginal
 distribution independence over finite `Fin q`, instantiated to `F_251` with `q = 251`) and
-**`BiVine-KEM v2` pure single-matrix ciphertext (zero mask `d`) FO soundness** — zero `sorry`,
+**`BiVine-KEM` pure single-matrix ciphertext (zero mask `d`) FO soundness** — zero `sorry`,
 zero external dependencies, zero custom axioms.
 
 Proves:
@@ -27,8 +27,8 @@ Proves:
        (b) Formal 1-probing security of output share `c0`: count of `z` with `c0 = v` is `1`,
        (c) Formal 1-probing security of output share `c1`: count of `z` with `c1 = v` is `1`,
        (d) Formal 1-probing security of masked cross wires `a0*b0 + z` and `a1*b1 - z`: count `1`.
-  4. `bivine_v2_pure_matrix_fo_correctness` (Theorem 52):
-     Direct correctness & FO re-encryption equivalence for `BiVine-KEM v2` where `r ∈ R^K` IS
+  4. `bivine_pure_matrix_fo_correctness` (Theorem 52):
+     Direct correctness & FO re-encryption equivalence for `BiVine-KEM` where `r ∈ R^K` IS
      the message directly and the ciphertext is purely the single matrix `C = sum r_i M_i + E(r)`.
 -/
 
@@ -300,17 +300,17 @@ theorem isw_mul_first_order_probing_secure {q : Nat} (hq : 0 < q)
   · rw [hc0_eq]; exact hitCount_modAdd hq _ v
   · rw [hc1_eq]; exact hitCount_modSub hq _ v
 
-/-! ## 3. BiVine-KEM v2 Pure Single-Matrix Ciphertext FO Soundness -/
+/-! ## 3. BiVine-KEM Pure Single-Matrix Ciphertext FO Soundness -/
 
 /--
-**Theorem 52 (`bivine_v2_pure_matrix_fo_correctness`):**
-Direct end-to-end correctness and FO re-encryption soundness for **`BiVine-KEM v2`**, where
+**Theorem 52 (`bivine_pure_matrix_fo_correctness`):**
+Direct end-to-end correctness and FO re-encryption soundness for **`BiVine-KEM`**, where
 `r ∈ R^K` IS the message directly, `E = deriveE(r)` has `rank <= r_E`, and the ciphertext is
 purely the single matrix `C = sum_i r_i M_i + deriveE(r)` (zero auxiliary mask `d`):
 If either Branch 1 (right kernel of `Y`) or Branch 2 (left kernel of `Y^T`) yields a unique
 candidate `r_hat`, then `r_hat = r` AND `C - sum_i r_hat_i M_i = deriveE(r_hat)`!
 -/
-theorem bivine_v2_pure_matrix_fo_correctness {R : Type} [CommRing R] {K n : Nat}
+theorem bivine_pure_matrix_fo_correctness {R : Type} [CommRing R] {K n : Nat}
     (M : Fin K → Mat R n n)
     (deriveE : (Fin K → R) → Mat R n n)
     (r r_hat : Fin K → R)
