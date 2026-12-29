@@ -4,7 +4,7 @@
 
 > Measure the platforms without carry-less multiply (x86 without GFNI, Cortex-M3/M4) before promising speed-ups there.
 
-This note covers Cortex-M3 (static estimate) and x86_64 (measured on a GitHub Actions runner, Section 4.3; fixed and restructured since, Section 4.4, with the new code still to be measured on x86). Section 5 is a design note for condition 1 (no secret-indexed table loads), as enforced in `scripts/audit_asm.py`.
+This note covers Cortex-M3 (static estimate) and x86_64 (measured on a GitHub Actions runner, Section 4.3; fixed and restructured since, Section 4.4, measured on an Intel i5-12400T, Section 4.5). Section 5 is a design note for condition 1 (no secret-indexed table loads), as enforced in `scripts/audit_asm.py`.
 
 Every figure is labelled with how it was obtained:
 
@@ -18,7 +18,8 @@ Every figure is labelled with how it was obtained:
 |---|---|---|---|
 | Cortex-M3 (static estimate) | GF(2⁸) is slower on single multiplication (2.4–2.7×), variable × variable dot products (1.7–2.2×) and scalar × vector axpy (1.35–1.55×). It is faster on Gauss–Jordan row elimination (1.6–1.9×). | Streaming encapsulation at L1 takes about 0.88× the F₂₅₁ cycles. Keccak dominates on M3. Dropping the rejection loop and the 8-byte secret sampling outweighs the slower axpy. | **Provisionally met as "no regression", not as a speed-up.** Promise "about the same, up to ~10% faster" on M3, not the 2–3× of NEON. Confirm with DWT cycle counts on hardware before stating it in the paper. Variable × variable products must be written in axpy or bit-sliced form, never as per-element `gf256::mul`. Masked decapsulation is not covered here. |
 | x86_64 without GFNI (measured, AMD EPYC 9V45 with GFNI hidden) | Σ rᵢMᵢ 7.0–9.2× faster than F₂₅₁ AVX2 (1.4–2.4× with tables rebuilt per row). Gauss–Jordan 0.48–0.70× (slower). Variable × variable dot products 5.8–7.4× slower (AVX2 shift-xor against `vpmaddwd`). | Not run end to end. Encapsulation would gain (Σ rᵢMᵢ and the removed rejection loop); decapsulation's Gauss–Jordan and every variable × variable product would lose unless restructured. | **Not met on that run; re-measurement pending.** Two benchmark bugs found since, a new Gauss–Jordan and no variable × variable products in decaps (Section 4.4). |
-| x86_64 with GFNI (measured, same runner) | axpy and dot faster than PSHUFB; Σ rᵢMᵢ 7.3–11.9× faster than F₂₅₁. The GFNI Gauss–Jordan benchmark is slower than PSHUFB, which points at the benchmark kernel (Section 4.3). | Not run end to end | Not part of condition 4 (GFNI is a carry-less multiply). |
+| x86_64 without GFNI (measured, Intel i5-12400T, PSHUFB backend, after the fixes) | Σ rᵢMᵢ 4.5–6.1× faster. Column-major constant-time Gauss–Jordan 2.15–2.29× faster than the same algorithm over F₂₅₁ (old per-row-table design 0.76–1.00×). Variable × variable dot products 4.3–5.6× slower, no longer used by decaps. | Encaps 1.20–1.31×, decaps 1.69–2.02× faster than F₂₅₁ with a vectorized sampler (e2e skeleton within 1% of the real KEM). | **Met.** Section 4.5. |
+| x86_64 with GFNI (measured: AMD EPYC 9V45, then Intel i5-12400T) | axpy and dot faster than PSHUFB on both. The slow GFNI Gauss–Jordan of the first run was the `memcpy` tail; on the i5 the column-major solve is 2.60–2.92× faster than F₂₅₁, and end to end decaps is 1.86–2.24× faster than F₂₅₁ with a vectorized sampler. | Encaps 1.20–1.33×, decaps 1.86–2.24× (e2e skeleton) | Not part of condition 4 (GFNI is a carry-less multiply). |
 
 ## 2. Cortex-M3: static cycle estimate
 
@@ -283,6 +284,29 @@ GitHub Actions run [52446377931](https://github.com/DrWhax/bivine-kem/actions/ru
 **End-to-end skeleton** (`cargo run --release -- e2e`, [`src/e2e.rs`](src/e2e.rs)). Streaming encaps and decaps, single-threaded, in three variants: F₂₅₁ as today, F₂₅₁ with a vectorized public sampler, and GF(2⁸) (NEON; PSHUFB/AVX2 and GFNI on x86). The F₂₅₁ skeleton is bit-exact against `bivine-kem` and runs within 1–6% of it. The aarch64 results are in [analysis/f256_evaluation.md](../../analysis/f256_evaluation.md), Section 3.
 
 **x86 status: correct, not yet timed.** Under QEMU user mode (`-cpu max`: AVX2, no GFNI) the full default mode and the e2e mode at L1/L3/L5 pass, with and without `F256_NO_GFNI=1`; under `-cpu Westmere` (SSSE3 only) they pass on the portable backend; under Rosetta (SSSE3) the default mode and e2e L1 pass. The GFNI backend has passed the same tests only in the `--cfg f256_emulate_gfni` build, which replaces `vgf2p8mulb` with a byte-wise multiply; the instruction itself has not run yet, and the self-test at start-up panics on any mismatch on real hardware. To measure: `bench/f256_kernels/run_x86.sh [output directory]` on an x86-64 Linux machine (it records the CPU, governor and load, then runs the kernel tables and the e2e mode with and without GFNI, and once with `-C target-cpu=native`). The default build is the one to report: `bivine-kem` and the GF(2⁸) backends select AVX2 and GFNI at run time.
+
+### 4.5 Results on an Intel Core i5-12400T (December 2026)
+
+`bench/f256_kernels/run_x86.sh` at commit `4d6c544` on an Intel Core i5-12400T (Alder Lake, 6 cores / 12 threads, AVX2, GFNI, PCLMULQDQ, VPCLMULQDQ, SHA-NI, no AVX-512; Debian 13, Linux 6.12, Rust 1.101, `powersave` governor, pinned with `taskset -c 2`, load average 0.3–0.9). Default build (run-time feature detection).
+
+- **Self-test:** passed on every path, including `vgf2p8mulb` in the GF(2⁸) backends, the solver and nullspace, which is the first execution of the GFNI kernels on hardware. The run with `F256_NO_GFNI=1` passed on the PSHUFB and portable paths.
+
+| Kernel, ns per element (n = 156 / 228 / 306) | F₂₅₁ AVX2 | GF PSHUFB AVX2 (no GFNI) | GF GFNI |
+|---|---|---|---|
+| axpy | 0.075 / 0.074 / 0.068 | 0.098 / 0.056 / 0.048 | 0.083 / 0.048 / 0.038 |
+| Dot product (variable × variable) | 0.052 / 0.041 / 0.036 | AVX2 shift-xor: 0.223 / 0.198 / 0.200 (4.3–5.6× slower) | 0.100 / 0.070 / 0.057 |
+
+| L1 / L3 / L5, one branch, ms | F₂₅₁ | GF PSHUFB (no GFNI) | GF GFNI |
+|---|---|---|---|
+| Σ rᵢMᵢ, pre-expanded | 0.375 / 1.100 / 2.572 | 0.061 / 0.215 / 0.572 (6.1× / 5.1× / 4.5×) | 0.054 / 0.193 / 0.500 |
+| Gauss–Jordan, old per-row design (memcpy tail fixed) | 0.449 / 1.213 / 2.527 | 0.592 / 1.357 / 2.529 (0.76× / 0.89× / 1.00×) | 0.490 / 1.117 / 2.051 (0.92× / 1.09× / 1.23×) |
+| Gauss–Jordan, fixed schedule on padded rows | 0.447 / 1.052 / 2.453 | 0.340 / 0.771 / 1.503 (1.31× / 1.36× / 1.63×) | 0.127 / 0.295 / 0.630 (3.5× / 3.6× / 3.9×) |
+| Constant-time solve, column-major (`solve_colmajor`) | 0.267 / 0.839 / 1.911 | 0.124 / 0.370 / 0.833 (2.15× / 2.26× / 2.29×) | 0.103 / 0.300 / 0.655 (2.60× / 2.80× / 2.92×) |
+| Today's `decaps_core::ct_solve_unique`, for reference | 0.951 / 2.345 / 4.794 | | |
+
+**Verdict for x86 without GFNI: met.** Σ rᵢMᵢ clears 1.3× at every level, and the Gauss–Jordan the decapsulation would use (column-major) clears 1.0× by a factor of more than 2. Variable × variable products remain 4.3–5.6× slower, which is why decaps is built without them (Section 4.4). End to end, GF(2⁸) with PSHUFB is 1.20–1.31× faster for encaps and 1.69–2.02× for decaps than F₂₅₁ with a vectorized sampler; the table is in [analysis/f256_evaluation.md](../../analysis/f256_evaluation.md), Section 3.
+
+**The GFNI anomaly is resolved.** With the `memcpy` tail fixed, GFNI beats PSHUFB in every Gauss–Jordan design (old design 0.92–1.23× of F₂₅₁, against 0.26–0.38× on the first run), as the diagnosis in Section 4.4 predicted.
 
 ## 5. Condition 1: checking for secret-indexed table loads in `audit_asm.py` (design note)
 
