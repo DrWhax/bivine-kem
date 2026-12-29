@@ -101,6 +101,30 @@ jobs:
       - name: Cortex-M3 assembly audit (no udiv/sdiv/umlal/smlal; umull only as checked_mul)
         run: python3 scripts/audit_asm.py --target thumbv7m-none-eabi
 
+  wasm32:
+    name: wasm32 (wasm32-wasip1 under wasmtime; 32-bit, single-threaded)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/bivine-kem
+      - name: Install wasmtime
+        uses: bytecodealliance/actions/wasmtime/setup@v1
+      # Runs the 32-bit code paths (fold16 field reductions, Poly1305 16-bit multiplies) and the
+      # black_box fallback of ct::opaque. `parallel` is off: WASI preview 1 has no threads.
+      # Tests that need unwinding are compiled out (#[cfg(panic = "unwind")]) or skipped by libtest.
+      - name: Unit and integration tests on wasm32-wasip1
+        working-directory: crates/bivine-kem
+        env:
+          CARGO_TARGET_WASM32_WASIP1_RUNNER: wasmtime
+        run: |
+          cargo test --release --target wasm32-wasip1 --no-default-features --features std --lib --tests
+          cargo test --release --target wasm32-wasip1 --no-default-features --lib
+
   inlean-freshness:
     name: inlean vendored results match Lean v4.36.0
     runs-on: ubuntu-latest

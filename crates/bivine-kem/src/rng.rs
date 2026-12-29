@@ -4,7 +4,11 @@
 //! - macOS / iOS / BSD: `getentropy(2)` (direct Darwin/libc CSPRNG syscall),
 //! - Linux: `getrandom(2)` (kernel CSPRNG syscall, zero file descriptors required),
 //! - Other Unix: `/dev/urandom` (kernel CSPRNG),
-//! - Windows: `BCryptGenRandom` (`BCRYPT_USE_SYSTEM_PREFERRED_RNG`).
+//! - Windows: `BCryptGenRandom` (`BCRYPT_USE_SYSTEM_PREFERRED_RNG`),
+//! - WASI preview 1 (`wasm32-wasip1`): the host's `random_get`.
+//!
+//! Other targets (for example `wasm32-unknown-unknown`) have no entropy source here and return
+//! [`RngError`]; use the `*_deterministic` APIs with caller-supplied seeds there.
 
 use core::fmt;
 
@@ -118,7 +122,22 @@ pub fn os_random_bytes(out: &mut [u8]) -> Result<(), RngError> {
         Ok(())
     }
 
-    #[cfg(not(any(unix, windows)))]
+    #[cfg(all(target_os = "wasi", target_env = "p1"))]
+    {
+        // Raw import, as in the `wasi` crate: `random_get(buf: i32, buf_len: i32) -> errno`.
+        #[link(wasm_import_module = "wasi_snapshot_preview1")]
+        unsafe extern "C" {
+            fn random_get(buf: *mut u8, buf_len: usize) -> i32;
+        }
+        // SAFETY: valid buffer pointer and length; the host writes exactly `out.len()` bytes.
+        let errno = unsafe { random_get(out.as_mut_ptr(), out.len()) };
+        if errno != 0 {
+            return Err(RngError);
+        }
+        Ok(())
+    }
+
+    #[cfg(not(any(unix, windows, all(target_os = "wasi", target_env = "p1"))))]
     {
         let _ = out;
         Err(RngError)

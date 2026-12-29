@@ -1506,7 +1506,11 @@ mod tests {
     fn test_matrix_shape_overflow_rejected() {
         let big = usize::MAX / 2 + 1; // big * 2 wraps to 0
         assert!(Matrix::from_bytes(big, 2, &[]).is_none());
-        assert!(std::panic::catch_unwind(|| Matrix::from_vec(big, 2, Vec::new())).is_err());
-        assert!(std::panic::catch_unwind(|| Matrix::zeros(big, 2)).is_err());
+        // `catch_unwind` needs unwinding; wasm32 test builds abort on panic.
+        #[cfg(panic = "unwind")]
+        {
+            assert!(std::panic::catch_unwind(|| Matrix::from_vec(big, 2, Vec::new())).is_err());
+            assert!(std::panic::catch_unwind(|| Matrix::zeros(big, 2)).is_err());
+        }
     }
 }
