@@ -5,6 +5,7 @@
 BiVine-KEM is an experimental post-quantum key encapsulation mechanism (KEM) over the field F₂₅₁.
 It uses a **bipartite oil-and-vinegar trapdoor** and adds no extra algebraic structure.
 BiVine-PKE adds public-key encryption on top, as HPKE (RFC 9180) base mode over the KEM.
+Its HPKE `kem_id` (`0xFF00 | id`) is an unregistered placeholder, so it does not interoperate with other HPKE implementations ([SPEC §6.5](SPEC.md#65-pkeencrypt_derandpk-plaintext-aad-m-and-pkedecryptsk-pke_ct-aad)).
 
 The repository has a Rust implementation, a Lean 4 formalization, and Python cryptanalysis scripts.
 It started from [Crypto Note 000067, *Oil and Vinegar Implies Public-Key Encryption*](https://github.com/anthropics/crypto-notes/tree/main/notes/000067-pke-from-oil-and-vinegar).
@@ -61,7 +62,8 @@ How the numbers were measured:
 ```bash
 cd crates/bivine-kem
 cargo test --release                                 # unit and integration tests
-cargo run --release --example gen_kat -- --verify    # check known-answer vectors
+cargo run --release --example gen_kat -- --verify    # check known-answer vectors (KEM)
+cargo run --release --example gen_hpke_kat -- --verify  # check known-answer vectors (HPKE)
 cargo run --release                                  # benchmarks
 
 cd ../../lean && lake build                          # check the Lean proofs

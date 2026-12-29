@@ -77,6 +77,9 @@ jobs:
       - name: Verify NIST-style KAT vectors
         working-directory: crates/bivine-kem
         run: cargo run --release --example gen_kat -- --verify
+      - name: Verify BiVine-HPKE KAT vectors (RFC 9180 base mode, all four sets)
+        working-directory: crates/bivine-kem
+        run: cargo run --release --example gen_hpke_kat -- --verify
       - name: Verify 11-tier BiVine-Challenge ladder
         working-directory: crates/bivine-kem
         run: cargo run --release --example challenge_ladder -- --verify-manifest

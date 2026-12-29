@@ -376,6 +376,8 @@ The crate also exposes the full base-mode API (`crate::hpke`): non-empty `info`,
 
 **KEM identifier.** RFC 9180 creates the KEM identifier registry with the "Specification Required" policy and no private-use range. BiVine-KEM is not registered; `0xFF00 | id` (`0xFF00`, `0xFF01`, `0xFF03`, `0xFF05`) is unassigned in the IANA registry and is used here as a placeholder for research only. It is not interoperable with other HPKE implementations.
 
+Known-answer vectors for the whole construction, laid out like RFC 9180 Appendix A (key schedule, Seal at sequence numbers 0, 1, 2, 4, 255 and 256, and three exports, for all four parameter sets), are in [crates/bivine-kem/kat/bivine_hpke_kat.txt](crates/bivine-kem/kat/bivine_hpke_kat.txt). `cargo run --release --example gen_hpke_kat -- --verify` regenerates them and re-derives the key schedule with HKDF directly; `tests/hpke_kat.rs` checks the Toy and level-1 vectors through the public API.
+
 The key schedule is checked against RFC 9180, Appendix A.2.1; SHA-256, HMAC, HKDF and ChaCha20-Poly1305 against RFC 6234, NIST CAVP, RFC 4231, RFC 5869 and RFC 8439 (`crates/bivine-kem/tests/hpke_rfc_vectors.rs`).
 
 ---
