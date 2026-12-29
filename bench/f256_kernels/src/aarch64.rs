@@ -612,5 +612,7 @@ pub fn run() {
     }
 
 
+    crate::e2e::solve_rows(&mut rng, &crate::e2e::gf_impls());
+
     sampling_costs(&mut rng);
 }

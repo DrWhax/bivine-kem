@@ -6,6 +6,8 @@ edition = "2024"
 [dependencies]
 # portable constant-time kernels (Cortex-M3 candidates), checked by the self-test
 f256_cm3 = { path = "cortex_m3" }
+# the e2e mode and the solve rows call the real crate (single thread: no `parallel`)
+bivine-kem = { path = "../../crates/bivine-kem", default-features = false, features = ["std"] }
 
 [profile.release]
 opt-level = 3

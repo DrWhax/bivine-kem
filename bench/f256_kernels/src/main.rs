@@ -1,7 +1,9 @@
 //! Micro-benchmark: F_251 (current BiVine kernels) vs GF(2^8) = F_2[x]/(x^8+x^4+x^3+x+1).
-//! Standalone crate: it does not link `bivine-kem`; its only dependency is `cortex_m3/`, the
-//! portable constant-time kernels that `cm3_cycles.py` analyses for Cortex-M3. Run it with
-//! `cargo run --release` in `bench/f256_kernels`.
+//! Run it with `cargo run --release` in `bench/f256_kernels`; `cargo run --release -- e2e` runs
+//! the end-to-end skeleton benchmark instead (`src/e2e.rs`). Dependencies: `cortex_m3/` (the
+//! portable constant-time kernels that `cm3_cycles.py` analyses for Cortex-M3) and
+//! `bivine-kem` itself (default features off, `std` on: single thread), for the F_251 solve
+//! rows and the e2e calibration.
 //!
 //! - aarch64 (`src/aarch64.rs`): the NEON kernels (TBL, PMULL) that produced the kernel tables
 //!   of `analysis/f256_evaluation.md`.
@@ -9,15 +11,24 @@
 //!   PSHUFB split-nibble tables (SSSE3, AVX2), AVX2 shift-and-xor, the portable kernels, and
 //!   GFNI `vgf2p8mulb` when the CPU has it (runtime detection). See `condition4.md`.
 //! - other targets: the portable kernels only.
+//! - `src/gf.rs`, `src/gf_neon.rs`, `src/gf_x86.rs`: the GF(2^8) backend trait (NEON, PSHUFB,
+//!   GFNI, portable) and the constant-time column-major Gauss-Jordan used by the solve rows and
+//!   by the e2e skeleton.
 //!
 //! Every target first checks each kernel bit for bit against a scalar reference, then prints
-//! hot-cache throughput, the encaps-shaped kernel C = sum_i r_i M_i, one Gauss-Jordan branch
+//! hot-cache throughput, the encaps-shaped kernel C = sum_i r_i M_i, the Gauss-Jordan rows
 //! (aarch64 and x86_64) and the sampling costs.
 
 #[cfg(target_arch = "aarch64")]
 mod aarch64;
 #[cfg(target_arch = "x86_64")]
 mod x86;
+mod e2e;
+mod gf;
+#[cfg(target_arch = "aarch64")]
+mod gf_neon;
+#[cfg(target_arch = "x86_64")]
+mod gf_x86;
 
 #[allow(dead_code)]
 mod keccak {
@@ -237,8 +248,26 @@ fn run_portable() {
     sampling_costs(&mut rng);
 }
 
+/// Self-test of the GF(2^8) backends, the column-major solvers and the vector sampler.
+fn gf_self_test() {
+    let mut rng = Rng(0x6a09_e667_f3bc_c908);
+    gf::self_test_portable(&mut rng);
+    let impls = e2e::gf_impls();
+    for g in &impls {
+        (g.self_test)(&mut rng);
+    }
+    e2e::self_test_sampler();
+    let names: Vec<&str> = impls.iter().map(|g| g.name).collect();
+    println!("self-test OK (GF(2^8) backends {}: kernels exhaustive, solve and nullspace vs reference; vector F251 sampler bit-exact)", names.join(", "));
+}
+
 fn main() {
+    if std::env::args().skip(1).any(|a| a == "e2e") {
+        e2e::run();
+        return;
+    }
     portable_self_test();
+    gf_self_test();
     #[cfg(target_arch = "aarch64")]
     aarch64::run();
     #[cfg(target_arch = "x86_64")]

@@ -73,7 +73,27 @@ fn cpu_model() -> String {
                 .and_then(|l| l.split(':').nth(1))
                 .map(|m| m.trim().to_string())
         })
+        .or_else(|| {
+            // macOS (Rosetta 2)
+            let out = std::process::Command::new("sysctl").args(["-n", "machdep.cpu.brand_string"]).output().ok()?;
+            out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        })
         .unwrap_or_else(|| "unknown (no /proc/cpuinfo)".to_string())
+}
+
+/// CPU model and the features that select the paths (for the e2e header).
+pub(crate) fn cpu_line() -> String {
+    let cpu = Cpu::detect();
+    format!(
+        "{} | x86_64: SSSE3 {}, AVX2 {}, GFNI {}{}, PCLMULQDQ {}, AVX-512BW {}",
+        cpu_model(),
+        yes(cpu.ssse3),
+        yes(cpu.avx2),
+        yes(cpu.gfni),
+        if cpu.gfni_hidden { " (present, hidden by F256_NO_GFNI)" } else { "" },
+        yes(cpu.pclmul),
+        yes(cpu.avx512bw)
+    )
 }
 
 // ---------------------------------------------------------------- F_251 portable (simd.rs scalar refs)
@@ -1107,6 +1127,8 @@ pub fn run() {
         println!("{name}: {m} x {w}: F251 row_elim {f251_path} {:.3} ms | GF {gf_path} {:.3} ms ({:.2}x) | {gfni}",
             t251 / 1e6, t256 / 1e6, t251 / t256);
     }
+
+    crate::e2e::solve_rows(&mut rng, &crate::e2e::gf_impls());
 
     sampling_costs(&mut rng);
 }
