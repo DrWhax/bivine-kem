@@ -2,15 +2,15 @@
 
 **Question.** Should BiVine-KEM move from the prime field F₂₅₁ to the binary field F₂₅₆ = GF(2⁸)? The claim to check: the paper's reason for odd q does not apply to bipartite forms. If so, F₂₅₆ gives the same security at the same size, and it removes rejection sampling, the sampling bias, strict decoding and the mod-251 masking conversions.
 
-**Answer.** Mostly yes. Switch, but only under the conditions in Section 7. Each claim below is labelled **measured** (a script or benchmark was run) or **argued** (reasoning only).
+**Answer.** The technical case holds: the same security and sizes, fewer moving parts, and faster on NEON. But do not switch yet. Section 8 records the go/no-go check against the four conditions of Section 7: conditions 2 and 3 are open and condition 4 fails on x86 without GFNI, so the answer for now is **no-go**. Each claim below is labelled **measured** (a script or benchmark was run) or **argued** (reasoning only).
 
 | | F₂₅₁ (today) | F₂₅₆ = F₂[x]/(x⁸+x⁴+x³+x+1) |
 |---|---|---|
 | Estimated security, sizes, parameters | — | Identical (measured: the Support Minors costs do not depend on q) |
 | Structural rank behaviour, Support Minors b = 1, 2 | Generic | Generic, in 42 of 42 toy instances (measured) |
 | Σ rᵢMᵢ kernel (NEON, 1 thread) | 1× | 2.3–3.8× faster (measured) |
-| Streaming encaps / decaps (1 thread) | 1× | About 2× faster as the code stands; about 1.3× against a vectorized F₂₅₁ sampler (estimated from a profile) |
-| Masked decaps | 1× | About 2× faster (estimated from a profile). The A2B/B2A gadgets and Lean Theorems 77 and 78 go away. |
+| Streaming encaps / decaps (1 thread) | 1× | About 2.1× / 1.7× faster as the code stands; about 1.3× / 1.2× against a vectorized F₂₅₁ sampler (estimated from a profile) |
+| Masked decaps | 1× | About 1.7× faster (estimated from a profile). The A2B/B2A gadgets and Lean Theorems 77 and 78 go away. |
 | One-time cost | — | About 3–4k Rust lines, 3 Lean modules, the inlean primitives, 35 Python scripts, KATs and challenges |
 
 The scripts are in the repository: [f256/estimate.py](f256/estimate.py) (Table 1), [f256/descent.py](f256/descent.py), [f256/sm_rank_experiment.py](f256/sm_rank_experiment.py) and [f256/sm_rank_more.py](f256/sm_rank_more.py) (Section 3), the kernel benchmark crate [bench/f256_kernels](../bench/f256_kernels/) (Section 4) and the profile parser [bench/profile_attribution.py](../bench/profile_attribution.py). The raw `sample` profiles are not kept; [bench/README.md](../bench/README.md) says how to record new ones.
@@ -29,15 +29,13 @@ The table uses the functions of `analysis/security_estimator.py`, imported and n
 | | 256 | 203.66 | n/a¹ | **202.07** | 500.3 / 260.3 | 629.9 / 325.9 | 251.6 | 2⁻²⁷²·⁰ | same |
 | L5 (102,306,202,82) | 251 | 268.32 | n/a¹ | **266.73** | 675.1 / 348.3 | 836.2 / 429.7 | 304.2 | 2⁻³³⁴·⁸ | 2,101,641 / 93,636 |
 | | 256 | 268.32 | n/a¹ | **266.73** | 677.4 / 349.4 | 839.1 / 431.1 | 304.2 | 2⁻³³⁶·⁰ | same |
-| old L1 (62,186,124,38) | 251 | 137.73 | 134.35 | **132.76** | 322.4 / 170.9 | 515.3 / 268.2 | 223.1 | 2⁻³⁹⁸·⁶ | 476,689 / 34,596 |
-| | 256 | 137.73 | 134.35 | **132.76** | 323.5 / 171.5 | 517.1 / 269.1 | 223.1 | 2⁻⁴⁰⁰·⁰ | same |
 
-¹ At L3 and L5, n − K = o, and the KKM variant of the row annihilator does not apply. The quantum Support Minors version costs 380 bits at L3 and 517 bits at L5.
+¹ At L3 and L5 (n − K = o and o + 2), the projected instance is too small for the KKM variant of the row annihilator. The quantum Support Minors version costs 380 bits at L3 and 517 bits at L5.
 
 - `double_kkm_support_minors_cost` and the KKM part of `row_annihilator_cost` take q as an argument but never use it. The floor is therefore independent of q **by construction**. The attacks that guess field elements (kernel, Kipnis–Shamir, hybrid Support Minors) scale with log₂q and gain only 0.29% (8 / 7.97).
 - The DFR bound (q/(q−1))²·q^(−2(o−r_E+1)) improves by 0.74 / 1.0 / 1.2 bits at L1 / L3 / L5. The gap o − r_E = 12 / 16 / 20 does not change: one less would miss the DFR ≤ 2^−(λ+64) rule by 0.01 bits with F₂₅₆ (0.7–1.2 bits with F₂₅₁).
 - **Result.** Both fields give the same parameter sets, the same sizes and the same design-rule margins. The estimator cannot tell the two fields apart. The real question is whether the "generic" (Bardet–Gilard) rank behaviour also holds in characteristic 2. Section 2 tests that.
-- *Note.* `ParamSet.bytes_per_elem` returned 2 for q = 256 at HEAD. The working tree already fixes this: it now uses `(q-1).bit_length()`.
+- *Note.* `ParamSet.bytes_per_elem` uses `(q-1).bit_length()`, so q = 256 counts one byte per element.
 
 ## 2. Attack surface in characteristic 2 and with subfields F₂, F₄, F₁₆
 
@@ -99,48 +97,49 @@ Symmetrising does not help an attacker either. O_Lᵀ(M + Mᵀ)O_R = (O_Rᵀ M O
 
 **Profile of the real crate (measured).**
 
-- *Setup.* A HEAD snapshot of the old L1 set, run on 1 thread without `parallel` and sampled with macOS `sample`.
-- *Single-thread times.* Encaps (streaming) 7.6 ms, decaps 21.8 ms, masked decaps 294 ms.
-- *Encaps.* The scalar rejection loop takes **45%** of streaming encaps. SHAKE128 takes 31%, `pk_hash` 10%, U/V sampling 3% and Σ rᵢMᵢ only **5%**.
-- *Decaps.* Rejection takes 37%, SHAKE128 24%, `ct_solve_unique` 14% and building the systems 10%.
+- *Setup.* `BiVine-KEM-128` on 1 thread (`--no-default-features --features std`). [`profile_target`](../crates/bivine-kem/examples/profile_target.rs) loops one operation and macOS `sample` records it for 9 s; [profile_attribution.py](../bench/profile_attribution.py) gives inclusive times, and self times come from the same call tree. The machine was loaded (load average about 25), so the absolute times are indicative. The estimates below use only the fractions.
+- *Single-thread times.* Encaps (streaming) 4.66 ms, decaps 13.1 ms, masked decaps 142 ms.
+- *Encaps.* The scalar rejection loop (self time of `squeeze_fp_public_4`) takes **46%** of streaming encaps. SHAKE128 takes 29%, `pk_hash` 10%, U/V sampling 4% and Σ rᵢMᵢ only **4%**.
+- *Decaps.* Rejection takes 35%, SHAKE128 22%, `ct_solve_unique` 13% and building the systems (`columns_from_blocks` and the streaming passes) 17%.
 - *Correction to the premise.* Encaps is dominated by Σ rᵢMᵢ only with a pre-expanded key. Streaming encaps is dominated by public-matrix expansion.
 
 **End-to-end impact (estimated).** These figures combine the profile fractions with the kernel speed-ups above.
 
-- *Streaming, old L1.* Encaps drops from 7.6 to about 3.7 ms and decaps from 21.8 to about 12 ms, both about 2×.
-- *Where the streaming gain comes from.* Most of it is the removed rejection loop. A vectorized F₂₅₁ rejection sampler, which has not been written (TBL compaction at about 0.15 ns per byte, assumed), would bring F₂₅₁ to about 4.8 ms and 15 ms. F₂₅₆ would then be ahead by only about 1.3× and 1.25×.
-- *Pre-expanded encaps, new L1.* About 0.48 ms drops to about 0.20 ms (about 2.4×).
+- *Streaming, L1.* Encaps drops from 4.7 to about 2.2 ms (about 2.1×) and decaps from 13.1 to about 7.5 ms (about 1.7×). The rejection loop goes, U/V sampling needs 8× fewer permutations, Σ rᵢMᵢ and Gauss–Jordan get the kernel speed-ups above, and everything else is unchanged.
+- *Where the streaming gain comes from.* Most of it is the removed rejection loop. A vectorized F₂₅₁ rejection sampler, which has not been written (TBL compaction at about 0.15 ns per byte, assumed), would bring F₂₅₁ to about 2.9 ms and 9.3 ms. F₂₅₆ would then be ahead by only about 1.3× and 1.2×.
+- *Pre-expanded encaps, L1.* About 0.48 ms drops to about 0.20 ms (about 2.4×).
 - *Pre-expanded decaps.* About 1.2–1.3× faster.
 
 **x86 (argued).**
 
-- *Current F₂₅₁ AVX2 kernel.* `axpy_u32` widens to u32 and uses `vpmulld`: 8 lanes per iteration and 2 µops at about 10 cycles latency.
-- *GFNI.* `vgf2p8mulb` does 32 (VEX) or 64 (EVEX) products per instruction with 0x11B built in. This makes both axpy and variable × variable products about 4–8× cheaper. GFNI is available on Intel Ice Lake and later, on Alder Lake (should apply to the i5-12400T in the README, not verified), and on AMD Zen 4 and later.
+- *Current F₂₅₁ AVX2 kernel.* `axpy_u32` widens to u32 and multiplies with `_mm256_mullo_epi32`, 8 lanes per iteration. Both operands are below 2¹⁶, so LLVM emits `vpmaddwd` (1 µop) rather than `vpmulld` (2 µops); the disassembly of `bench/f256_kernels` confirms it.
+- *GFNI.* `vgf2p8mulb` does 32 (VEX) or 64 (EVEX) products per instruction with 0x11B built in. This makes both axpy and variable × variable products about 4–8× cheaper. GFNI is available on Intel Ice Lake and later, on Alder Lake, and on AMD Zen 4 and later.
 - *Without GFNI* (Skylake to Comet Lake, Zen 1–3).
   - `vpshufb` nibble tables handle scalar × vector products at about 2× the current speed.
   - Variable × variable products (Y = O_LᵀCO_R, Mᵢxⱼ, UVᵀ) have no cheap instruction. They need restructuring into scalar × vector form, or bit-slicing.
-- **Cortex-M3/M4 (bare metal)** has no carry-less multiply. A GF(2⁸) multiply costs about 30 cycles in constant-time shift-and-XOR form, compared with a 1-cycle `MUL` plus `fold16` today. Options: bit-slicing, or per-coefficient tables indexed only by public bytes, which is constant time on cacheless cores. Unmasked bare-metal speed could regress, so measure before committing.
+- *Measured kernels.* Section 8 and [condition4.md](../bench/f256_kernels/condition4.md) give the GitHub Actions results for the PSHUFB and GFNI kernels.
+- **Cortex-M3/M4 (bare metal)** has no carry-less multiply. The static estimate in [condition4.md](../bench/f256_kernels/condition4.md) (instruction counts from the compiled listing times the Cortex-M3 TRM timings, not a measurement) puts a single GF(2⁸) multiply at 38 cycles against 14–16 for F₂₅₁. GF(2⁸) is 1.35–1.55× slower in axpy and 1.7–2.2× slower in variable × variable dot products (bit-sliced), but 1.6–1.9× faster in Gauss–Jordan row elimination. Because Keccak dominates on M3, dropping the rejection loop and the 8-byte secret sampling outweighs the slower axpy: streaming L1 encapsulation comes to about 0.88× the F₂₅₁ cycles. Hardware cycle counts are still needed.
 - Every path must avoid log/exp tables, because they are secret-indexed loads.
 
 ## 4. Masking (measured profile, argued design)
 
 **Shares.** With q = 2⁸, additive shares are XOR shares. The output bytes of the masked SHAKE are therefore valid field shares, and field shares can be absorbed directly.
 
-**Where masked decaps spends its time today (old L1).**
+**Where masked decaps spends its time today (L1, same profile as Section 3).**
 
-- *U′/V′ derivation.* `squeeze_fp_secret_masked3` takes **33%**. Of this, B2A (`b2a_u64_mod251_3share`) is 19% and masked Keccak squeezing 13%, because each element costs 8 masked bytes.
-- *Masked RREF.* 32%, of which mask randomness is about 21% of the total.
-- *Zero check.* The A2B zero check takes 4%.
-- *Mask randomness.* `MaskRng` randomness takes 57% inclusive. `next_fp` draws 8 bytes per F₂₅₁ mask; an F₂₅₆ mask is 1 byte.
-- *Estimate.* With these removed or reduced, masked decaps takes about 45–50% of today's time (about 2×).
+- *U′/V′ derivation.* `squeeze_fp_secret_masked3` takes **36%**. B2A (`one_bit_b2a_3share_fp`) is 7% and masked Keccak squeezing 13%, because each element costs 8 masked bytes. Mask randomness drawn inside the derivation is 27% of the total.
+- *Masked RREF.* `ct_masked_right_nullspace_fixed3` takes 27%, of which mask randomness is 16% of the total.
+- *Zero check.* The A2B zero check (`a2b_fp251_x64_planes3`) takes 2%.
+- *Mask randomness.* The SHAKE256×2 generator behind `MaskRng` takes 53% inclusive. `next_fp` draws 8 bytes per F₂₅₁ mask; an F₂₅₆ mask is 1 byte. About 13 points of the 53 are bit masks for the masked Keccak (`sec_and3_u64`), which do not change.
+- *Estimate.* Removing B2A and the A2B zero check and cutting both the field-mask randomness and the masked squeezing of U′/V′ by 8× saves about 40–45% of the time: masked decaps would take about 55–60% of today's time (about 1.7×).
 
 | Component | With F₂₅₆ |
 |---|---|
 | `sec_add_mod251_x64_3share` (9-bit adder, `+5`, mux; 30 `sec_and3` per 64 lanes) | **Removed** |
 | `a2b_fp251_x64_planes3`, `a2b_fp251_slice3`, `a2b_fp251_bit3` (r̂ → hash, kernel flags) | **Removed**: shares are already Boolean; only a share-wise bit transpose remains |
 | `a2b_fp251_zero_and_poison3` | **Simplified** to two OR/AND trees over bit planes, keeping the lane counters, re-sharing and keyed poison. About 24 instead of 144 `sec_and3` per 64 lanes. |
-| `b2a_u64_mod251_3share`, `sec_add3_u64_carry` (Kogge–Stone), `one_bit_b2a_3share_fp` | **Removed**. 24,960 conversions per masked decaps at the new L1 |
-| `MaskedShake256::squeeze_fp_secret_masked3` | **Simplified** to a plain masked squeeze of 1 byte per element: about 184 masked Keccak-f calls instead of about 1,470 at the new L1 |
+| `b2a_u64_mod251_3share`, `sec_add3_u64_carry` (Kogge–Stone), `one_bit_b2a_3share_fp` | **Removed**. 24,960 conversions per masked decaps at L1 |
+| `MaskedShake256::squeeze_fp_secret_masked3` | **Simplified** to a plain masked squeeze of 1 byte per element: about 184 masked Keccak-f calls instead of about 1,470 at L1 |
 | `MaskRng::next_fp` / `fill_fp` (64-bit draw, then mod 251) | **Simplified**: 1 byte per mask, so 8× less randomness for every ISW gadget |
 | `isw_inv_and_nz3` (x^249 and x^250: 13 ISW multiplications) | **Replaced** by x^254 (4 ISW multiplications, squarings done share-wise because they are linear, plus SNI refresh: Rivain–Prouff with the Coron–Prouff–Rivain–Roche fix). The nonzero test becomes an OR tree over the 8 bits, and the resulting bit is already a field share. |
 | `isw_mul3_ref`, `isw_refresh3_fp`, `isw_dot3_ref`, `isw_mul_proj_mat3`, masked Freivalds | **Same structure**, with XOR instead of ±mod 251 and a constant-time GF(2⁸) multiply (PMULL/TBL/GFNI or bit-sliced) |
@@ -169,7 +168,7 @@ All four are standard from AES masking, and tools such as maskVerif support Bool
 
 ## 5. Migration cost
 
-Sizes are those at HEAD. The working tree is also adding `decaps_core.rs` and `ct.rs`, and those files would change too.
+Line counts are from when this evaluation was written. `decaps_core.rs` and `ct.rs` would change too.
 
 | Component | Change | Rough size |
 |---|---|---|
@@ -212,6 +211,19 @@ The F₂₅₆ alternating comparison row in paper Table 4 shows that the estima
 - Security is neutral by every estimate and experiment.
 - Sizes and parameters are identical.
 - NEON (measured) and GFNI x86 (argued) are faster.
-- Masked decaps is about 2× faster, and the A2B/B2A layer goes away entirely.
+- Masked decaps is about 1.7× faster (estimated), and the A2B/B2A layer goes away entirely.
 
-**Fallback.** If conditions 3 or 4 cannot be met now, stay on F₂₅₁ and vectorize the public rejection sampler. That alone recovers most of the streaming encaps and decaps speed-up, because the scalar loop is 37–45% of single-thread time. It does not recover the masking simplifications.
+**Fallback.** If conditions 3 or 4 cannot be met now, stay on F₂₅₁ and vectorize the public rejection sampler. That alone recovers most of the streaming encaps and decaps speed-up, because the scalar loop is 35–46% of single-thread time. It does not recover the masking simplifications.
+
+## 8. Go/no-go check (December 2026)
+
+The four conditions of Section 7 were checked before any migration work. Items outside F₂₅₆ (the v3 parameter sets, the HPKE KAT, the fault audit) stay on F₂₅₁.
+
+| Condition | Status | Evidence |
+|---|---|---|
+| 1. Constant-time multiplication on every path | **Partly met** | Every GF(2⁸) kernel in [bench/f256_kernels](../bench/f256_kernels/) uses TBL, PSHUFB, PMULL, GFNI or bit-slicing; none uses log/exp tables. On thumbv7m, LLVM turned the mask code into `IT MI; EORMI` keyed on secret bits; an empty-`asm!` barrier (as in `ct::opaque`) prevents it. The `audit_asm.py` rules that would enforce this are designed ([condition4.md](../bench/f256_kernels/condition4.md), Section 5) but not implemented. |
+| 2. Structural cryptanalysis over F₂₅₆ | **Open** | [fields.py](fields.py) adds GF(p) and GF(2ᵐ) mod 0x11B with exact linear algebra and factorisation (its self-test passes). The experiments themselves have not been ported or run over F₂₅₆: ADV-1 in `advanced_cryptanalysis.py`, the decision distinguishers in `novel_attacks_1_to_4.py` (Avenue 1), the Kipnis–Shamir break at r = 2 in `challenge_breaker.py` (breaker 3) and the compound attack in `novel_attacks_1_to_4.py` (3A). Only the Support Minors toy check of Section 2 exists. |
+| 3. Lean work | **Open** | No GF(2⁸) `CommRing` yet. The cost has grown since Section 5 was written: the inlean crate now verifies 35 functions, and its Gauss–Jordan block (193 theorems, including the FO decision) is stated over F₂₅₁. |
+| 4. Platforms without carry-less multiply | **Cortex-M3: provisionally met** as "no regression" (static estimate, about 0.88× the cycles for streaming L1 encapsulation; hardware counts still needed). **x86 without GFNI: not met** (measured on a GitHub Actions AMD EPYC 9V45 with GFNI hidden): Σ rᵢMᵢ is 7.0–9.2× faster (1.4–2.4× with tables rebuilt per row), but Gauss–Jordan runs at 0.48–0.70× and variable × variable dot products are 5.8–7.4× slower. | [condition4.md](../bench/f256_kernels/condition4.md), Sections 1, 2 and 4.3 |
+
+**Decision: no-go for now. Stay on F₂₅₁.** Condition 2 is the one that could change the security conclusion, and it has not been run. Condition 3 is a large, separate piece of work. On x86 without GFNI, decapsulation would get slower unless Gauss–Jordan and the variable × variable products are restructured. Re-run this check once condition 2 is done. Either way, the next performance step is the fallback of Section 7, a vectorized F₂₅₁ public sampler: the profile above puts the scalar rejection loop at 35–46% of single-thread time.

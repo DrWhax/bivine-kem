@@ -4,7 +4,7 @@
 
 > Measure the platforms without carry-less multiply (x86 without GFNI, Cortex-M3/M4) before promising speed-ups there.
 
-This note covers Cortex-M3 (static estimate) and x86_64 (kernels written and verified; the measurement runs on GitHub Actions). Section 5 is a design note for condition 1 (no secret-indexed table loads), as enforced in `scripts/audit_asm.py`.
+This note covers Cortex-M3 (static estimate) and x86_64 (measured on a GitHub Actions runner, Section 4.3). Section 5 is a design note for condition 1 (no secret-indexed table loads), as enforced in `scripts/audit_asm.py`.
 
 Every figure is labelled with how it was obtained:
 
@@ -17,8 +17,8 @@ Every figure is labelled with how it was obtained:
 | Platform | Field kernels alone | End to end (unmasked) | Condition 4 |
 |---|---|---|---|
 | Cortex-M3 (static estimate) | GF(2⁸) is slower on single multiplication (2.4–2.7×), variable × variable dot products (1.7–2.2×) and scalar × vector axpy (1.35–1.55×). It is faster on Gauss–Jordan row elimination (1.6–1.9×). | Streaming encapsulation at L1 takes about 0.88× the F₂₅₁ cycles. Keccak dominates on M3. Dropping the rejection loop and the 8-byte secret sampling outweighs the slower axpy. | **Provisionally met as "no regression", not as a speed-up.** Promise "about the same, up to ~10% faster" on M3, not the 2–3× of NEON. Confirm with DWT cycle counts on hardware before stating it in the paper. Variable × variable products must be written in axpy or bit-sliced form, never as per-element `gf256::mul`. Masked decapsulation is not covered here. |
-| x86_64 without GFNI | Pending the CI run (Section 4). Argued: PSHUFB makes scalar × vector work faster than the F₂₅₁ AVX2 kernel. Variable × variable products have no fast instruction (AVX2 shift-and-xor is about 2 µops per element against about 0.25 for `vpmaddwd`). | Pending | **Open.** Section 4.2 lists what the run must show. |
-| x86_64 with GFNI | Pending the CI run (argued: faster everywhere). | Pending | Not part of condition 4 (GFNI is a carry-less multiply). |
+| x86_64 without GFNI (measured, AMD EPYC 9V45 with GFNI hidden) | Σ rᵢMᵢ 7.0–9.2× faster than F₂₅₁ AVX2 (1.4–2.4× with tables rebuilt per row). Gauss–Jordan 0.48–0.70× (slower). Variable × variable dot products 5.8–7.4× slower (AVX2 shift-xor against `vpmaddwd`). | Not run end to end. Encapsulation would gain (Σ rᵢMᵢ and the removed rejection loop); decapsulation's Gauss–Jordan and every variable × variable product would lose unless restructured. | **Not met** (Gauss–Jordan below 1.0×). Section 4.3. |
+| x86_64 with GFNI (measured, same runner) | axpy and dot faster than PSHUFB; Σ rᵢMᵢ 7.3–11.9× faster than F₂₅₁. The GFNI Gauss–Jordan benchmark is slower than PSHUFB, which points at the benchmark kernel (Section 4.3). | Not run end to end | Not part of condition 4 (GFNI is a carry-less multiply). |
 
 ## 2. Cortex-M3: static cycle estimate
 
@@ -243,27 +243,34 @@ The output starts with the CPU model and a feature line, for example `CPU featur
 
 ### 4.3 Results
 
-*To be filled in by the lead agent from the CI log.*
+GitHub Actions run [52446377931](https://github.com/DrWhax/bivine-kem/actions/runs/52446377931) (workflow `bench.yml`, 2026-12-29), Rust 1.101.
 
-- Runner CPU (model name): …
-- Feature line: …
-- Self-test line: …
+- **Runner CPU:** AMD EPYC 9V45 96-Core Processor, 4 vCPUs (2 cores × 2 threads) of a shared VM.
+- **Feature line:** SSSE3 yes, AVX2 yes, GFNI yes, PCLMULQDQ yes, AVX-512BW yes. The second run hid GFNI (`F256_NO_GFNI=1`); its figures agree with the first run's PSHUFB rows within a few percent.
+- **Self-test:** passed on every path: GF axpy (portable SWAR, PSHUFB SSSE3, PSHUFB AVX2, GFNI), GF dot (portable clmul, portable bit-sliced, AVX2 shift-xor, GFNI), F₂₅₁ (scalar, AVX2). This was the first execution of the GFNI kernels anywhere.
 
-| Kernel, ns per element (n = 156 / 228 / 306) | F₂₅₁ AVX2 | GF PSHUFB AVX2 (no GFNI) | GF GFNI | GF / F₂₅₁ without GFNI |
+| Kernel, ns per element (n = 156 / 228 / 306) | F₂₅₁ AVX2 | GF PSHUFB AVX2 (no GFNI) | GF GFNI | GF / F₂₅₁ time without GFNI |
 |---|---|---|---|---|
-| axpy (Σ rᵢMᵢ inner loop) | … | … | … | … |
-| Row elimination | … | (= axpy) | (= axpy) | … |
-| Dot product (variable × variable) | … | AVX2 shift-xor: … | … | … |
+| axpy (Σ rᵢMᵢ inner loop) | 0.057 / 0.050 / 0.054 (`vpmaddwd`) | 0.097 / 0.063 / 0.048 | 0.066 / 0.041 / 0.032 | 1.70 / 1.26 / 0.89 |
+| Row elimination | 0.099 / 0.076 / 0.067 (u16 Barrett) | (= axpy) | (= axpy) | 0.98 / 0.83 / 0.72 |
+| Dot product (variable × variable) | 0.043 / 0.029 / 0.028 | AVX2 shift-xor: 0.251 / 0.214 / 0.198 | 0.098 / 0.069 / 0.053 | 5.8 / 7.4 / 7.1 |
 
 | Σ rᵢMᵢ, pre-expanded, 1 thread | F₂₅₁ AVX2 | GF PSHUFB AVX2 | GF GFNI | Speedup without GFNI |
 |---|---:|---:|---:|---:|
-| L1 / L3 / L5 (ms) | … | … | … | … |
+| L1 / L3 / L5 (ms) | 0.341 / 1.045 / 2.374 | 0.037 / 0.129 / 0.339 (tables rebuilt per row: 0.246 / 0.503 / 0.970) | 0.029 / 0.127 / 0.327 | 9.2× / 8.1× / 7.0× (per-row tables: 1.4× / 2.1× / 2.4×) |
 
 | Gauss–Jordan, one branch | F₂₅₁ AVX2 | GF PSHUFB AVX2 | GF GFNI | Ratio without GFNI |
 |---|---:|---:|---:|---:|
-| L1 / L3 / L5 (ms) | … | … | … | … |
+| L1 / L3 / L5 (ms) | 0.287 / 0.791 / 1.722 | 0.593 / 1.340 / 2.446 | 1.085 / 2.406 / 4.503 | 0.48× / 0.59× / 0.70× |
 
-Verdict for x86 without GFNI: …
+**Verdict for x86 without GFNI: not met.** Σ rᵢMᵢ clears the 1.3× bar at every level, even with tables rebuilt per row. Gauss–Jordan does not clear 1.0× (0.48–0.70×; the GFNI-hidden run gave 0.49×, 0.61× and 0.69×), and variable × variable dot products are 5.8–7.4× slower, so the restructuring of Section 3 would be mandatory on these CPUs.
+
+**Caveats.**
+
+- *Loop structure decides more than the multiply.* The per-element rows and the loop-level results disagree in both directions. F₂₅₁ Σ rᵢMᵢ runs at about 0.14 ns per element against 0.05 for its hot row, probably because its n² u32 accumulator (95 KB at L1) does not stay in L1 cache while GF's u8 accumulator (24 KB) does. GF Gauss–Jordan is slower than its hot row suggests, probably because rows are short (K + 1 = 102–203 bytes) and a nibble table is built for every row. A GF Gauss–Jordan that amortizes the table builds could change the ratio; it was not written.
+- *GFNI Gauss–Jordan is suspect.* With GFNI it is slower than with PSHUFB (0.26–0.38× of F₂₅₁), although the GFNI axpy row is faster than PSHUFB. That points at the benchmark kernel, not at GFNI. Do not use the GFNI Gauss–Jordan figure until it is explained.
+- *With GFNI (item 4 of Section 4.2):* axpy and dot beat PSHUFB, and Σ rᵢMᵢ is 7.3–11.9× faster than F₂₅₁, so that part holds; Gauss–Jordan does not.
+- *Shared VM:* one run on one runner type. Runners vary (Section 4.1).
 
 ## 5. Condition 1: checking for secret-indexed table loads in `audit_asm.py` (design note)
 

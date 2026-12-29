@@ -6,7 +6,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # analysis/
 from security_estimator import (support_minors_cost, double_kkm_support_minors_cost,
     row_annihilator_cost, kernel_attack_cost, kipnis_shamir_cost, wedge_schur_cost)
 
-sets = [("new L1",52,156,101,40),("new L3",76,228,152,60),("new L5",102,306,202,82),("old L1",62,186,124,38)]
+sets = [("L1",52,156,101,40),("L3",76,228,152,60),("L5",102,306,202,82)]
 def dfr(q,o,rE):
     return 2*math.log2(q/(q-1)) - 2*(o-rE+1)*math.log2(q)
 for name,o,n,K,rE in sets:
