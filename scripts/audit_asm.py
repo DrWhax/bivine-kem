@@ -84,7 +84,7 @@ KEM_ALLOW = {
 
 
 def ct_rules(lines, isa, label, allow, roots=None):
-    """Apply rules A-D; exit 1 on a finding."""
+    """Apply rules A-E; exit 1 on a finding."""
     rep = ct_audit.audit(lines, isa, allow=allow, roots=roots)
     if not ct_audit.print_report(rep, label):
         print(f"FAIL: [{label}] constant-time rule violations (see scripts/ct_audit.py)", file=sys.stderr)
@@ -173,7 +173,7 @@ def audit_target(repo_root: str, target: str | None, avx2: bool):
         print(f"[{label}] ASM AUDIT PASSED (0 hardware divisions, {simd_ops:,} SIMD ops verified)!")
     ct_rules(lines, "x86" if is_x86 else "aarch64", label, KEM_ALLOW)
     ct_self_test(target or ct_audit.host_triple())
-    print(f"[{label}] CONSTANT-TIME RULES PASSED (A-D, with the exceptions listed above)")
+    print(f"[{label}] CONSTANT-TIME RULES PASSED (A-E, with the exceptions listed above)")
 
 
 def is_overflow_check(insns, i, fn, hi, window=4):
@@ -256,7 +256,7 @@ def audit_cortex_m3(crate_dir: str, target: str):
           f"all {checked} umull are public checked_mul overflow checks)!")
     ct_rules(lines, "thumb", target, KEM_ALLOW)
     ct_self_test(target)
-    print(f"[{target}] CONSTANT-TIME RULES PASSED (A-D, with the exceptions listed above)")
+    print(f"[{target}] CONSTANT-TIME RULES PASSED (A-E, with the exceptions listed above)")
 
 
 def emit_asm(crate_dir, cargo_args, cross):
@@ -313,7 +313,7 @@ def audit_f256_kernels(repo_root, target):
         sys.exit(1)
     ct_self_test(target or ct_audit.host_triple())
     print(f"[{label}] F256 KERNEL CONSTANT-TIME AUDIT PASSED ({rep.functions} functions, "
-          f"{rep.instructions:,} instructions, rules A-D, no exceptions)")
+          f"{rep.instructions:,} instructions, rules A-E, no exceptions)")
 
 
 def main():
