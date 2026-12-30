@@ -36,18 +36,18 @@ See [paper section 3](paper/main.md#3-construction-of-bivine-kem-and-bivine-pke)
 
 ### ARM64: Apple M5 Pro, 15-core (NEON, hardware SHA3)
 
-| Parameter set | KeyGen | Encaps | Decaps | Decaps (masked) | Decaps (bare metal) |
-|---|---:|---:|---:|---:|---:|
-| `BiVine-KEM-128` | 1.80 ms | 0.91 ms | 1.90 ms | 35.6 ms | 6.13 ms |
-| `BiVine-KEM-192` | 4.84 ms | 2.23 ms | 4.58 ms | 83.0 ms | 18.7 ms |
-| `BiVine-KEM-256` | 10.20 ms | 4.78 ms | 8.90 ms | 164.1 ms | 43.8 ms |
+| Parameter set | KeyGen | Encaps | Decaps | Decaps (masked) | Decaps (masked, 5 shares) | Decaps (bare metal) |
+|---|---:|---:|---:|---:|---:|---:|
+| `BiVine-KEM-128` | 1.80 ms | 0.91 ms | 1.90 ms | 35.6 ms | 95.0 ms | 6.13 ms |
+| `BiVine-KEM-192` | 4.84 ms | 2.23 ms | 4.58 ms | 83.0 ms | 221.1 ms | 18.7 ms |
+| `BiVine-KEM-256` | 10.20 ms | 4.78 ms | 8.90 ms | 164.1 ms | 436.7 ms | 43.8 ms |
 
 How the numbers were measured:
 
 - **Setup:** Rust 1.101 with `--release` and the default features. The `parallel` feature spreads keygen, encaps and decaps work across threads. Bare-metal decaps uses one core.
 - **Load:** each figure is the best of four runs of `bench/compare.py --baseline` (interleaved with the last F₂₅₁ version), at a load average of about 4 to 17. Against F₂₅₁ on the same runs, GF(2⁸) is 32–34% faster in keygen, 33–37% in encaps, 51–52% in decaps, 60–63% in masked decaps and 41–42% in bare-metal decaps. The masked figures include the oblivious shuffle added after the port review, which costs 3–7% (measured against the commit before it).
 - **Encaps and decaps:** these stream the public matrices from the seed. With a pre-expanded key they are faster. At level 1, encaps takes 0.21 ms and decaps 1.52 ms.
-- **Masked decaps:** 3-share masking with fault checks (`decaps_masked_dfa`).
+- **Masked decaps:** 3-share masking with fault checks (`decaps_masked_dfa` with a `MaskedSecretKey`). With a `MaskedSecretKey5` (5 shares, see [Side-channel and fault protection](#side-channel-and-fault-protection)) it takes about 2.7 times as long. Those figures come from a later run against the commit before the share count became generic, in which the 3-share times were 2% slower than that commit (35.0 ms at level 1).
 - **Bare-metal decaps:** the `no_std`, no-allocation API (`decaps_baremetal`) on one core. It runs in constant time but is not masked.
 - **Reproduce:** `cargo run --release` in `crates/bivine-kem` prints every column. `python3 bench/compare.py --runs 6` gives the best of six runs, and `--baseline REV` compares against another revision ([bench/README.md](bench/README.md)).
 - **x86-64:** see below.
@@ -99,7 +99,7 @@ See [.github/workflows/ci.yml](.github/workflows/ci.yml) for every check that CI
 | [crates/bivine-inlean/](crates/bivine-inlean/) | Rust primitives checked against Lean definitions at compile time ([inlean](https://github.com/shergin/inlean)). |
 | [lean/](lean/) | Lean 4 formalization (`BiVineProof`): correctness, security composition, masking gadgets. No `sorry`, no custom axioms. |
 | [analysis/](analysis/) | Python security estimator, attack experiments, a reference implementation for differential testing, and the [F₂₅₆ evaluation](analysis/f256_evaluation.md) that led to the switch from F₂₅₁. |
-| [scripts/](scripts/) | Assembly audits (x86-64, ARM64, Cortex-M3) and a binary fault-injection audit. |
+| [scripts/](scripts/) | Assembly audits (x86-64, ARM64, Cortex-M3), a binary fault-injection audit, and a Cortex-M3 transition-leakage simulator for the masked gadgets (`leakage_sim.py`, needs `pip install unicorn==2.1.4 capstone==5.0.7 numpy`). |
 | [bench/](bench/) | Benchmark harness (best-of-N and A/B against a git revision), profile parser, and the F₂₅₁ against GF(2⁸) kernel benchmark (pinned to the last F₂₅₁ commit of the library). |
 
 ### Side-channel and fault protection
@@ -107,7 +107,7 @@ See [.github/workflows/ci.yml](.github/workflows/ci.yml) for every check that CI
 | API | Protection |
 |---|---|
 | `decaps`, `decaps_expanded`, `decaps_baremetal` | One shared constant-time core (`decaps_core.rs`) with no secret-dependent branches or memory access, and redundant fault checks on the FO decision. `decaps_baremetal` is the `no_std` entry point without allocation. Not masked. |
-| `decaps_masked_dfa` | 2nd-order (3-share) masking, plus fault detection and infective countermeasures. |
+| `decaps_masked_dfa` | 2nd-order masking, plus fault detection and infective countermeasures. With a `MaskedSecretKey` (3 shares) it is second order when each leakage sample depends on one value; with a `MaskedSecretKey5` (5 shares) also when a sample depends on two (register, bus and memory transitions). |
 
 The masking and fault claims are checked by simulation and in software only. They have not been tested on real hardware.
 

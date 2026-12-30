@@ -338,16 +338,45 @@ The items the three reviews left open, all but two of which predate the port, we
 
 After these changes: all tests, both KAT verifications, the inlean equivalence tests and the four assembly audits pass, and `binary_fi_audit.py` gives 0 critical outcomes in 8,704 skips. Interleaved against the commit before the fixes, masked decapsulation is 3–7% slower (the network and the oblivious moves); the other operations are unchanged within noise.
 
+### 9.5 Transitions, pre-expanded keys and x86
+
+Three items from the open list of the previous round:
+
+- **Transitions between shares.** With 3 shares, a leakage sample that depends on two values (a register overwritten, two words in a row on the bus, a memory cell replaced) can combine two shares, and a second-order attack then needs only the third. Which shares meet in a register is decided by the compiler. All masked code (`MaskedSecretKeyN<D>`, the gadgets, masked SHAKE, the masked RREF, the solver's right-hand side and Pass 2) is now generic in the share count `D`, with ISW gadgets of `D (D - 1) / 2` pair masks. `MaskedSecretKey` (`D = 3`) is unchanged: the same keys, outputs, mask order and wire-level tests (checked against the previous commit at Toy and L1: serialized keys, refreshed keys, shared secrets and rejection keys are identical). `MaskedSecretKey5` (`D = 5`) is second order also under transitions: two samples that each combine two values see at most four of the five shares (`D >= 2t + 1`, Balasch et al., CARDIS 2014). Its domain-separated mask streams absorb `D`, its serialization is longer, and a loader for one share count rejects keys of the other.
+- **Measuring it.** `scripts/leakage_sim.py` builds the gadgets for `thumbv7m-none-eabi` (`bench/leakage_sim/harness`, entry points in `masked::leakage_harness` behind the `leakage-harness` feature, which replaces the mask RNG with simulator-written bytes and refuses to build with `std`). It emulates them with Unicorn, models every cycle as the Hamming distances of the ALU operand buses, of the written register (old and new value, plus the new weight), and of the memory bus and memory cell, and runs fixed-versus-fixed Welch tests at first order and at second order, univariate and bivariate over all sample pairs (Bonferroni, family-wise false-alarm rate 10⁻³). At 2¹⁴ traces per class:
+
+  | Gadget | 1st order, 3 / 5 shares | 2nd order bivariate, 3 shares | 2nd order bivariate, 5 shares (threshold) |
+  |---|---|---:|---:|
+  | `refresh_fp` | ok / ok | 90.4 | 4.7 (5.8) |
+  | `mul_fp` | ok / ok | 127.8 | 5.0 (6.3) |
+  | `inv_nz` | ok / ok | 128.4 | 5.6 (6.8) |
+  | `share_bit` | ok / ok | 177.8 | 4.7 (5.8) |
+  | `refresh_u64` | ok / ok | 61.4 | 4.5 (5.9) |
+  | `and_u64` | ok / ok | 101.6 | 4.6 (6.1) |
+  | `or_u64` | ok / ok | 93.5 | 4.7 (6.1) |
+  | `mux_u64` | ok / ok | 130.0 | 5.3 (6.1) |
+  | `mux_bytes` | ok / ok | 137.8 | 4.8 (6.3) |
+  | `bitslice` (8 elements) | ok / ok | 28.8 | 5.0 (6.6) |
+  | `shares_to_bytes` (8) | ok / ok | 87.8 | 4.7 (6.3) |
+  | `dot` (length 8) | ok / ok | 112.1 | 5.4 (6.6) |
+  | `proj_vec` (2 × 4) | ok / ok | 115.3 | 5.5 (6.8) |
+  | `zero_check` (4 bytes, 2¹² traces) | ok / ok | 11,723.4 | 5.9 (7.2) |
+
+  The 3-share thresholds are 5.7 to 6.9. The zero check runs on 2¹² traces per class, as its all-pairs test over 23,000 to 66,000 varying samples would otherwise take too much memory and time. Its 3-share figure is extreme because the model has no noise: two one-bit samples near the end, one share of the result bit and a `pop` that combines the other two, are perfectly anti-correlated when the difference is zero and perfectly correlated otherwise. The worst samples of the other 3-share gadgets are the expected ones: two shares loaded back to back, a share stored over another, `strd`/`ldrd` of two share words, and LLVM keeping two shares of a `[Fp; 3]` in one register (`orr r0, r1, r2, lsl #8`). Two positive controls are caught: one unmasks the value (first order), the other only loads share 1 into the register that held share 0 (bivariate |t| about 91). The emulator had two bugs on the way. Unicorn reuses blocks translated while no hook was attached, so hooks added per call skipped the instructions of code that had already run, until a cache flush made a gadget look data-dependent; the code hook is now attached once, before any code runs. And with a memory hook attached, Unicorn 2.1 mistranslates IT blocks that contain a conditional load or store: `zero_check/5` stopped on a valid `bne.w` after `ittt eq; ldreq; streq; cmpeq`, and such code could as well run wrongly without stopping. Compared with decoded accesses, the memory hooks also never reported the loads of `pop` and `ldm` and missed some single loads, so the first results lacked those samples. The simulator therefore no longer uses memory hooks. It decodes every access from the instruction (Capstone operands, register values, IT conditions from the flags). On the first trace of every chunk it checks each decoded access against what the instruction did: the loaded register must hold the decoded word, and the stored cell the decoded value. And it replays every trace on a second emulator without hooks, whose outputs must match. The results above are from this version.
+- **Audit coverage of the generic code.** Generic functions are compiled only where they are used, and the library itself uses only 3 shares (in HPKE); the static `masked::SHARE_COUNT_INSTANCES` puts the 5-share decapsulation, loader, sharing and refresh into the library build, and `audit_asm.py` fails unless both instantiations are present. Auditing them found two regressions of the generic rewrite, both fixed: `core::array::from_fn` and `<[T; N]>::map` were not always inlined, so `[Fp; 3]` crossed an out-of-line call packed into one register (the share-triple check fired on `isw_pow2k`, `isw_dot_ref` and `sec_mux_bytes`; all share arrays now come from an `#[inline(always)]` builder), and a predicated load on the test-only `dsh_abort` hook in the 5-share Cortex-M3 code (now branch-free). The demangler of `ct_audit.py` also read const-generic arguments as identifiers and now skips them.
+- **The pre-expanded masked path** no longer reads the expanded matrices: masked decapsulation regenerates them from the seed in processing order for an `ExpandedMaskedSecretKey` too, which costs no measurable time next to the masked arithmetic.
+- **x86.** `ct::DitGuard` uses Intel's user-mode DOITM (`RDDOITM`/`SETDOITM`/`WRDOITM`, enumerated by `CPUID.(7,1):ECX[10]`) where the processor has it, and checks that the bit was set, since the instructions are NOPs unless the operating system enables them. `audit_asm.py` checks the x86 assembly against Intel's DOIT instruction list (rule G; floating-point-domain bit moves count as their listed integer twins) and for data-dependent shift counts (rule F). The AVX2 Keccak loads its lanes through an aligned structure, and the multiplier-table builders take the lowest set bit of their public loop counter from a 16-entry table instead of `trailing_zeros` (TZCNT/BSF are not on the DOIT list).
+
 **Still open.**
 
-- **Transitions in general.** Paired loads and stores of `[u64; 3]` share triples and register reuse across shares remain wherever the compiler chooses them; source code cannot control register allocation, and only a hardware evaluation can measure the effect.
-- **The pre-expanded masked path** reads the expanded matrices at the permuted index, so an attacker who sees addresses learns the processing order there. The masking does not depend on it; the streaming path has no such read.
+- **Transitions with 3 shares** remain a second-order leak by construction (Section 9.5); use `MaskedSecretKey5` where that matters. The simulator models one in-order core without glitches, the gadgets in isolation and with reduced sizes (8-element bit-slicing, a 4-byte zero check), and it is not a measurement of a device. Glitches can combine more than two values, which 5 shares only partly covers.
 - **The leakage tests see only recorded wires.** Code that recombines shares outside the probed gadgets would not be seen, although structure checks (gadget counts per chain and per fold) would notice a rewrite.
-- **x86 has no user-space DIT.** Intel's DOITM needs the kernel.
+- **x86 data-independent timing** depends on the operating system enabling user-mode DOITM; processors with only the older DOITM need the kernel to set it, and the guard does nothing there.
+- **The binary fault-injection campaign** runs on the 3-share build only; the 5-share code is the same source with the same checks, covered by the source-level fault tests.
 - **Audit coverage.** `audit_asm.py` has no RISC-V mode (the RISC-V checks above were done by hand on `riscv32i` assembly), misses indices that arrive at full width, and counts other branches on data without enforcing them.
 - **Cortex-M3 speed** is still a static estimate.
 
-### 9.5 Performance (measured)
+### 9.6 Performance (measured)
 
 `bench/compare.py --baseline 50939a7 --runs 4` on the M5 Pro, interleaving the last F₂₅₁ commit with the GF(2⁸) code, default features (best of four, milliseconds):
 
@@ -357,7 +386,7 @@ After these changes: all tests, both KAT verifications, the inlean equivalence t
 | `BiVine-KEM-192` | 7.31 → 4.84 | 3.54 → 2.23 | 9.62 → 4.58 | 217.7 → 76.7 | 32.1 → 18.7 |
 | `BiVine-KEM-256` | 15.5 → 10.2 | 7.18 → 4.78 | 18.5 → 8.90 | 437.9 → 149.7 | 74.9 → 43.8 |
 
-These figures predate the fixes of Section 9.4, which made masked decapsulation 3–7% slower (60–63% faster than F₂₅₁ in total). Decaps is 51–52% faster, masked decaps 63–66% (2.7–2.9×, against the estimate of about 1.7× in Section 4; the estimate did not count faster field arithmetic in the masked RREF, which probably explains the difference, argued), encaps 33–37% and keygen 32–34%. The load average was 4 to 17, so differences of a few percent are noise.
+These figures predate the fixes of Section 9.4, which made masked decapsulation 3–7% slower (60–63% faster than F₂₅₁ in total). The generic share count of Section 9.5 costs the 3-share code about 2% more (`--baseline 4767c8b`: 34.4 → 35.0 ms at L1, 80.1 → 81.8 at L3, 157.9 → 161.1 at L5; it was 4% until the refresh order became a closed-form range that unrolls). With 5 shares, masked decapsulation takes 95.0, 221.1 and 436.7 ms (2.7 times the 3-share time, near the ratio 25/9 of the share products). Decaps is 51–52% faster, masked decaps 63–66% (2.7–2.9×, against the estimate of about 1.7× in Section 4; the estimate did not count faster field arithmetic in the masked RREF, which probably explains the difference, argued), encaps 33–37% and keygen 32–34%. The load average was 4 to 17, so differences of a few percent are noise.
 
 Keygen needed one fix after the port. It built and wiped a multiplier table for every scalar of S_Lᵀ L + Q when multiplying by S_R (K·o·v tables, 546k at L1, each used on one row of o bytes), and on the x86 CI runner GF(2⁸) keygen came out slower than F₂₅₁. S_R is the same for every form, so its tables are now built once, as for S_L. `BiVine-Toy` keygen is still about twice as slow as over F₂₅₁ (0.06 → 0.13 ms): its rows (o = 10) are shorter than one vector and take the scalar path. The bare-metal keygen and the trapdoor check of the masked key loader (`verify_trapdoor_consistency_unmasked`) still build one table per scalar; neither is benchmarked.
 

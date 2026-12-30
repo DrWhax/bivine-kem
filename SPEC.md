@@ -135,8 +135,8 @@ These tags are used only by the side-channel-protected implementations. They do 
 | `"BiVine3/BM-SK-DIGEST"` | SHAKE256 | `H(tag) \|\| S_L(v*o B) \|\| S_R(v*o B) \|\| s_rej(96B) \|\| pk_hash(32B)` | Digest in the bare-metal `ValidatedSecretKey` token; checked again by `decaps_baremetal` |
 | `"BiVine3/MACA-COMMIT"` | SHAKE256 | `H(tag) \|\| pk_hash(32B) \|\| mac_a_l(4*v B) \|\| mac_a_r(4*v B)` | 32-byte `mac_a_commit` of the masked secret key |
 | `"BiVine3/SREJ-COMMIT"` | SHAKE256 | `H(tag) \|\| pk_hash(32B) \|\| s_rej(96B)` | 32-byte `s_rej_commit` of the masked secret key |
-| `"BiVine3/MASK3-INIT"` | SHAKE256 | `H(tag) \|\| mask_seed(32B)` | Initial 3-share additive and Boolean shares, and MAC matrices |
-| `"BiVine3/MASK3-REFRESH"` | SHAKE256 | `H(tag) \|\| refresh_seed(32B)` | Per-call refresh of the shares and MAC tags |
+| `"BiVine3/MASK3-INIT"` | SHAKE256 | `H(tag) \|\| mask_seed(32B)`, then `\|\| D(1B)` when the share count `D` is not 3 | Initial additive and Boolean shares, and MAC matrices, of a `D`-share masked key |
+| `"BiVine3/MASK3-REFRESH"` | SHAKE256 | `H(tag) \|\| refresh_seed(32B)`, then `\|\| D(1B)` when `D` is not 3 | Per-call refresh of the shares and MAC tags |
 | `"BiVine3/MASK3-DECAPS"` | SHAKE256 | `H(tag) \|\| call_seed(32B)` | Per-call $\mathrm{GL}_o \times \mathrm{GL}_o$ blinding and the refresh seed used after the call |
 | `"BiVine3/CFI-S1-MAC"` to `"BiVine3/CFI-S5-DUAL-CHK"` | SHAKE256 | See note 2 | Masked control-flow sponge |
 | `"BiVine3/ISW-MASK"` | SHAKE256 | `H(tag) \|\| seed(32B) \|\| lane(1B)` | Mask streams for the ISW gadgets, one per lane (`lane` is `0x00` or `0x01`); see note 3 |
@@ -204,15 +204,15 @@ id (1B) || S_L (v*o B) || S_R (v*o B) || s_rej (96B) || pk_bytes
 
 ### 5.3 Masked Secret Key
 
-This is the 3-share (second-order) masked secret key with fault-detection MACs. Length: `masked_sk_bytes` (Section 2).
+This is the masked secret key with fault-detection MACs, in `D` shares: `D = 3` (`MaskedSecretKey`, second order in the value probing model) or `D = 5` (`MaskedSecretKey5`, second order also under transition leakage; see Section 6.4). Length: `masked_sk_bytes` (Section 2) for `D = 3`, and `masked_sk_bytes + (D - 3) * (2*v*o + 96 + 8*o)` in general (`masked_sk_bytes_with_shares`). The share count is not encoded: it follows from the length, and a loader for one share count rejects a key with another.
 
 ```text
 id (1B)
-|| s_l0 (v*o B)  || s_l1 (v*o B)  || s_l2 (v*o B)
-|| s_r0 (v*o B)  || s_r1 (v*o B)  || s_r2 (v*o B)
-|| s_rej0 (96B)  || s_rej1 (96B)  || s_rej2 (96B)
+|| s_l0 .. s_l{D-1} (D * v*o B)
+|| s_r0 .. s_r{D-1} (D * v*o B)
+|| s_rej0 .. s_rej{D-1} (D * 96B)
 || mac_a_l (4*v B) || mac_a_r (4*v B)
-|| mac_t_l0..2 (3*4*o B) || mac_t_r0..2 (3*4*o B)
+|| mac_t_l0..{D-1} (D*4*o B) || mac_t_r0..{D-1} (D*4*o B)
 || mac_a_commit (32B) || s_rej_commit (32B)
 || pk_bytes
 ```
@@ -220,9 +220,9 @@ id (1B)
 When decoding a masked secret key, implementations **MUST** check:
 
 - `rank(mac_a_l) == 4` and `rank(mac_a_r) == 4`;
-- the share-MAC: $\sum_{s=0}^{2} (A S^{(s)} - T^{(s)}) = 0$;
+- the share-MAC: $\sum_{s=0}^{D-1} (A S^{(s)} - T^{(s)}) = 0$;
 - `mac_a_commit` and `s_rej_commit`;
-- trapdoor consistency against `pk`: $O_L^T M_{\text{idx}} O_R = 0$ (the masked key is the one format that embeds `pk` next to the trapdoor, so it is the one format that needs this check) for all `idx` in `0 .. K-1` (checked in masked 3-share form via a Freivalds zero-syndrome check in `MaskedSecretKey::from_bytes`: $R$ rounds, 2 probes per round, soundness error $\le (1/256 + 1/256^2)^R$; $R = 17, 25, 33$ at levels 1, 3, 5 gives $< 2^{-135.9}, 2^{-199.8}, 2^{-263.8}$, or exactly in `from_bytes_unmasked_check`).
+- trapdoor consistency against `pk`: $O_L^T M_{\text{idx}} O_R = 0$ (the masked key is the one format that embeds `pk` next to the trapdoor, so it is the one format that needs this check) for all `idx` in `0 .. K-1` (checked in masked `D`-share form via a Freivalds zero-syndrome check in `MaskedSecretKey::from_bytes`: $R$ rounds, 2 probes per round, soundness error $\le (1/256 + 1/256^2)^R$; $R = 17, 25, 33$ at levels 1, 3, 5 gives $< 2^{-135.9}, 2^{-199.8}, 2^{-263.8}$, or exactly in `from_bytes_unmasked_check`).
 
 ### 5.4 KEM Ciphertext
 
@@ -309,7 +309,7 @@ Decapsulation runs in constant time. It always runs both branches, and it uses i
 
 **One implementation.** `decaps`, `decaps_expanded` and `decaps_baremetal` run the same code, `decaps_core` in [crates/bivine-kem/src/decaps_core.rs](crates/bivine-kem/src/decaps_core.rs). It allocates nothing. The step 3 and 4 systems are stored column-major and solved by a fixed-schedule Gauss–Jordan elimination (`ct_solve_colmajor`): each column picks its first unused nonzero row with a branch-free one-hot mask, rows are labelled instead of swapped, and one masked axpy per column both eliminates and normalizes; the system is accepted when every column found a pivot and every unlabelled row has a zero right-hand side. The three entry points differ only in where the public matrices come from (streamed from `pk_seed` with 4-way SHAKE128 across threads, read from an expanded key, or streamed one at a time on bare metal). The core also hardens step 5 and step 6 against single faults, without changing the output: each branch computes the re-encryption check twice (row-major and column-major, with loop counters), the reject decision is derived independently of the accept decision, two output multiplexers must agree, and on any inconsistency the output is `ss_rej` (the bare-metal API returns `FaultDetected` instead).
 
-**Masked decapsulation** (`decaps_masked_dfa`). The output is identical to `KEM.Decaps`. The following values stay in 3-share (second-order) masked form during the whole computation:
+**Masked decapsulation** (`decaps_masked_dfa`). The output is identical to `KEM.Decaps`. The following values stay in `D`-share masked form during the whole computation (`D` is the share count of the key, 3 or 5):
 
 - `S_L`, `S_R` and `s_rej`;
 - the projections `Pi_r` and `Pi_l`;
@@ -318,15 +318,16 @@ Decapsulation runs in constant time. It always runs both branches, and it uses i
 
 The main techniques are:
 
-- **Refresh and arithmetic.** 3-mask share refresh (Barthe et al.), ISW-masked RREF (`isw_simd_mac3`), and ISW-masked $U' V'^T - \hat{E}$.
-- **Shuffling.** The MAC row checks and the loops over the $K$ public matrices run in a fresh random order, which hides the processing order from power and EM measurements. The permutation comes from a bitonic sorting network over random 63-bit keys (constant-time comparisons and masked swaps), and it never acts through a memory index: per-index data (the R blocks, the solver's columns, `r_hat`, the MAC rows) is kept in processing order and moved by replaying the network's recorded swaps, and the index itself only enters SHAKE as input. One exception: with a pre-expanded key, $M_i$ is read at the permuted index, so an attacker who observes memory addresses learns the order on that path. The masking does not depend on the order.
+- **Refresh and arithmetic.** ISW share refresh with `D (D - 1) / 2` pair masks (for `D = 3` the 3-mask refresh of Barthe et al.), ISW-masked RREF, and ISW-masked $U' V'^T - \hat{E}$; every gadget is `(D - 1)`-SNI.
+- **Share count and transitions.** With `D = 3` every gadget is second-order secure when each leakage sample depends on one intermediate value. A sample that depends on the old and new contents of a register or bus (transition leakage) can combine two of the three shares, which the compiler and not the source code decides. With `D = 5`, two such samples cover at most four shares, so the implementation stays second-order secure (`D >= 2t + 1`). `scripts/leakage_sim.py` measures both on the compiled Cortex-M3 code.
+- **Shuffling.** The MAC row checks and the loops over the $K$ public matrices run in a fresh random order, which hides the processing order from power and EM measurements. The permutation comes from a bitonic sorting network over random 63-bit keys (constant-time comparisons and masked swaps), and it never acts through a memory index: per-index data (the R blocks, the solver's columns, `r_hat`, the MAC rows) is kept in processing order and moved by replaying the network's recorded swaps, and the index itself only enters SHAKE as input. Masked decapsulation always regenerates the public matrices from `pk_seed` in processing order, also for an `ExpandedMaskedSecretKey`: reading pre-expanded matrices at the permuted index would show the order to an attacker who observes memory addresses.
 - **Projection and solve.**
   - The projections `Pi_r` and `Pi_l` are ISW-masked, with consistent dummy blending.
   - Before the projected system is unmasked, it is multiplied on the right by `B0 * B1`, one share at a time. `B0` and `B1` are two independent random invertible $K \times K$ matrices, and they are never multiplied together in memory. The unmasked matrix `Pi * A * B0 * B1` then reveals only `rank(A)`, not the row space of `A`, when `A` is rank-deficient.
-  - The system is solved with a 3-share right-hand side (`ct_solve_masked_rhs_3share`), and the result is unblinded share by share: `r = B0 * (B1 * y)`.
-- **Shares and hashing.** In $\mathbb{F}_{256}$ the additive shares of an element are XOR shares of its byte, so the arithmetic and Boolean sharings coincide and no A2B or B2A conversion is needed. The 3-share Boolean-masked `Keccak-f[1600]` (`MaskedShake256`) takes the share bytes directly (after a refresh), and its output bytes are field-element shares. Bit-slicing for the Boolean gadgets is done one share at a time, followed by a refresh.
-- **Inversion.** Pivot inverses and nonzero tests use $a^{254}$ and $a^{255}$, computed by a Rivain–Prouff addition chain: squarings are $\mathbb{F}_2$-linear and are applied share by share, and the five multiplications are ISW multiplications with a refreshed second operand (`isw_inv_and_nz3`).
-- **Fault countermeasures.** Triple-encoded FO zero checks, the 5-stage masked control-flow sponge (Section 3.2, note 2), an infective `late_mac` check, and two 3-share `SecMux_32` selectors.
+  - The system is solved with a `D`-share right-hand side (`ct_solve_masked_rhs_shares`), and the result is unblinded share by share: `r = B0 * (B1 * y)`.
+- **Shares and hashing.** In $\mathbb{F}_{256}$ the additive shares of an element are XOR shares of its byte, so the arithmetic and Boolean sharings coincide and no A2B or B2A conversion is needed. The `D`-share Boolean-masked `Keccak-f[1600]` (`MaskedShake256`) takes the share bytes directly (after a refresh), and its output bytes are field-element shares. Bit-slicing for the Boolean gadgets is done one share at a time, followed by a refresh.
+- **Inversion.** Pivot inverses and nonzero tests use $a^{254}$ and $a^{255}$, computed by a Rivain–Prouff addition chain: squarings are $\mathbb{F}_2$-linear and are applied share by share, and the five multiplications are ISW multiplications with a refreshed second operand (`isw_inv_and_nz`).
+- **Fault countermeasures.** Triple-encoded FO zero checks, the 5-stage masked control-flow sponge (Section 3.2, note 2), an infective `late_mac` check, and two `D`-share `SecMux_32` selectors.
 
 ### 6.5 `PKE.Encrypt_Derand(pk, plaintext, aad, m)` and `PKE.Decrypt(sk, pke_ct, aad)`
 
