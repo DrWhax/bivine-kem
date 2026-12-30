@@ -324,18 +324,27 @@ Three reviewers were given the code without these conclusions.
   - *A second-order leak of fo_ok in `zero_and_poison3`.* The OR/AND fold combined each word with its own shifted copy without a refresh, so two ISW partial products held all three shares of one lane bit. The reviewer's two-probe attack recovered fo_ok in 2,000 of 2,000 traces per class; with the shifted copy refreshed it is at chance.
   - Also corrected: the Freivalds fault-escape bound (about 2⁻²⁸ for 4 rounds, not 2⁻³²) and SPEC's claim that `solve_ok` stays masked (its rank part is public).
 
-### 9.4 Open items
+### 9.4 Masking and constant-time fixes after the review
 
-These predate the port, except where noted, and are not fixed.
+The items the three reviews left open, all but two of which predate the port, were fixed in a second round:
 
-- **The masked tests cannot detect broken masking.** The TVLA test measures only output shares of refreshed gadgets; two mutants (an unmasked inversion, an ISW multiply without refresh) pass all 17 masked tests.
-- **Transition and bus leakage.** `ldp`/`stp` move two shares together, and some temporaries are reused across shares. Whether this matters depends on the leakage model.
-- **The shuffle permutation is a memory index.** A cache attacker can recover it; the masking does not depend on it (SPEC says so).
-- **Fisher–Yates on Cortex-M3 with `alloc`.** Its u128 multiply compiles to `umull`/`umlal` on secret randomness. The M3 audit builds without `alloc`.
-- **Poly1305 (HPKE DEM) on RISC-V without M** calls `__mulsi3` on key limbs.
-- **`MaskedSecretKey::from_bytes`** runs the variable-time `Matrix::rank` on the secret MAC key.
-- **No PSTATE.DIT on Apple silicon** (suspected, not demonstrated).
-- **Audit coverage.** `audit_asm.py` does not handle RISC-V, misses indices that arrive at full width, counts other branches without enforcing them, and audits Cortex-M3 only in release builds without `alloc`.
+- **Tests that can detect broken masking.** The gadgets record their own wires under `#[cfg(test)]` (the release assembly is unchanged), and the tests check that no wire, and no pair of wires of the inversion chain (189 wires) or of a zero-check fold step, depends on the secret. They use fixed-versus-fixed classes, deterministic seeds and chi-square bounds at a family-wise false-alarm rate of 10⁻⁶, with positive controls. The three known breaks each fail them: the inversion in the clear (1,305 times the bound), the ISW multiply without the refresh of its second operand (3.6 times), and the fold without the refresh of its shifted copy (3,600 times). The real code stays below 0.95 of the bound across five seeds. The four tests take about 1 s.
+- **The shuffle.** Fisher–Yates swapped at a secret index and drew its bound with a `u128` multiply (`UMULL`/`UMLAL` on Cortex-M3). The permutation now comes from a bitonic sorting network over random keys, with constant-time comparisons and masked swaps, and its swap decisions are replayed to move per-index data. On the streaming path no address depends on the order: the solver's columns, `r_hat` and the public R blocks are kept in processing order, `r_hat` returns to natural order through the reversed network before the FO check, and the index only enters SHAKE. The share-MAC row order uses the same mechanism.
+- **The MAC-key rank** in `MaskedSecretKey::from_bytes` is checked with the constant-time solver (`ct_full_row_rank`) instead of `Matrix::rank`.
+- **DIT.** `ct::DitGuard` sets `PSTATE.DIT` for keygen, encapsulation, decapsulation, the masked loaders and decapsulation, the bare-metal API, the AEAD and HPKE, and in every worker thread, and restores it afterwards. It is enabled at compile time on Apple targets and by run-time detection elsewhere.
+- **Poly1305 on RISC-V without M.** The 16×16 products are masked shift-and-add; the 100 `__mulsi3` calls on key limbs are gone (riscv64 without M takes the same path).
+- **Share transitions introduced by the port.** `bitslice_shares3_x64` and `shares_to_bytes3` refresh one share array at a time, so no paired store joins two raw shares of a plane and no consecutive stores hold the shares of one element.
+- **Audit coverage on Cortex-M3.** The build with `alloc` (KEM, HPKE, masked decapsulation) now gets the multiply/divide check and rules A–E too: no `UMLAL`, 63 `UMULL`s that are all overflow checks, and 0 rule findings after removing a `Vec::drain` and two `array::from_fn` closures whose pointer compares the analyzer could not prove public.
+
+After these changes: all tests, both KAT verifications, the inlean equivalence tests and the four assembly audits pass, and `binary_fi_audit.py` gives 0 critical outcomes in 8,704 skips. Interleaved against the commit before the fixes, masked decapsulation is 3–7% slower (the network and the oblivious moves); the other operations are unchanged within noise.
+
+**Still open.**
+
+- **Transitions in general.** Paired loads and stores of `[u64; 3]` share triples and register reuse across shares remain wherever the compiler chooses them; source code cannot control register allocation, and only a hardware evaluation can measure the effect.
+- **The pre-expanded masked path** reads the expanded matrices at the permuted index, so an attacker who sees addresses learns the processing order there. The masking does not depend on it; the streaming path has no such read.
+- **The leakage tests see only recorded wires.** Code that recombines shares outside the probed gadgets would not be seen, although structure checks (gadget counts per chain and per fold) would notice a rewrite.
+- **x86 has no user-space DIT.** Intel's DOITM needs the kernel.
+- **Audit coverage.** `audit_asm.py` has no RISC-V mode (the RISC-V checks above were done by hand on `riscv32i` assembly), misses indices that arrive at full width, and counts other branches on data without enforcing them.
 - **Cortex-M3 speed** is still a static estimate.
 
 ### 9.5 Performance (measured)
@@ -348,7 +357,7 @@ These predate the port, except where noted, and are not fixed.
 | `BiVine-KEM-192` | 7.31 → 4.84 | 3.54 → 2.23 | 9.62 → 4.58 | 217.7 → 76.7 | 32.1 → 18.7 |
 | `BiVine-KEM-256` | 15.5 → 10.2 | 7.18 → 4.78 | 18.5 → 8.90 | 437.9 → 149.7 | 74.9 → 43.8 |
 
-Decaps is 51–52% faster, masked decaps 63–66% (2.7–2.9×, against the estimate of about 1.7× in Section 4; the estimate did not count faster field arithmetic in the masked RREF, which probably explains the difference, argued), encaps 33–37% and keygen 32–34%. The load average was 4 to 17, so differences of a few percent are noise.
+These figures predate the fixes of Section 9.4, which made masked decapsulation 3–7% slower (60–63% faster than F₂₅₁ in total). Decaps is 51–52% faster, masked decaps 63–66% (2.7–2.9×, against the estimate of about 1.7× in Section 4; the estimate did not count faster field arithmetic in the masked RREF, which probably explains the difference, argued), encaps 33–37% and keygen 32–34%. The load average was 4 to 17, so differences of a few percent are noise.
 
 Keygen needed one fix after the port. It built and wiped a multiplier table for every scalar of S_Lᵀ L + Q when multiplying by S_R (K·o·v tables, 546k at L1, each used on one row of o bytes), and on the x86 CI runner GF(2⁸) keygen came out slower than F₂₅₁. S_R is the same for every form, so its tables are now built once, as for S_L. `BiVine-Toy` keygen is still about twice as slow as over F₂₅₁ (0.06 → 0.13 ms): its rows (o = 10) are shorter than one vector and take the scalar path. The bare-metal keygen and the trapdoor check of the masked key loader (`verify_trapdoor_consistency_unmasked`) still build one table per scalar; neither is benchmarked.
 

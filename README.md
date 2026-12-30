@@ -38,14 +38,14 @@ See [paper section 3](paper/main.md#3-construction-of-bivine-kem-and-bivine-pke)
 
 | Parameter set | KeyGen | Encaps | Decaps | Decaps (masked) | Decaps (bare metal) |
 |---|---:|---:|---:|---:|---:|
-| `BiVine-KEM-128` | 1.80 ms | 0.91 ms | 1.90 ms | 33.1 ms | 6.13 ms |
-| `BiVine-KEM-192` | 4.84 ms | 2.23 ms | 4.58 ms | 76.7 ms | 18.7 ms |
-| `BiVine-KEM-256` | 10.20 ms | 4.78 ms | 8.90 ms | 149.7 ms | 43.8 ms |
+| `BiVine-KEM-128` | 1.80 ms | 0.91 ms | 1.90 ms | 35.6 ms | 6.13 ms |
+| `BiVine-KEM-192` | 4.84 ms | 2.23 ms | 4.58 ms | 83.0 ms | 18.7 ms |
+| `BiVine-KEM-256` | 10.20 ms | 4.78 ms | 8.90 ms | 164.1 ms | 43.8 ms |
 
 How the numbers were measured:
 
 - **Setup:** Rust 1.101 with `--release` and the default features. The `parallel` feature spreads keygen, encaps and decaps work across threads. Bare-metal decaps uses one core.
-- **Load:** each figure is the best of four runs of `bench/compare.py --baseline` (interleaved with the last F₂₅₁ version), at a load average of about 4 to 17. Against F₂₅₁ on the same runs, GF(2⁸) is 32–34% faster in keygen, 33–37% in encaps, 51–52% in decaps, 63–66% in masked decaps and 41–42% in bare-metal decaps.
+- **Load:** each figure is the best of four runs of `bench/compare.py --baseline` (interleaved with the last F₂₅₁ version), at a load average of about 4 to 17. Against F₂₅₁ on the same runs, GF(2⁸) is 32–34% faster in keygen, 33–37% in encaps, 51–52% in decaps, 60–63% in masked decaps and 41–42% in bare-metal decaps. The masked figures include the oblivious shuffle added after the port review, which costs 3–7% (measured against the commit before it).
 - **Encaps and decaps:** these stream the public matrices from the seed. With a pre-expanded key they are faster. At level 1, encaps takes 0.21 ms and decaps 1.52 ms.
 - **Masked decaps:** 3-share masking with fault checks (`decaps_masked_dfa`).
 - **Bare-metal decaps:** the `no_std`, no-allocation API (`decaps_baremetal`) on one core. It runs in constant time but is not masked.
@@ -60,7 +60,7 @@ How the numbers were measured:
 | `BiVine-KEM-192` | 18.41 ms | 5.50 ms | 10.48 ms | 154.2 ms | 31.7 ms |
 | `BiVine-KEM-256` | 48.25 ms | 12.55 ms | 22.83 ms | 299.7 ms | 73.9 ms |
 
-Best of four runs of `bench/compare.py` on a shared 4-vCPU VM ([run 52660576252](https://github.com/DrWhax/bivine-kem/actions/runs/52660576252)), so the figures are indicative; run-to-run spread was up to 22%. The runner type varies between runs: the last F₂₅₁ run landed on an AMD EPYC 9V45, so the two cannot be compared directly (the controlled x86 comparison is in [condition4.md](bench/f256_kernels/condition4.md)). At level 1 with a pre-expanded key, encaps takes 0.36 ms and decaps 2.26 ms. To reproduce, run the manual workflow `Benchmarks (x86-64)` ([.github/workflows/bench.yml](.github/workflows/bench.yml)), for example with `gh workflow run bench.yml`.
+Best of four runs of `bench/compare.py` on a shared 4-vCPU VM ([run 52660576252](https://github.com/DrWhax/bivine-kem/actions/runs/52660576252)), so the figures are indicative; run-to-run spread was up to 22%. The run predates the oblivious shuffle, which made masked decaps 3–7% slower on the M5. The runner type varies between runs: the last F₂₅₁ run landed on an AMD EPYC 9V45, so the two cannot be compared directly (the controlled x86 comparison is in [condition4.md](bench/f256_kernels/condition4.md)). At level 1 with a pre-expanded key, encaps takes 0.36 ms and decaps 2.26 ms. To reproduce, run the manual workflow `Benchmarks (x86-64)` ([.github/workflows/bench.yml](.github/workflows/bench.yml)), for example with `gh workflow run bench.yml`.
 
 **Security and correctness:**
 

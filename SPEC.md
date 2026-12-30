@@ -319,7 +319,7 @@ Decapsulation runs in constant time. It always runs both branches, and it uses i
 The main techniques are:
 
 - **Refresh and arithmetic.** 3-mask share refresh (Barthe et al.), ISW-masked RREF (`isw_simd_mac3`), and ISW-masked $U' V'^T - \hat{E}$.
-- **Shuffling.** Division-free Fisher–Yates shuffling of the loops. Shuffling hides the processing order from power and EM measurements. The permutation is used as a memory index, so an attacker who observes memory accesses (cache timing) can recover it; the masking does not depend on it.
+- **Shuffling.** The MAC row checks and the loops over the $K$ public matrices run in a fresh random order, which hides the processing order from power and EM measurements. The permutation comes from a bitonic sorting network over random 63-bit keys (constant-time comparisons and masked swaps), and it never acts through a memory index: per-index data (the R blocks, the solver's columns, `r_hat`, the MAC rows) is kept in processing order and moved by replaying the network's recorded swaps, and the index itself only enters SHAKE as input. One exception: with a pre-expanded key, $M_i$ is read at the permuted index, so an attacker who observes memory addresses learns the order on that path. The masking does not depend on the order.
 - **Projection and solve.**
   - The projections `Pi_r` and `Pi_l` are ISW-masked, with consistent dummy blending.
   - Before the projected system is unmasked, it is multiplied on the right by `B0 * B1`, one share at a time. `B0` and `B1` are two independent random invertible $K \times K$ matrices, and they are never multiplied together in memory. The unmasked matrix `Pi * A * B0 * B1` then reveals only `rank(A)`, not the row space of `A`, when `A` is rank-deficient.
