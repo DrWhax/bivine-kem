@@ -383,7 +383,7 @@ fn keccak_f1600x2(s0: &mut [u64; 25], s1: &mut [u64; 25]) {
 #[target_feature(enable = "avx2")]
 unsafe fn keccak_f1600x4_avx2(s: &mut [[u64; 25]; 4]) {
     use core::arch::x86_64::{
-        __m256i, _mm256_andnot_si256, _mm256_or_si256, _mm256_set_epi64x, _mm256_set1_epi64x,
+        __m256i, _mm256_andnot_si256, _mm256_or_si256, _mm256_set1_epi64x,
         _mm256_slli_epi64, _mm256_srli_epi64, _mm256_storeu_si256, _mm256_xor_si256,
     };
 
@@ -396,15 +396,18 @@ unsafe fn keccak_f1600x4_avx2(s: &mut [[u64; 25]; 4]) {
         };
     }
 
+    // Transpose through an aligned buffer and a volatile 32-byte load: `_mm256_set_epi64x` compiles
+    // to `vmovsd` + `vmovlhps` + `vinsertf128`, and `vmovlhps` is not on Intel's DOIT list.
+    #[repr(C, align(32))]
+    struct Lanes([u64; 4]);
+    let mut lanes = Lanes([0u64; 4]);
     let mut a = [_mm256_set1_epi64x(0); 25];
     for i in 0..25 {
-        a[i] = _mm256_set_epi64x(
-            s[3][i] as i64,
-            s[2][i] as i64,
-            s[1][i] as i64,
-            s[0][i] as i64,
-        );
+        lanes.0 = [s[0][i], s[1][i], s[2][i], s[3][i]];
+        // SAFETY: `lanes` is 32-byte aligned and 32 bytes long.
+        a[i] = unsafe { core::ptr::read_volatile(&lanes as *const Lanes as *const __m256i) };
     }
+    zeroize_u64(&mut lanes.0);
 
     for &rc in &RC {
         // Theta

@@ -14,6 +14,9 @@
 use crate::ct::opaque;
 use crate::field::Fp;
 
+/// Index of the lowest set bit of `k` for `k = 1..16` (entry 0 unused).
+const LOWEST_BIT: [u8; 16] = [0, 0, 1, 0, 2, 0, 1, 0, 3, 0, 1, 0, 2, 0, 1, 0];
+
 // ---------------------------------------------------------------------------------------------
 // Prepared multipliers
 // ---------------------------------------------------------------------------------------------
@@ -68,7 +71,9 @@ impl MulTab {
         for k in 1usize..16 {
             #[allow(clippy::manual_isolate_lowest_one)] // older toolchains lack the method
             let low = k & k.wrapping_neg();
-            let bit = low.trailing_zeros() as usize;
+            // index of that bit, from a table at the public counter `k` (`trailing_zeros` is
+            // TZCNT/BSF, which is not on Intel's DOIT list, when LLVM does not unroll the loop)
+            let bit = LOWEST_BIT[k] as usize;
             lo[k] = lo[k ^ low] ^ p[bit];
             hi[k] = hi[k ^ low] ^ p[bit + 4];
         }

@@ -367,11 +367,6 @@ impl ExpandedPublicKey {
     pub fn ms_len(&self) -> usize {
         self.ms.len()
     }
-
-    #[inline]
-    pub(crate) fn ms_slice(&self) -> &[Matrix] {
-        &self.ms
-    }
 }
 
 impl ExpandedSecretKey {

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Constant-time rules for emitted assembly (condition 1 of analysis/f256_evaluation.md).
 
-The design and results are in bench/f256_kernels/condition4.md, Section 5. Five enforced rules,
+The design and results are in bench/f256_kernels/condition4.md, Section 5. Seven enforced rules,
 applied per function to the `--emit=asm` output of rustc for x86_64 (AT&T syntax), aarch64
 (Mach-O and ELF) and thumbv7m:
 
@@ -38,6 +38,17 @@ control dependence: an index that changes only under a branch on data (`if b < 2
 f += 1 }`) is not marked, and the branch is the leak. Memory is not tracked, so a public flag that
 is spilled to the stack and reloaded as a byte comes back marked; that makes the general rule too
 imprecise to enforce without exceptions tied to register allocation.
+
+  F  x86 only: no shift or rotate (SHL, SHR, SAR, ROL, ROR, SHLD, SHRD) whose count register is
+     marked. Intel's USER_DOITM specification (rev. 1.0, Section 3.1.3) allows an effective count
+     of zero to take a different time from a nonzero one even with DOITM set.
+  G  x86 only: every data instruction is on Intel's list of data operand independent timing
+     instructions (X86_DOIT; control flow, traps and hints are not data instructions). An
+     instruction off the list, such as BSR, POPCNT, LZCNT, PDEP or CDQE, may take a time that
+     depends on its operands even with DOITM set; one on public data needs an allow-list entry.
+     Two readings of the list are built in: a VEX form of a listed SSE move or XOR (VMOVUPS) is
+     that instruction, and a floating-point-domain bit move or logic instruction (UNPCKHPS,
+     MOVLHPS, ANDPS, ...) is its listed integer twin (PUNPCKHDQ, PUNPCKLQDQ, PAND, ...).
 
 PSHUFB/VPSHUFB, VPERMB, TBL/TBX and VGF2P8MULB take their table in a register and need no rule.
 
@@ -365,6 +376,11 @@ def _x86_bit_test(op: str, ops: list, taint: set):
 def step_x86(ins: Insn, taint: set, ctx: dict) -> list:
     """Apply one instruction to the taint set; return the rule A findings it causes."""
     op, ops, hits = ins.op, ins.ops, []
+    # Rule F: a shift or rotate by a data-dependent count. Intel's USER_DOITM specification
+    # (rev. 1.0, Section 3.1.3) allows an effective count of zero to take a different time from a
+    # nonzero one for SAL/SHL, SAR, SHR, SHLD, SHRD, ROL and ROR, even with DOITM set.
+    if re.fullmatch(r"(shl|shr|sar|sal|rol|ror|shld|shrd)[bwlq]?", op) and ops and ops[0] == "%cl" and "rcx" in taint:
+        hits.append(("F", ins.text, None, None))
     if op.startswith("call"):
         # The callee is audited on its own. Its return value and every caller-saved register
         # are new values (SysV: rax, rcx, rdx, rsi, rdi, r8-r11); a byte result that is used
@@ -445,6 +461,125 @@ def step_x86(ins: Insn, taint: set, ctx: dict) -> list:
     t = any(r in taint for r in srcs) or (rmw and dst in taint)
     (taint.add if t else taint.discard)(dst)
     return hits
+
+
+# Intel's list of data operand independent timing instructions ("Data Operand Independent Timing
+# Instructions", updated 2026-02-23), flattened to mnemonics. Rule G requires every data
+# instruction of an x86 function to be on it.
+X86_DOIT = frozenset("""
+    ADC ADCX ADD ADOX AESDEC AESDECLAST AESENC AESENCLAST AESIMC AESKEYGENASSIST AND ANDN BSWAP BT
+    BTC BTR BTS CMOVB CMOVBE CMOVL CMOVLE CMOVNB CMOVNBE CMOVNL CMOVNLE CMOVNO CMOVNP CMOVNS CMOVNZ
+    CMOVO CMOVP CMOVS CMOVZ CMP CQO DEC GF2P8AFFINEINVQB GF2P8AFFINEQB GF2P8MULB IMUL INC KADDB
+    KADDD KADDQ KADDW KANDB KANDD KANDNB KANDND KANDNQ KANDNW KANDQ KANDW KMOVB KMOVD KMOVQ KMOVW
+    KNOTB KNOTD KNOTQ KNOTW KORB KORD KORQ KORTESTB KORTESTD KORTESTQ KORTESTW KORW KSHIFTLB
+    KSHIFTLD KSHIFTLQ KSHIFTLW KSHIFTRB KSHIFTRD KSHIFTRQ KSHIFTRW KTESTB KTESTD KTESTQ KTESTW
+    KUNPCKBW KUNPCKDQ KUNPCKWD KXNORB KXNORD KXNORQ KXNORW KXORB KXORD KXORQ KXORW LDDQU LEA MOV
+    MOVAPS MOVD MOVDDUP MOVDQ2Q MOVDQA MOVDQU MOVNTDQ MOVNTDQA MOVQ MOVSB MOVSD MOVSHDUP MOVSLDUP
+    MOVSQ MOVSS MOVSW MOVSX MOVSXD MOVUPS MOVZX MPSADBW MUL MULX NEG NOT OR PABSB PABSD PABSW
+    PACKSSDW PACKSSWB PACKUSDW PACKUSWB PADDB PADDD PADDQ PADDSB PADDSW PADDUSB PADDUSW PADDW
+    PALIGNR PAND PANDN PAVGB PAVGW PBLENDVB PBLENDW PCLMULQDQ PCMPEQB PCMPEQD PCMPEQQ PCMPEQW
+    PCMPGTB PCMPGTD PCMPGTQ PCMPGTW PEXTRB PEXTRD PEXTRQ PEXTRW PHADDD PHADDSW PHADDW PHMINPOSUW
+    PHSUBD PHSUBSW PHSUBW PINSRB PINSRD PINSRQ PINSRW PMADDUBSW PMADDWD PMAXSB PMAXSW PMAXUB PMAXUD
+    PMAXUW PMINSB PMINSW PMINUB PMINUD PMINUW PMOVMSKB PMOVSXBD PMOVSXBQ PMOVSXBW PMOVSXDQ PMOVSXWD
+    PMOVSXWQ PMOVZXBD PMOVZXBQ PMOVZXBW PMOVZXDQ PMOVZXWD PMOVZXWQ PMULDQ PMULHRSW PMULHUW PMULHW
+    PMULLD PMULLW PMULUDQ POP POR PSADBW PSHUFB PSHUFD PSHUFHW PSHUFLW PSIGNB PSIGND PSIGNW PSLLD
+    PSLLDQ PSLLQ PSLLW PSRAD PSRAW PSRLD PSRLDQ PSRLQ PSRLW PSUBB PSUBD PSUBQ PSUBSB PSUBSW PSUBUSB
+    PSUBUSW PSUBW PTEST PUNPCKHBW PUNPCKHDQ PUNPCKHQDQ PUNPCKHWD PUNPCKLBW PUNPCKLDQ PUNPCKLQDQ
+    PUNPCKLWD PUSH PXOR REP_MOVSB REP_MOVSD REP_MOVSW REP_STOSB REP_STOSD REP_STOSW ROL ROR RORX
+    SAR SBB SETB SETBE SETL SETLE SETNB SETNBE SETNL SETNLE SETNO SETNP SETNS SETNZ SETO SETP SETS
+    SETZ SHA1MSG1 SHA1MSG2 SHA1NEXTE SHA1RNDS4 SHA256MSG1 SHA256MSG2 SHA256RNDS2 SHL SHLD SHLX SHR
+    SHRD SHRX SUB TEST VAESDEC VAESDECLAST VAESENC VAESENCLAST VAESIMC VAESKEYGENASSIST VALIGND
+    VALIGNQ VBLENDMPD VBLENDMPS VBROADCASTF128 VBROADCASTF32X2 VBROADCASTF32X4 VBROADCASTF32X8
+    VBROADCASTF64X2 VBROADCASTF64X4 VBROADCASTI128 VBROADCASTI32X2 VBROADCASTI32X4 VBROADCASTI32X8
+    VBROADCASTI64X2 VBROADCASTI64X4 VBROADCASTSD VBROADCASTSS VCOMPRESSPD VCOMPRESSPS VDBPSADBW
+    VEXPANDPD VEXPANDPS VEXTRACTF128 VEXTRACTF32X4 VEXTRACTF32X8 VEXTRACTF64X2 VEXTRACTF64X4
+    VEXTRACTI128 VEXTRACTI32X4 VEXTRACTI32X8 VEXTRACTI64X2 VEXTRACTI64X4 VGF2P8AFFINEINVQB
+    VGF2P8AFFINEQB VGF2P8MULB VINSERTF128 VINSERTF32X4 VINSERTF32X8 VINSERTF64X2 VINSERTF64X4
+    VINSERTI128 VINSERTI32X4 VINSERTI32X8 VINSERTI64X2 VINSERTI64X4 VLDDQU VMOVD VMOVDDUP VMOVDQA
+    VMOVDQA32 VMOVDQA64 VMOVDQU VMOVDQU16 VMOVDQU32 VMOVDQU64 VMOVDQU8 VMOVNTDQ VMOVNTDQA VMOVQ
+    VMOVSD VMOVSHDUP VMOVSLDUP VMPSADBW VPABSB VPABSD VPABSQ VPABSW VPACKSSDW VPACKSSWB VPACKUSDW
+    VPACKUSWB VPADDB VPADDD VPADDQ VPADDSB VPADDSW VPADDUSB VPADDUSW VPADDW VPALIGNR VPAND VPANDD
+    VPANDN VPANDND VPANDNQ VPANDQ VPAVGB VPAVGW VPBLENDD VPBLENDMB VPBLENDMD VPBLENDMQ VPBLENDMW
+    VPBLENDVB VPBLENDW VPBROADCASTB VPBROADCASTD VPBROADCASTMB2Q VPBROADCASTMW2D VPBROADCASTQ
+    VPBROADCASTW VPCLMULQDQ VPCMPB VPCMPEQB VPCMPEQD VPCMPEQQ VPCMPEQW VPCMPGTB VPCMPGTD VPCMPGTQ
+    VPCMPGTW VPCMPQ VPCMPUB VPCMPUD VPCMPUQ VPCMPUW VPCMPW VPERM2F128 VPERM2I128 VPERMD VPERMI2D
+    VPERMI2PD VPERMI2PS VPERMI2Q VPERMI2W VPERMILPD VPERMILPS VPERMPD VPERMPS VPERMQ VPERMT2D
+    VPERMT2PD VPERMT2PS VPERMT2Q VPERMT2W VPERMW VPEXTRB VPEXTRD VPEXTRQ VPEXTRW VPHADDD VPHADDSW
+    VPHADDW VPHMINPOSUW VPHSUBD VPHSUBSW VPHSUBW VPINSRB VPINSRD VPINSRQ VPINSRW VPLZCNTD VPLZCNTQ
+    VPMADD52HUQ VPMADD52LUQ VPMADDUBSW VPMADDWD VPMAXSB VPMAXSQ VPMAXSW VPMAXUB VPMAXUD VPMAXUQ
+    VPMAXUW VPMINSB VPMINSQ VPMINSW VPMINUB VPMINUD VPMINUQ VPMINUW VPMOVB2M VPMOVD2M VPMOVDB
+    VPMOVDW VPMOVM2B VPMOVM2D VPMOVM2Q VPMOVM2W VPMOVMSKB VPMOVQ2M VPMOVQB VPMOVQD VPMOVQW VPMOVSDB
+    VPMOVSDW VPMOVSQB VPMOVSQD VPMOVSQW VPMOVSWB VPMOVSXBD VPMOVSXBQ VPMOVSXBW VPMOVSXDQ VPMOVSXWD
+    VPMOVSXWQ VPMOVUSDB VPMOVUSDW VPMOVUSQB VPMOVUSQD VPMOVUSQW VPMOVUSWB VPMOVW2M VPMOVWB
+    VPMOVZXBD VPMOVZXBQ VPMOVZXBW VPMOVZXDQ VPMOVZXWD VPMOVZXWQ VPMULDQ VPMULHRSW VPMULHUW VPMULHW
+    VPMULLD VPMULLQ VPMULLW VPMULUDQ VPOR VPORD VPORQ VPROLD VPROLQ VPROLVD VPROLVQ VPRORD VPRORQ
+    VPRORVD VPRORVQ VPSADBW VPSHLDD VPSHLDQ VPSHLDVD VPSHLDVQ VPSHLDVW VPSHLDW VPSHRDD VPSHRDQ
+    VPSHRDVD VPSHRDVQ VPSHRDVW VPSHRDW VPSHUFB VPSHUFD VPSHUFHW VPSHUFLW VPSIGNB VPSIGND VPSIGNW
+    VPSLLD VPSLLDQ VPSLLQ VPSLLVD VPSLLVQ VPSLLVW VPSLLW VPSRAD VPSRAQ VPSRAVD VPSRAVQ VPSRAVW
+    VPSRAW VPSRLD VPSRLDQ VPSRLQ VPSRLVD VPSRLVQ VPSRLVW VPSRLW VPSUBB VPSUBD VPSUBQ VPSUBSB
+    VPSUBSW VPSUBUSB VPSUBUSW VPSUBW VPTERNLOGD VPTERNLOGQ VPTEST VPTESTMB VPTESTMD VPTESTMQ
+    VPTESTMW VPTESTNMB VPTESTNMD VPTESTNMQ VPTESTNMW VPUNPCKHBW VPUNPCKHDQ VPUNPCKHQDQ VPUNPCKHWD
+    VPUNPCKLBW VPUNPCKLDQ VPUNPCKLQDQ VPUNPCKLWD VPXOR VPXORD VPXORQ VSHUFF32X4 VSHUFF64X2
+    VSHUFI32X4 VSHUFI64X2 VZEROALL VZEROUPPER XOR XORPS
+""".split())
+
+_X86_CC = {"e": "Z", "z": "Z", "ne": "NZ", "nz": "NZ", "a": "NBE", "nbe": "NBE", "ae": "NB", "nb": "NB",
+           "nc": "NB", "b": "B", "c": "B", "nae": "B", "be": "BE", "na": "BE", "g": "NLE", "nle": "NLE",
+           "ge": "NL", "nl": "NL", "l": "L", "nge": "L", "le": "LE", "ng": "LE", "s": "S", "ns": "NS",
+           "o": "O", "no": "NO", "p": "P", "pe": "P", "np": "NP", "po": "NP"}
+# Not data instructions: control flow, traps and hints (branches on data are rule E or measured).
+X86_NOT_DATA = re.compile(r"j[a-z]+|call[a-z]*|ret[a-z]*|ud2|int3|nop[a-z]*|endbr64|pause|lock|rep[a-z]*")
+
+
+# Floating-point-domain instructions that only move or combine bits, mapped to the integer
+# instruction on the list that computes the same result. LLVM's execution-domain pass swaps these
+# freely (an integer unpack becomes UNPCKHPS or MOVLHPS next to MOVAPS loads). None of them does
+# floating-point arithmetic, so the MXCSR and denormal effects that keep FP arithmetic off the list
+# do not apply; Intel itself lists the FP-domain MOVAPS, MOVUPS and XORPS.
+_X86_FP_TWIN = {
+    "UNPCKLPS": "PUNPCKLDQ", "UNPCKHPS": "PUNPCKHDQ", "UNPCKLPD": "PUNPCKLQDQ", "UNPCKHPD": "PUNPCKHQDQ",
+    "MOVLHPS": "PUNPCKLQDQ", "MOVHLPS": "PUNPCKHQDQ", "ANDPS": "PAND", "ANDPD": "PAND",
+    "ANDNPS": "PANDN", "ANDNPD": "PANDN", "ORPS": "POR", "ORPD": "POR", "XORPD": "PXOR",
+    "MOVAPD": "MOVDQA", "MOVUPD": "MOVDQU",
+}
+
+
+def x86_doit_name(op: str) -> str | None:
+    """The DOIT-list mnemonic an AT&T mnemonic stands for, or None if it is not on the list. AT&T
+    size suffixes and condition-code aliases are undone (`movzbl` is MOVZX, `cmovneq` CMOVNZ). A
+    VEX encoding of a listed legacy SSE move or logic instruction (`vmovups`, `vmovaps`, `vxorps`)
+    counts as that instruction: Intel lists MOVUPS, MOVAPS and XORPS but not their VEX forms,
+    which perform the same operation in another encoding. A floating-point-domain bit move or
+    logic instruction counts as its integer twin (`_X86_FP_TWIN`)."""
+    op = op.lower()
+    m = re.fullmatch(r"(cmov|set)([a-z]+?)([wlq]?)", op)
+    if m and m.group(2) in _X86_CC:
+        return (m.group(1) + _X86_CC[m.group(2)]).upper()
+    if re.fullmatch(r"movz[bw][wlq]", op):
+        return "MOVZX"
+    if re.fullmatch(r"movs[bw][wlq]", op):
+        return "MOVSX"
+    special = {"movslq": "MOVSXD", "movabsq": "MOV", "cqto": "CQO"}
+    if op in special:
+        return special[op]
+    for cand in (op, op[:-1] if op[-1:] in "bwlq" else None):
+        if cand and cand.upper() in X86_DOIT:
+            return cand.upper()
+    if op.startswith("v") and op[1:].upper() in ("MOVUPS", "MOVAPS", "XORPS", "MOVSS"):
+        return op[1:].upper()
+    base = op[1:] if op.startswith("v") else op
+    twin = _X86_FP_TWIN.get(base.upper())
+    if twin:
+        return twin if not op.startswith("v") else "V" + twin
+    return None
+
+
+def non_doit(fn: Func, isa: str) -> list:
+    """Rule G: data instructions of an x86 function that are not on Intel's DOIT list."""
+    if isa != "x86":
+        return []
+    return [i.text for i in fn.insns if i.op != ":label" and not i.op.startswith(".")
+            and not X86_NOT_DATA.fullmatch(i.op) and x86_doit_name(i.op) is None]
 
 
 # Data results that depend on the flags (on Thumb, every instruction in an IT block: handled by
@@ -799,6 +934,8 @@ class Report:
     rule_c: list = field(default_factory=list)   # (fn, table, size)
     rule_d: list = field(default_factory=list)
     rule_e: list = field(default_factory=list)
+    rule_f: list = field(default_factory=list)
+    rule_g: list = field(default_factory=list)
     branches: list = field(default_factory=list)  # every other branch on data: measured only
     predicated_dp: int = 0
     public_pred_mem: int = 0
@@ -914,10 +1051,14 @@ def audit(lines: list, isa: str, scope=None, allow=None, roots=None) -> Report:
             if rule != "branch" and allowed(rule, name, hit):
                 continue
             extra = ((f"table {table}",) if table else ()) + ((f"condition from: {cond}",) if cond else ())
-            {"A": rep.rule_a, "D": rep.rule_d, "E": rep.rule_e, "branch": rep.branches}[rule].append((name, text) + extra)
+            {"A": rep.rule_a, "D": rep.rule_d, "E": rep.rule_e, "F": rep.rule_f,
+             "branch": rep.branches}[rule].append((name, text) + extra)
         b = gathers(fn, isa)
         if b and not allowed("B", name):
             rep.rule_b.extend((name, t) for t in b)
+        for t in non_doit(fn, isa):
+            if not allowed("G", name, t):
+                rep.rule_g.append((name, t))
         for r in fn.refs:
             sz = sizes.get(r)
             if sz in TABLE_SIZES and not allowed("C", name, r):
@@ -940,17 +1081,20 @@ def isa_of(target: str) -> str:
 
 
 def print_report(rep: Report, label: str, limit: int = 20) -> bool:
-    ok = not (rep.rule_a or rep.rule_b or rep.rule_c or rep.rule_d or rep.rule_e)
+    ok = not (rep.rule_a or rep.rule_b or rep.rule_c or rep.rule_d or rep.rule_e or rep.rule_f or rep.rule_g)
     print(f"[{label}] constant-time rules: {rep.functions} functions, {rep.instructions:,} instructions | "
           f"A (data-dependent address) = {len(rep.rule_a)} | B (gather) = {len(rep.rule_b)} | "
           f"C (256/512-byte table) = {len(rep.rule_c)} | D (predicated load/store) = {len(rep.rule_d)} | "
           f"E (branch on one bit of data) = {len(rep.rule_e)} | "
+          f"F (x86 shift by a data-dependent count) = {len(rep.rule_f)} | "
+          f"G (x86 instruction not on the DOIT list) = {len(rep.rule_g)} | "
           f"other branches on data (measured, not enforced) = {len(rep.branches)}"
           + (f" | predicated loads/stores on public conditions (allowed) = {rep.public_pred_mem}"
              f" | predicated data-processing (allowed) = {rep.predicated_dp}" if rep.predicated_dp else ""))
     for (rule, why), n in sorted(rep.allowed.items()):
         print(f"  allowed rule {rule} x{n}: {why}")
-    for title, items in (("A", rep.rule_a), ("B", rep.rule_b), ("C", rep.rule_c), ("D", rep.rule_d), ("E", rep.rule_e)):
+    for title, items in (("A", rep.rule_a), ("B", rep.rule_b), ("C", rep.rule_c), ("D", rep.rule_d), ("E", rep.rule_e),
+                         ("F", rep.rule_f), ("G", rep.rule_g)):
         for it in items[:limit]:
             print(f"  FAIL rule {title}: " + " | ".join(str(x) for x in it), file=sys.stderr)
         if len(items) > limit:
@@ -1068,6 +1212,22 @@ pub unsafe extern "C" fn ct_audit_bad_gather(t: *const i32, idx: *const i32, out
     _mm256_storeu_si256(out as *mut __m256i, _mm256_i32gather_epi32::<4>(t, v));
 }}
 
+/// A shift by a loaded count (rule F must fire on x86-64).
+#[cfg(target_arch = "x86_64")]
+#[no_mangle]
+#[inline(never)]
+pub extern "C" fn ct_audit_bad_var_shift(x: &[u8; 16], v: u64) -> u64 {{
+    v >> (x[0] & 63)
+}}
+
+/// `leading_zeros` is BSR on baseline x86-64, which is not on Intel's DOIT list (rule G).
+#[cfg(target_arch = "x86_64")]
+#[no_mangle]
+#[inline(never)]
+pub extern "C" fn ct_audit_bad_non_doit(x: u64) -> u32 {{
+    (x | 1).leading_zeros()
+}}
+
 /// A constant-time multiply (shift and xor with masks): no rule may fire.
 #[no_mangle]
 #[inline(never)]
@@ -1120,7 +1280,8 @@ def self_test(target: str) -> bool:
             lines = f.readlines()
     rep = audit(lines, isa, scope=lambda n: "ct_audit_" in n)
     fired = {}
-    for rule, items in (("A", rep.rule_a), ("B", rep.rule_b), ("C", rep.rule_c), ("D", rep.rule_d), ("E", rep.rule_e)):
+    for rule, items in (("A", rep.rule_a), ("B", rep.rule_b), ("C", rep.rule_c), ("D", rep.rule_d), ("E", rep.rule_e),
+                        ("F", rep.rule_f), ("G", rep.rule_g)):
         for name, *_ in items:
             fired.setdefault(name.lstrip("_"), set()).add(rule)
     # Required rules per function; an empty set means "at least one rule".
@@ -1130,6 +1291,8 @@ def self_test(target: str) -> bool:
         want["ct_audit_bad_predicated_store"] = {"D"}
     if isa == "x86":
         want["ct_audit_bad_gather"] = {"B"}
+        want["ct_audit_bad_var_shift"] = {"F"}
+        want["ct_audit_bad_non_doit"] = {"G"}
     ok = True
     for fn, must in want.items():
         got = fired.get(fn, set())

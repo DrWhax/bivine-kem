@@ -23,7 +23,7 @@ public, and runs the rules' negative self-test for the same target.
 The KEM modes also check that no masked gadget taking a share triple by value (`[Fp; 3]`,
 `[u8; 3]`) is called out of line: the ABI would pass the three shares in one register. On
 Cortex-M3 a second build with `alloc` (the KEM, HPKE and masked decapsulation need it) gets the
-multiply/divide check, rules A-E and this check.
+multiply/divide check, rules A-G and this check.
 
 `--f256-kernels` audits the GF(2^8) kernels of analysis/f256_evaluation.md instead (condition 1):
 the backends of bench/f256_kernels (every function reachable from the five secret-handling
@@ -72,6 +72,17 @@ KEM_ALLOW = {
         (r"masked::MaskedSecretKey::from_bytes$", "switch.table",
          "4-entry switch table indexed by params.id, the public parameter-set id"),
     ],
+    "G": [
+        (r".", "cmpxchg",
+         "lock cmpxchg on the atomic reference counts and once-flags of std::thread::scope and Arc; "
+         "no secret data"),
+        (r"masked::MaskRng::oblivious_shuffle$", "bsr",
+         "next power of two of the public length (the size of the sorting network)"),
+        (r"ct::mode::(enumerated|detect)$", "cpuid",
+         "CPUID leaf 7 for USER_DOITM detection: constant inputs, no secret data"),
+        (r"ct::mode::(enumerated|detect)$", "xchg",
+         "saves rbx (reserved by LLVM) around that CPUID; no secret data"),
+    ],
     "C": [
         (r"sha256::compress$", None,
          "SHA-256 round constants K[0..64] (64 x u32 = 256 bytes), read at the public round "
@@ -104,7 +115,7 @@ def share_triple_calls(lines, label):
 
 
 def ct_rules(lines, isa, label, allow, roots=None):
-    """Apply rules A-E; exit 1 on a finding."""
+    """Apply rules A-G (F and G are x86 only); exit 1 on a finding."""
     rep = ct_audit.audit(lines, isa, allow=allow, roots=roots)
     if not ct_audit.print_report(rep, label):
         print(f"FAIL: [{label}] constant-time rule violations (see scripts/ct_audit.py)", file=sys.stderr)
@@ -196,7 +207,7 @@ def audit_target(repo_root: str, target: str | None, avx2: bool):
     share_triple_calls(lines, label)
     ct_rules(lines, "x86" if is_x86 else "aarch64", label, KEM_ALLOW)
     ct_self_test(target or ct_audit.host_triple())
-    print(f"[{label}] CONSTANT-TIME RULES PASSED (A-E, with the exceptions listed above)")
+    print(f"[{label}] CONSTANT-TIME RULES PASSED (A-G, with the exceptions listed above)")
 
 
 def is_overflow_check(insns, i, fn, hi, window=4):
@@ -247,7 +258,7 @@ def audit_cortex_m3(crate_dir: str, target: str):
           f"all {checked} umull are public checked_mul overflow checks)!")
     ct_rules(lines, "thumb", target, KEM_ALLOW)
     ct_self_test(target)
-    print(f"[{target}] CONSTANT-TIME RULES PASSED (A-E, with the exceptions listed above)")
+    print(f"[{target}] CONSTANT-TIME RULES PASSED (A-G, with the exceptions listed above)")
     audit_cortex_m3_alloc(crate_dir, target)
 
 
@@ -294,7 +305,7 @@ def m3_multiply_check(lines, label):
 
 def audit_cortex_m3_alloc(crate_dir: str, target: str):
     """The masked decapsulation, the KEM and HPKE need `alloc`, so the pure no_std build has none
-    of them. A second build with `alloc` gets the same multiply/divide check, rules A-E and the
+    of them. A second build with `alloc` gets the same multiply/divide check, rules A-G and the
     share-triple check."""
     with tempfile.TemporaryDirectory(prefix="bivine_asm_audit_m3a_") as tmp_target:
         env = os.environ.copy()
@@ -317,7 +328,7 @@ def audit_cortex_m3_alloc(crate_dir: str, target: str):
         checked, _ = m3_multiply_check(alines, label)
         print(f"[{label}] CORTEX-M3 MULTIPLY/DIVIDE CHECK PASSED (all {checked} umull are overflow checks)")
         ct_rules(alines, "thumb", label, KEM_ALLOW)
-        print(f"[{label}] CONSTANT-TIME RULES PASSED (A-E, with the exceptions listed above)")
+        print(f"[{label}] CONSTANT-TIME RULES PASSED (A-G, with the exceptions listed above)")
         share_triple_calls(alines, label)
 
 
@@ -375,7 +386,7 @@ def audit_f256_kernels(repo_root, target):
         sys.exit(1)
     ct_self_test(target or ct_audit.host_triple())
     print(f"[{label}] F256 KERNEL CONSTANT-TIME AUDIT PASSED ({rep.functions} functions, "
-          f"{rep.instructions:,} instructions, rules A-E, no exceptions)")
+          f"{rep.instructions:,} instructions, rules A-G, no exceptions)")
 
 
 def main():

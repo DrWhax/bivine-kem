@@ -355,8 +355,10 @@ pub unsafe fn solve_colmajor<F: ColField>(
             F::scale(&mut s.coef[..nj], inv, &s.prow[..nj]);
             F::tabs(&s.coef[..nj], &mut s.tabs[..nj]);
         }
-        for (jj, col) in rest.chunks_exact_mut(mp).enumerate() {
-            unsafe { F::update(col, s.tabs[jj], fcol) };
+        // Index loop: `chunks_exact_mut(mp)` divides by `mp` (a public stride, but DIV is not on
+        // Intel's DOIT list, so the audit's rule G rejects it).
+        for jj in 0..nj {
+            unsafe { F::update(&mut rest[jj * mp..(jj + 1) * mp], s.tabs[jj], fcol) };
         }
     }
     let rhs = &a[k * mp..(k + 1) * mp];
@@ -405,8 +407,8 @@ pub unsafe fn nullspace_colmajor<B: GfOps>(
             B::mul(&mut s.coef[..o], B::tab(inv), &s.prow[..o]);
             B::tabs(&s.coef[..o], &mut s.tabs[..o]);
         }
-        for (j, col) in y[..o * op].chunks_exact_mut(op).enumerate() {
-            unsafe { B::madd(col, s.tabs[j], fcol) };
+        for j in 0..o {
+            unsafe { B::madd(&mut y[j * op..(j + 1) * op], s.tabs[j], fcol) };
         }
     }
     // free column fc: v[fc] = 1, v[pc] = a[pivot row of pc][fc] (char 2: no sign)

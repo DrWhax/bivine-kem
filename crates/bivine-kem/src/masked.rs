@@ -60,7 +60,7 @@ use crate::kem::{chunk_4aligned, effective_threads};
 #[cfg(feature = "std")]
 use crate::kem::keygen;
 use crate::kem::{
-    Ciphertext, ExpandedPublicKey, PublicKey, SecretKey, compute_six_linear_combinations_shuffled,
+    Ciphertext, PublicKey, SecretKey, compute_six_linear_combinations_shuffled,
     expand_public_blocks, expand_public_blocks_x4,
 };
 use crate::linalg::Matrix;
@@ -2460,26 +2460,30 @@ impl MaskedSecretKey {
     }
 }
 
-/// Optional pre-expanded 3-share DPA-masked & DFA-authenticated Secret Key.
+/// A masked secret key for the `_expanded` masked decapsulation API.
+///
+/// Masked decapsulation does not use a pre-expanded public key: it processes the $K$ public
+/// matrices in a secret order, and reading pre-expanded matrices at the permuted index would show
+/// that order to an attacker who observes memory addresses. It regenerates them from the seed in
+/// processing order instead, which costs no measurable time next to the masked arithmetic. This
+/// type is kept so code written against the `_expanded` functions still compiles; it holds only
+/// the [`MaskedSecretKey`], and `decaps_masked_expanded*` behave exactly like `decaps_masked*`.
 #[must_use]
 pub struct ExpandedMaskedSecretKey {
     msk: MaskedSecretKey,
-    epk: ExpandedPublicKey,
 }
 
 impl fmt::Debug for ExpandedMaskedSecretKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ExpandedMaskedSecretKey")
             .field("msk", &self.msk)
-            .field("ms_count", &self.epk.ms_len())
             .finish()
     }
 }
 
 impl ExpandedMaskedSecretKey {
     pub fn from_masked_secret_key(msk: MaskedSecretKey) -> Self {
-        let epk = ExpandedPublicKey::from_pk(&msk.pk);
-        Self { msk, epk }
+        Self { msk }
     }
 
     #[inline]
@@ -2854,10 +2858,9 @@ fn masked_freivalds_check_ct3(
 }
 
 /// Internal core implementing end-to-end 2nd-order (3-share, $2$-SNI) DPA masking +
-/// Fisher-Yates loop shuffling + 5-layer multi-fault / infective-CFI defense.
+/// oblivious loop shuffling + 5-layer multi-fault / infective-CFI defense.
 fn decaps_masked_dfa_inner(
     msk: &mut MaskedSecretKey,
-    expanded_ms: Option<&[Matrix]>,
     ct: &Ciphertext,
     fresh_entropy: &[u8; 32],
     faults: FaultHooks,
@@ -3156,55 +3159,20 @@ fn decaps_masked_dfa_inner(
         share_barrier_slice(&rhs_l[s]);
     }
 
-    // Streaming path: the public R blocks in processing order (block `p` is `R_{perm[p]}`).
-    let mut r_blocks_proc: Option<Vec<Fp>> = if expanded_ms.is_none() {
-        let mut rp = msk.pk.r_blocks().to_vec();
-        shuffle_k.apply(&mut rp, o * o);
-        Some(rp)
-    } else {
-        None
-    };
+    // The public R blocks in processing order (block `p` is `R_{perm[p]}`). Masked decapsulation
+    // always regenerates the other blocks from the seed in this order, also for an
+    // `ExpandedMaskedSecretKey`: reading pre-expanded matrices at the permuted index would show
+    // the order to an attacker who sees addresses.
+    let mut r_blocks_proc: Vec<Fp> = msk.pk.r_blocks().to_vec();
+    shuffle_k.apply(&mut r_blocks_proc, o * o);
     let mut a_r = [Matrix::zeros(tn, params.k), Matrix::zeros(tn, params.k), Matrix::zeros(tn, params.k)];
     let mut a_l = [Matrix::zeros(tn, params.k), Matrix::zeros(tn, params.k), Matrix::zeros(tn, params.k)];
 
-    if let Some(ms) = expanded_ms {
-        assert_eq!(ms.len(), params.k, "expanded public key matrix count mismatch");
-        let fill_col_mat = |idx: usize,
-                            m_mat: &Matrix,
-                            xs_share: &[Vec<Fp>],
-                            ys_share: &[Vec<Fp>],
-                            a_right: &mut Matrix,
-                            a_left: &mut Matrix,
-                            acc_n: &mut [Fp]| {
-            for (j, x) in xs_share.iter().enumerate() {
-                for row in 0..n {
-                    a_right.set(j * n + row, idx, dot_fp(m_mat.row(row), x));
-                }
-            }
-            for (j, yv) in ys_share.iter().enumerate() {
-                acc_n.fill(Fp::ZERO);
-                for row in 0..n {
-                    axpy(acc_n, yv[row], m_mat.row(row));
-                }
-                for col in 0..n {
-                    a_left.set(j * n + col, idx, acc_n[col]);
-                }
-            }
-        };
-        let mut acc_n = vec![Fp::ZERO; n];
-        // Reading `ms[idx]` shows the order to an attacker who sees addresses; the streaming path
-        // does not have this limitation.
-        for (pos, &idx) in shuffle_k.perm.iter().enumerate() {
-            for s in 0..3 {
-                fill_col_mat(pos, &ms[idx], &xs[s], &ys[s], &mut a_r[s], &mut a_l[s], &mut acc_n);
-                share_barrier_slice(&a_r[s].data);
-            }
-        }
-    } else {
-        // Streaming Pass 1 in the secret order, with 4-way SHA3 and parallel workers. The R blocks
+    {
+        // Pass 1 in the secret order, with 4-way SHA3 and parallel workers. The R blocks
         // were put into processing order obliviously, so nothing here is read at a secret index.
         let perm_ref = &shuffle_k.perm;
-        let r_proc = r_blocks_proc.as_deref().expect("streaming path has processing-order R blocks");
+        let r_proc = &r_blocks_proc[..];
         let build_masked_cols =
             |start: usize, end: usize| -> (usize, usize, [Vec<Fp>; 3], [Vec<Fp>; 3]) {
                 let count = end - start;
@@ -3555,34 +3523,14 @@ fn decaps_masked_dfa_inner(
     }
 
     // Fused Shuffled 3-Share XOF Pass 2 for both FO re-encryption checks
-    let (mut sum1, mut sum2) = if let Some(ms) = expanded_ms {
-        assert_eq!(ms.len(), params.k, "expanded public key matrix count mismatch");
-        let mut m1: [Matrix; 3] = [Matrix::zeros(n, n), Matrix::zeros(n, n), Matrix::zeros(n, n)];
-        let mut m2: [Matrix; 3] = [Matrix::zeros(n, n), Matrix::zeros(n, n), Matrix::zeros(n, n)];
-        for (pos, &idx) in shuffle_k.perm.iter().enumerate() {
-            for s in 0..3 {
-                let (mut t1, mut t2) = (MulTab::new(r_hat1[s][pos]), MulTab::new(r_hat2[s][pos]));
-                axpy_tab(&mut m1[s].data, &t1, &ms[idx].data);
-                axpy_tab(&mut m2[s].data, &t2, &ms[idx].data);
-                t1.zeroize();
-                t2.zeroize();
-                share_barrier_slice(&m1[s].data);
-                share_barrier_slice(&m2[s].data);
-            }
-        }
-        (m1, m2)
-    } else {
-        compute_six_linear_combinations_shuffled(
-            &msk.pk,
-            &shuffle_k.perm,
-            r_blocks_proc.as_deref().expect("streaming path has processing-order R blocks"),
-            [&r_hat1[0], &r_hat1[1], &r_hat1[2]],
-            [&r_hat2[0], &r_hat2[1], &r_hat2[2]],
-        )
-    };
-    if let Some(rp) = r_blocks_proc.as_mut() {
-        zeroize_fp(rp);
-    }
+    let (mut sum1, mut sum2) = compute_six_linear_combinations_shuffled(
+        &msk.pk,
+        &shuffle_k.perm,
+        &r_blocks_proc,
+        [&r_hat1[0], &r_hat1[1], &r_hat1[2]],
+        [&r_hat2[0], &r_hat2[1], &r_hat2[2]],
+    );
+    zeroize_fp(&mut r_blocks_proc);
     // `r_hat` was solved and used in processing order; the FO check needs natural order. One
     // share array at a time, so no step combines two shares of an element.
     for s in 0..3 {
@@ -4006,7 +3954,7 @@ pub fn decaps_masked_dfa(
     ct: &Ciphertext,
     fresh_entropy: &[u8; 32],
 ) -> Result<SharedSecret, FaultError> {
-    decaps_masked_dfa_inner(msk, None, ct, fresh_entropy, FaultHooks::default())
+    decaps_masked_dfa_inner(msk, ct, fresh_entropy, FaultHooks::default())
 }
 
 /// Zero-XOF 2nd-order ($2$-SNI) DPA-masked & 5-layer DFA/CFI-hardened decapsulation.
@@ -4015,13 +3963,7 @@ pub fn decaps_masked_expanded_dfa(
     ct: &Ciphertext,
     fresh_entropy: &[u8; 32],
 ) -> Result<SharedSecret, FaultError> {
-    decaps_masked_dfa_inner(
-        &mut emsk.msk,
-        Some(emsk.epk.ms_slice()),
-        ct,
-        fresh_entropy,
-        FaultHooks::default(),
-    )
+    decaps_masked_dfa_inner(&mut emsk.msk, ct, fresh_entropy, FaultHooks::default())
 }
 
 /// Convenience infallible wrapper matching `kem::decaps` signature.
@@ -4232,7 +4174,6 @@ mod tests {
             assert_eq!(
                 decaps_masked_dfa_inner(
                     &mut msk_ok,
-                    None,
                     &ct,
                     &ent,
                     FaultHooks { proj_glitch: true, ..Default::default() }
@@ -4247,7 +4188,6 @@ mod tests {
             assert_eq!(
                 decaps_masked_dfa_inner(
                     &mut msk_ok,
-                    None,
                     &ct,
                     &ent,
                     FaultHooks { skip_cfi_stage: stage, ..Default::default() }
@@ -4278,7 +4218,7 @@ mod tests {
         for (idx, (hooks, expected_err)) in double_fault_cases.iter().enumerate() {
             let mut msk_ok = MaskedSecretKey::from_secret_key(&sk, &init_mask);
             assert_eq!(
-                decaps_masked_dfa_inner(&mut msk_ok, None, &bad_ct, &ent, *hooks),
+                decaps_masked_dfa_inner(&mut msk_ok, &bad_ct, &ent, *hooks),
                 Err(*expected_err),
                 "Double-fault case {idx} MUST abort with {expected_err:?}!"
             );
@@ -4306,7 +4246,6 @@ mod tests {
             assert_eq!(
                 decaps_masked_dfa_inner(
                     &mut msk_p,
-                    None,
                     ct_probe,
                     &ent,
                     FaultHooks { fo1_primary_glitch: true, ..Default::default() }
@@ -4477,7 +4416,7 @@ mod tests {
         // Unfaulted: masked == unmasked on all three (valid accepts, the others reject).
         for c in [&ct, &tampered, &crafted] {
             let mut msk = MaskedSecretKey::from_secret_key(&sk, &init_mask);
-            let ss_m = decaps_masked_dfa_inner(&mut msk, None, c, &ent, FaultHooks::default())
+            let ss_m = decaps_masked_dfa_inner(&mut msk, c, &ent, FaultHooks::default())
                 .expect("no fault injected");
             assert_eq!(ss_m.as_bytes(), decaps(&sk, c).as_bytes());
         }
@@ -4498,7 +4437,7 @@ mod tests {
             for (ct_name, c) in [("valid", &ct), ("tampered", &tampered), ("crafted", &crafted)] {
                 let mut msk = MaskedSecretKey::from_secret_key(&sk, &init_mask);
                 assert_eq!(
-                    decaps_masked_dfa_inner(&mut msk, None, c, &ent, hooks).map(|s| *s.as_bytes()),
+                    decaps_masked_dfa_inner(&mut msk, c, &ent, hooks).map(|s| *s.as_bytes()),
                     Err(expected),
                     "single fault `{name}` on {ct_name} ciphertext must be detected"
                 );
@@ -4523,7 +4462,7 @@ mod tests {
             for (ct_name, c) in [("valid", &ct), ("crafted", &crafted), ("random", &random_ct), ("tampered", &tampered)] {
                 let mut msk = MaskedSecretKey::from_secret_key(&sk, &init_mask);
                 assert_eq!(
-                    decaps_masked_dfa_inner(&mut msk, None, c, &ent, hooks).map(|s| *s.as_bytes()),
+                    decaps_masked_dfa_inner(&mut msk, c, &ent, hooks).map(|s| *s.as_bytes()),
                     Err(FaultError::FinalizationFault),
                     "{probe} on {ct_name} ciphertext must abort unconditionally"
                 );
@@ -4574,7 +4513,7 @@ mod tests {
         tampered.c.data[0] += Fp::ONE;
         for (ct_name, c) in [("valid", &ct), ("tampered", &tampered), ("crafted", &crafted)] {
             let mut msk = MaskedSecretKey::from_secret_key(&sk, &init_mask);
-            let out = decaps_masked_dfa_inner(&mut msk, None, c, &ent, hooks).map(|s| *s.as_bytes());
+            let out = decaps_masked_dfa_inner(&mut msk, c, &ent, hooks).map(|s| *s.as_bytes());
             assert_ne!(out, Ok(attacker_ss), "d_sh loop abort leaked the r-key on {ct_name}");
             assert_eq!(
                 out,
@@ -4598,7 +4537,6 @@ mod tests {
                     let mut msk = MaskedSecretKey::from_secret_key(&sk, &[0x51 + i; 32]);
                     let out = decaps_masked_dfa_inner(
                         &mut msk,
-                        None,
                         &ct,
                         &[0x62 + i; 32],
                         FaultHooks { disable_branch: branch, ..Default::default() },
