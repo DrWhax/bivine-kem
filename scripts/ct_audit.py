@@ -440,6 +440,8 @@ def step_x86(ins: Insn, taint: set, ctx: dict) -> list:
         taint.discard(dst)  # zeroing idiom
         return hits
     rmw = not X86_MOVLIKE.fullmatch(op) or op.startswith("cmov") or op in ("movb", "movw")
+    if op.startswith("imul") and len(ops) == 3:
+        rmw = False  # `imul $imm, src, dst` overwrites dst without reading it
     t = any(r in taint for r in srcs) or (rmw and dst in taint)
     (taint.add if t else taint.discard)(dst)
     return hits
@@ -460,9 +462,42 @@ ARM_MULTI_LOAD = re.compile(r"(ldp|ldnp|ldpsw|ldrd|ldm[a-z]*|pop)" + COND + r"?(
 ARM_TWO_OP_PLAIN = re.compile(r"(movs?|mvns?|movw|movt|movz|movk|movn|uxt[bh]|sxt[bh]|rev[0-9a-z]*|rbit|clz|negs?|adr|adrp|ldr[a-z]*|ldur[a-z]*|ldar[a-z]*|fmov|umov|smov|dup|ins)" + COND + r"?(\.w|\.n)?")
 
 
+IT_INVERSE = {"eq": "ne", "ne": "eq", "cs": "cc", "cc": "cs", "hs": "lo", "lo": "hs", "mi": "pl", "pl": "mi",
+              "vs": "vc", "vc": "vs", "hi": "ls", "ls": "hi", "ge": "lt", "lt": "ge", "gt": "le", "le": "gt"}
+
+
+def _step_it_shadow(ins: Insn, taint: set, ctx: dict) -> list:
+    """One instruction of a Thumb IT block on public flags. Each condition of the block has its
+    own copy of the marks (the path on which the instruction runs), so in `itee eq; moveq r0, #0;
+    ldrne r0, [sp]; ldrbne r0, [r0]` the load sees the `ldrne` result, not a stale mark that
+    survives only on the `eq` path, where it does not run. The copies merge after the block."""
+    conds, shadow = ctx["it_conds"], ctx["it_shadow"]
+    c = conds[len(conds) - ctx["it"]]
+    ctx["it"] -= 1
+    base = re.sub(r"(\.w|\.n)$", "", ins.op)
+    bare = re.sub(COND + r"$", "", base)
+    if re.match(r"(ldr|str|ldm|stm|push|pop|ldrex|strex)", bare):
+        ctx["public_pred_mem"] = ctx.get("public_pred_mem", 0) + 1
+    sub = {k: v for k, v in ctx.items() if k in ("isa", "sym", "last_cmp", "bitflags")}
+    sub["it"] = 0
+    hits = step_arm(Insn(op=bare + ins.op[len(base):], ops=ins.ops, text=ins.text), shadow[c], sub)
+    hits = [(h[0], h[1], h[2], ctx.get("it_cmp")) for h in hits]
+    for k in ("last_cmp", "bitflags"):
+        if k in sub:
+            ctx[k] = sub[k]
+    if ctx["it"] == 0:
+        taint.clear()
+        for marks in shadow.values():
+            taint |= marks
+        del ctx["it_shadow"], ctx["it_conds"]
+    return hits
+
+
 def step_arm(ins: Insn, taint: set, ctx: dict) -> list:
     isa = ctx["isa"]
     op, ops, hits = ins.op, ins.ops, []
+    if ctx.get("it", 0) > 0 and "it_shadow" in ctx:
+        return _step_it_shadow(ins, taint, ctx)
     predicated = ctx.get("it", 0) > 0
     if predicated:
         ctx["it"] -= 1
@@ -471,6 +506,11 @@ def step_arm(ins: Insn, taint: set, ctx: dict) -> list:
         ctx["it"] = len(op) - 1
         ctx["it_flags"] = "flags" in taint
         ctx["it_cmp"] = ctx.get("last_cmp")
+        cond = ops[0].strip().lower() if ops else ""
+        if not ctx["it_flags"] and cond in IT_INVERSE:
+            # Public flags: track each condition's path separately (see _step_it_shadow).
+            ctx["it_conds"] = [cond] + [cond if ch == "t" else IT_INVERSE[cond] for ch in op[2:]]
+            ctx["it_shadow"] = {c: set(taint) for c in ctx["it_conds"]}
         return hits
     base0 = re.sub(r"(\.w|\.n)$", "", op)
     if predicated:
@@ -599,9 +639,26 @@ def step_arm(ins: Insn, taint: set, ctx: dict) -> list:
     return hits
 
 
+# Rust functions that never return (panics, failed bounds/unwrap checks, allocation failure): a
+# call to one ends its block without a fall-through edge, so a register the panic path clobbers
+# does not reach the code that LLVM happens to place after it.
+NORETURN = re.compile(r"panicking|panic_(bounds_check|fmt|nounwind|const)|(index|len|order|overflow)_fail\b|"
+                      r"unwrap_failed|expect_failed|handle_alloc_error|raw_vec\w*handle_error|process\w*abort")
+
+
+def _noreturn_call(ins: Insn, isa: str) -> bool:
+    if isa == "x86":
+        call = ins.op in ("call", "callq")
+    else:
+        call = re.sub(r"(\.w|\.n)$", "", ins.op) == "bl"
+    return call and bool(ins.ops) and NORETURN.search(ins.ops[0]) is not None
+
+
 def _branch(ins: Insn, isa: str, predicated: bool):
     """(is_terminator, falls_through, local target or None, unknown targets) for one instruction."""
     op, ops = ins.op, ins.ops
+    if not predicated and _noreturn_call(ins, isa):
+        return True, False, None, False
     if isa == "x86":
         if op.startswith("ret") or op == "ud2":
             return True, False, None, False

@@ -2,7 +2,7 @@
 //!
 //! Inspired by the Darmstadt LWE and Fukuoka MQ Challenge suites, this tool generates,
 //! exports, and verifies a calibrated 11-tier ladder of unstructured Bipartite Oil-and-Vinegar
-//! (`BipSS` key-recovery and `BiVine-KEM` ciphertext-recovery) challenges over F_251,
+//! (`BipSS` key-recovery and `BiVine-KEM` ciphertext-recovery) challenges over GF(2^8),
 //! culminating in all three production targets (`BiVine-KEM-128`, `192`, and `256`).
 //!
 //! Every challenge uses `r = n / o = 3` and `K = v = 2o` (exact BiVine-KEM aspect ratio).
@@ -26,7 +26,7 @@ use bivine_kem::kem::{
 };
 use bivine_kem::linalg::Matrix;
 use bivine_kem::params::Params;
-use bivine_kem::simd::{axpy_u32, dot_fp};
+use bivine_kem::simd::{axpy, dot_fp};
 use bivine_kem::xof::{shake256_32, shake256_96};
 
 #[derive(Copy, Clone)]
@@ -93,7 +93,7 @@ const LADDER: [ChallengeTier; 11] = [
         pq_bits: "106.4",
         sm_regime: "b=2 (n'=44)",
         wedge_bits: "158.5",
-        dfr_bits: "2^-143",
+        dfr_bits: "2^-144",
         status: "OPEN (100-bit milestone)",
     },
     ChallengeTier {
@@ -101,7 +101,7 @@ const LADDER: [ChallengeTier; 11] = [
         pq_bits: "132.4",
         sm_regime: "b=1 (n'=61)",
         wedge_bits: "184.3",
-        dfr_bits: "2^-175",
+        dfr_bits: "2^-176",
         status: "OPEN (NIST Level-1 threshold)",
     },
     ChallengeTier {
@@ -109,7 +109,7 @@ const LADDER: [ChallengeTier; 11] = [
         pq_bits: "140.0",
         sm_regime: "Double-KKM b=3 (n'_eff=58.96)",
         wedge_bits: "198.9",
-        dfr_bits: "2^-207",
+        dfr_bits: "2^-208",
         status: "OPEN (Production v3 NIST Level 1)",
     },
     ChallengeTier {
@@ -117,7 +117,7 @@ const LADDER: [ChallengeTier; 11] = [
         pq_bits: "203.7",
         sm_regime: "Double-KKM b=4 (n'_eff=87.81)",
         wedge_bits: "251.6",
-        dfr_bits: "2^-271",
+        dfr_bits: "2^-272",
         status: "OPEN (Production v3 NIST Level 3)",
     },
     ChallengeTier {
@@ -125,7 +125,7 @@ const LADDER: [ChallengeTier; 11] = [
         pq_bits: "268.3",
         sm_regime: "Double-KKM b=5 (n'_eff=118.39)",
         wedge_bits: "304.2",
-        dfr_bits: "2^-335",
+        dfr_bits: "2^-336",
         status: "OPEN (Production v3 NIST Level 5)",
     },
 ];
@@ -183,7 +183,6 @@ fn verify_subspace_solution(pk: &PublicKey, ol: &Matrix, or_: &Matrix) -> bool {
     let mut l_buf = vec![Fp::ZERO; v * v];
     let mut p_buf = vec![Fp::ZERO; v * o];
     let mut q_buf = vec![Fp::ZERO; o * v];
-    let mut acc = vec![0u32; n];
     let mut row_vec = vec![Fp::ZERO; n];
 
     for idx in 0..p.k {
@@ -191,19 +190,16 @@ fn verify_subspace_solution(pk: &PublicKey, ol: &Matrix, or_: &Matrix) -> bool {
         let r_blk = pk.r_block_slice(idx);
         for i in 0..o {
             let y = ol_t.row(i);
-            acc.fill(0);
+            row_vec.fill(Fp::ZERO);
             for r in 0..v {
-                let c = y[r].value();
-                axpy_u32(&mut acc[..v], c, &l_buf[r * v..(r + 1) * v]);
-                axpy_u32(&mut acc[v..], c, &p_buf[r * o..(r + 1) * o]);
+                let c = y[r];
+                axpy(&mut row_vec[..v], c, &l_buf[r * v..(r + 1) * v]);
+                axpy(&mut row_vec[v..], c, &p_buf[r * o..(r + 1) * o]);
             }
             for r in 0..o {
-                let c = y[v + r].value();
-                axpy_u32(&mut acc[..v], c, &q_buf[r * v..(r + 1) * v]);
-                axpy_u32(&mut acc[v..], c, &r_blk[r * o..(r + 1) * o]);
-            }
-            for col in 0..n {
-                row_vec[col] = Fp::from_u32(acc[col]);
+                let c = y[v + r];
+                axpy(&mut row_vec[..v], c, &q_buf[r * v..(r + 1) * v]);
+                axpy(&mut row_vec[v..], c, &r_blk[r * o..(r + 1) * o]);
             }
             for j in 0..o {
                 if dot_fp(&row_vec, or_t.row(j)) != Fp::ZERO {
@@ -217,7 +213,7 @@ fn verify_subspace_solution(pk: &PublicKey, ol: &Matrix, or_: &Matrix) -> bool {
 
 fn generate_manifest() -> String {
     let mut out = String::new();
-    out.push_str("# BiVine-Challenge Open Cryptanalytic Challenge Ladder (v3, F_251, r=3, K<=2o)\n");
+    out.push_str("# BiVine-Challenge Open Cryptanalytic Challenge Ladder (v3, GF(2^8), r=3, K<=2o)\n");
     out.push_str("# Public verification commitments only (no secret keys or shared secrets stored).\n");
     out.push_str("# Verify KEM break:   --check-ss <tier> <64-hex-ss>\n");
     out.push_str("# Verify BipSS break: --check-key <tier> <ol_nxo.bin> <or_nxo.bin>\n\n");
@@ -231,7 +227,7 @@ fn generate_manifest() -> String {
 
         out.push_str(&format!("[{}]\n", p.name));
         out.push_str(&format!("id = {}\n", p.id));
-        out.push_str(&format!("params = (q=251, o={}, n={}, K={}, rE={})\n", p.o, p.n, p.k, p.r_e));
+        out.push_str(&format!("params = (q=256, o={}, n={}, K={}, rE={})\n", p.o, p.n, p.k, p.r_e));
         out.push_str(&format!("pq_security_bits = {}\n", tier.pq_bits));
         out.push_str(&format!("sm_bottleneck = {}\n", tier.sm_regime));
         out.push_str(&format!("wedge_key_bits = {}\n", tier.wedge_bits));

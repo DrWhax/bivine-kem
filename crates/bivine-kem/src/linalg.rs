@@ -1,15 +1,15 @@
-//! Dense linear algebra over F_251.
+//! Dense linear algebra over GF(2^8) (allocating; tests, keygen helpers and the masked path).
 //!
-//! Uses batched `u64` accumulation before a single Barrett reduction per output entry
-//! for high throughput, plus constant-time field arithmetic throughout.
+//! Products go through the constant-time kernels of `simd`. The constant-time nullspace and
+//! solver are thin wrappers over the no-alloc implementations in `decaps_core`.
 
 use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::field::{Fp, zeroize_fp};
-use crate::simd::{ct_cswap_slice, ct_row_elim, dot_fp};
+use crate::simd::{axpy, ct_cswap_slice, ct_row_elim, dot_fp};
 
-/// Row-major dense matrix over F_251.
+/// Row-major dense matrix over GF(2^8).
 ///
 /// Invariant: `data.len() == rows * cols`. Fields are crate-private so external callers can
 /// only build a `Matrix` through checked constructors (`zeros`, `from_vec`, `from_bytes`);
@@ -70,17 +70,13 @@ impl Matrix {
         Self { rows, cols, data }
     }
 
-    /// Returns `None` if `rows * cols` overflows `usize`, differs from `bytes.len()`, or any
-    /// byte is not a canonical F_251 element.
+    /// Returns `None` if `rows * cols` overflows `usize` or differs from `bytes.len()`
+    /// (every byte is a field element).
     pub fn from_bytes(rows: usize, cols: usize, bytes: &[u8]) -> Option<Self> {
         if rows.checked_mul(cols) != Some(bytes.len()) {
             return None;
         }
-        let mut data = Vec::with_capacity(bytes.len());
-        for &b in bytes {
-            data.push(Fp::from_canonical(b)?);
-        }
-        Some(Self { rows, cols, data })
+        Some(Self { rows, cols, data: Fp::slice_from_bytes(bytes).to_vec() })
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -120,26 +116,24 @@ impl Matrix {
         out
     }
 
-    /// Matrix multiplication `self * rhs` using ARM NEON dot products.
-    /// Transposes `rhs` once so inner loop is contiguous sequential NEON FMA.
+    /// Matrix multiplication `self * rhs`: row `i` of the product is
+    /// `sum_k self[i,k] * rhs.row(k)` (scalar-times-row updates, no transpose).
     pub fn mul(&self, rhs: &Matrix) -> Matrix {
         assert_eq!(self.cols, rhs.rows);
         let m = self.rows;
         let n = rhs.cols;
-        let mut rhs_t = rhs.transpose();
         let mut out = Matrix::zeros(m, n);
         for i in 0..m {
             let a_row = self.row(i);
-            let c_row = out.row_mut(i);
-            for j in 0..n {
-                c_row[j] = dot_fp(a_row, rhs_t.row(j));
+            let c_row = &mut out.data[i * n..(i + 1) * n];
+            for (kk, &a) in a_row.iter().enumerate() {
+                axpy(c_row, a, rhs.row(kk));
             }
         }
-        rhs_t.zeroize();
         out
     }
 
-    /// Computes `self * rhs^T` directly without transposing `rhs` using ARM NEON dot products.
+    /// Computes `self * rhs^T` as dot products of rows.
     pub fn mul_rhs_transpose(&self, rhs: &Matrix) -> Matrix {
         assert_eq!(self.cols, rhs.cols);
         let m = self.rows;
@@ -155,7 +149,7 @@ impl Matrix {
         out
     }
 
-    /// Compute rank over F_251 via Gaussian elimination.
+    /// Compute rank via Gaussian elimination (variable time: public data and tests only).
     pub fn rank(&self) -> usize {
         let mut a = self.clone();
         let mut r = 0;
@@ -193,7 +187,7 @@ impl Matrix {
         r
     }
 
-    /// Compute a basis of the right nullspace `{ x in F_251^cols : self * x = 0 }`.
+    /// Compute a basis of the right nullspace `{ x in GF(2^8)^cols : self * x = 0 }` (variable time).
     /// Returns a list of basis vectors (each of length `self.cols`).
     pub fn right_nullspace(&self) -> Vec<Vec<Fp>> {
         let mut a = self.clone();
@@ -253,7 +247,7 @@ impl Matrix {
         basis
     }
 
-    /// Solve an overdetermined linear system `A * x = b` over F_251.
+    /// Solve an overdetermined linear system `A * x = b` (variable time).
     /// Returns `Some(x)` iff `A` has full column rank AND `A * x = b` is consistent.
     pub fn solve_unique(a_in: &Matrix, b_in: &[Fp]) -> Option<Vec<Fp>> {
         let m = a_in.rows;
@@ -324,7 +318,7 @@ impl Matrix {
         ct_cswap_slice(row_lo, row_hi, mask);
     }
 
-    /// Branchless constant-time right nullspace over F_251: exactly `t` vectors of length `n`
+    /// Branchless constant-time right nullspace: exactly `t` vectors of length `n`
     /// (zero vectors if the nullity is below `t`) and a mask that is `0xFF` iff the nullity is
     /// at least 1. Allocating wrapper over [`crate::decaps_core::ct_right_nullspace`], which is
     /// the one implementation (decapsulation calls it directly).
@@ -349,8 +343,9 @@ impl Matrix {
         assert_eq!(m, b_in.len());
         assert!(m >= k);
         let mut x = vec![Fp::ZERO; k];
-        let mut work_fp = vec![Fp::ZERO; (m + 1) * (k + 1)];
-        let ok = crate::decaps_core::ct_solve_unique(&a_in.data, b_in, m, k, &mut x, &mut work_fp);
+        let mut work_fp = vec![Fp::ZERO; crate::decaps_core::solve_unique_scratch_fp_len(m, k)];
+        let mut work_u8 = vec![0u8; crate::decaps_core::solve_scratch_u8_len(crate::decaps_core::pad32(m))];
+        let ok = crate::decaps_core::ct_solve_unique(&a_in.data, b_in, m, k, &mut x, &mut work_fp, &mut work_u8);
         (x, ok)
     }
 
@@ -402,7 +397,7 @@ impl Matrix {
             let inv = a.get(c, c).inv();
             let piv_slice = a.row_mut(c);
             for j in c..k {
-                piv_slice[j] = piv_slice[j] * inv;
+                piv_slice[j] *= inv;
             }
             piv_buf[c..k].copy_from_slice(&piv_slice[c..k]);
             let p_b0 = crate::ct::opaque(b0[c] * inv);
@@ -482,7 +477,7 @@ impl Matrix {
             let inv = a.get(c, c).inv();
             let piv_slice = a.row_mut(c);
             for j in c..k {
-                piv_slice[j] = piv_slice[j] * inv;
+                piv_slice[j] *= inv;
             }
             piv_buf[c..k].copy_from_slice(&piv_slice[c..k]);
             let p_b0 = crate::ct::opaque(b0[c] * inv);
@@ -540,7 +535,7 @@ impl Matrix {
             let inv = a.get(c, c).inv();
             let piv_slice = a.row_mut(c);
             for j in c..k {
-                piv_slice[j] = piv_slice[j] * inv;
+                piv_slice[j] *= inv;
             }
             piv_buf[c..k].copy_from_slice(&piv_slice[c..k]);
             for i in (c + 1)..m {
@@ -583,12 +578,12 @@ mod tests {
         let mut xof = Shake256::new();
         xof.update(b"linalg-test");
         let mut data = vec![Fp::ZERO; 12 * 8];
-        xof.squeeze_fp_public(&mut data);
+        xof.squeeze_fp(&mut data);
         let a = Matrix::from_vec(12, 8, data);
         assert_eq!(a.rank(), 8);
 
         let mut x_true = vec![Fp::ZERO; 8];
-        xof.squeeze_fp_public(&mut x_true);
+        xof.squeeze_fp(&mut x_true);
         let x_mat = Matrix::from_vec(8, 1, x_true.clone());
         let b_mat = a.mul(&x_mat);
         let x_rec = Matrix::solve_unique(&a, &b_mat.data).expect("should solve uniquely");

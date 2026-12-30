@@ -6,6 +6,11 @@
 //! ([`PublicPasses`]): streamed from `pk_seed` one at a time ([`StreamPasses`]), or, in
 //! `kem`, streamed with 4-way SHAKE128 across threads or read from a pre-expanded key.
 //!
+//! Linear algebra is in GF(2^8): sums are XORs into bytes, products go through the
+//! constant-time kernels of `simd`. The `3n x K` system of each branch is stored column-major
+//! and solved by [`ct_solve_colmajor`] (one prepared multiplier per pivot and column, applied to
+//! a whole column, no row moves).
+//!
 //! The FO decision is computed redundantly (two independent re-encryption checks with loop
 //! counters, an independently derived reject selector, two output multiplexers that must
 //! agree), and any inconsistency replaces the output with the implicit-rejection key
@@ -14,15 +19,15 @@
 
 use crate::ct::opaque;
 use crate::domain;
-use crate::field::{Fp, zeroize_bytes, zeroize_fp, zeroize_u32};
+use crate::field::{Fp, zeroize_bytes, zeroize_fp};
 use crate::params::{Params, REJ_SEED_BYTES};
-use crate::simd::{axpy_u32, ct_cswap_slice, ct_elim_or_write, ct_row_elim, ct_select_into, dot_fp};
+use crate::simd::{self, MulTab, TAB_BYTES, axpy, axpy3_tab, axpy_tab, ct_elim_or_write, ct_select_into, dot_fp};
 
 // ---------------------------------------------------------------------------------------------
 // Constant-time linear algebra (the only implementation; `linalg::Matrix` wraps these)
 // ---------------------------------------------------------------------------------------------
 
-/// Branchless constant-time right nullspace of the `m x n` matrix `mat` (row-major) over F_251.
+/// Branchless constant-time right nullspace of the `m x n` matrix `mat` (row-major) over GF(2^8).
 ///
 /// Writes exactly `t` vectors of length `n` to `out_vecs` (`t * n`): the first `t` basis
 /// vectors of the RREF nullspace, or zero vectors if the nullity is below `t`. Returns `0xFF`
@@ -79,7 +84,7 @@ pub fn ct_right_nullspace(
 
         let inv = piv_val.inv(); // 0.inv() == 0
         for j in 0..n {
-            piv_row_buf[j] = piv_row_buf[j] * inv;
+            piv_row_buf[j] *= inv;
         }
 
         // Write the normalized pivot row back and eliminate column c from every other row.
@@ -92,7 +97,8 @@ pub fn ct_right_nullspace(
         }
     }
 
-    // Free column fc gives the vector v[fc] = 1, v[pc] = -a[piv_row(pc), fc] for pivot columns.
+    // Free column fc gives the vector v[fc] = 1, v[pc] = a[piv_row(pc), fc] for pivot columns
+    // (characteristic 2: no sign).
     for fc in 0..n {
         let is_free = !is_piv_col[fc];
         cur_vec.fill(Fp::ZERO);
@@ -104,7 +110,7 @@ pub fn ct_right_nullspace(
                 val = Fp::ct_select(a[i * n + fc], val, pm);
             }
             let write_m = is_free & is_piv_col[pc];
-            cur_vec[pc] = Fp::ct_select(-val, cur_vec[pc], write_m);
+            cur_vec[pc] = Fp::ct_select(val, cur_vec[pc], write_m);
         }
 
         let mut placed: u8 = 0;
@@ -127,11 +133,184 @@ pub fn ct_right_nullspace(
     has_any
 }
 
-/// Branchless constant-time solver for the overdetermined system `A x = b`
-/// (`A` is `m x k` row-major, `m >= k`). Writes `x` (`k`) and returns `0xFF` iff `A` has full
-/// column rank and the system is consistent.
+// ---------------------------------------------------------------------------------------------
+// Column-major Gauss-Jordan
+// ---------------------------------------------------------------------------------------------
+
+const LO7: u64 = 0x7F7F_7F7F_7F7F_7F7F;
+const HI1: u64 = 0x8080_8080_8080_8080;
+
+#[inline(always)]
+fn ld64(b: &[u8], i: usize) -> u64 {
+    let mut w = [0u8; 8];
+    w.copy_from_slice(&b[i..i + 8]);
+    u64::from_le_bytes(w)
+}
+
+#[inline(always)]
+fn st64(b: &mut [u8], i: usize, v: u64) {
+    b[i..i + 8].copy_from_slice(&v.to_le_bytes());
+}
+
+/// 0x80 in every nonzero byte of `x`.
+#[inline(always)]
+fn nz80(x: u64) -> u64 {
+    (((x & LO7).wrapping_add(LO7)) | x) & HI1
+}
+
+/// 0xFF in every byte whose 0x80 bit is set (`b` holds only 0x80 bits). Shift and subtract,
+/// no multiply (a 64-bit multiply is `UMULL` on 32-bit Arm, variable-time on Cortex-M3). The
+/// barrier on `m << 8` keeps LLVM from folding the pair back into `m * 255`.
+#[inline(always)]
+fn widen80(b: u64) -> u64 {
+    let m = b >> 7;
+    opaque(m << 8).wrapping_sub(m)
+}
+
+/// Round `m` up to a multiple of 32: the column stride of the column-major systems.
+pub const fn pad32(m: usize) -> usize {
+    m.div_ceil(32) * 32
+}
+
+/// One-hot pick of the first row whose label is free (0xFF) and whose entry in `col` is
+/// nonzero; that row gets label `c`. Writes the 0x00/0xFF mask into `pick` and returns 0xFF
+/// iff a row was found. Branch-free: the scan carries `found` as a mask.
+#[inline(always)]
+fn pick_first(col: &[u8], label: &mut [u8], pick: &mut [u8], c: u8) -> u8 {
+    let mp = col.len();
+    debug_assert!(mp % 8 == 0 && label.len() >= mp && pick.len() >= mp);
+    let cb = u64::from_le_bytes([c; 8]); // broadcast without a multiply (UMULL on Cortex-M3)
+    let mut found = 0u64;
+    for w in (0..mp).step_by(8) {
+        let x = ld64(col, w);
+        let l = ld64(label, w);
+        let cand = nz80(x) & !nz80(!l);
+        #[allow(clippy::manual_isolate_lowest_one)] // older toolchains lack the method
+        let first = cand & cand.wrapping_neg() & !found;
+        found |= opaque(0u64.wrapping_sub((cand | cand.wrapping_neg()) >> 63));
+        let pm = widen80(opaque(first));
+        st64(pick, w, pm);
+        st64(label, w, (l & !pm) | (cb & pm));
+    }
+    found as u8
+}
+
+/// `or_i rhs[i]` over the rows labelled `c` (at most one).
+#[inline(always)]
+fn select_label(label: &[u8], rhs: &[u8], c: u8) -> u8 {
+    let cb = u64::from_le_bytes([c; 8]); // broadcast without a multiply (UMULL on Cortex-M3)
+    let mut acc = 0u64;
+    for w in (0..rhs.len()).step_by(8) {
+        let eq = !nz80(ld64(label, w) ^ cb);
+        acc |= ld64(rhs, w) & widen80(eq & HI1);
+    }
+    acc |= acc >> 32;
+    acc |= acc >> 16;
+    acc |= acc >> 8;
+    acc as u8
+}
+
+/// 0xFF iff every row with a free label has a zero entry in `rhs`.
+#[inline(always)]
+fn free_rows_zero(label: &[u8], rhs: &[u8]) -> u8 {
+    let mut bad = 0u64;
+    for w in (0..rhs.len()).step_by(8) {
+        let free = !nz80(!ld64(label, w)) & HI1;
+        bad |= ld64(rhs, w) & widen80(free);
+    }
+    !opaque((((bad | bad.wrapping_neg()) >> 63) as u8).wrapping_neg())
+}
+
+/// `Fp` scratch of [`ct_solve_colmajor`]: `mp + 2 * (k + 1)`.
+pub const fn solve_scratch_fp_len(mp: usize, k: usize) -> usize {
+    mp + 2 * (k + 1)
+}
+
+/// `u8` scratch of [`ct_solve_colmajor`]: `2 * mp`.
+pub const fn solve_scratch_u8_len(mp: usize) -> usize {
+    2 * mp
+}
+
+/// Constant-time solve of the overdetermined system `A x = b`, `A` `m x k` (`k <= 254`), stored
+/// column-major with column stride `mp` (a multiple of 8, `m <= mp`): column `j < k` at
+/// `a[j*mp..j*mp+m]`, `b` at `a[k*mp..]`, rows `m..mp` zero. Writes `x` (`k`) and returns 0xFF
+/// iff `A` has full column rank and the system is consistent. `a` is overwritten.
 ///
-/// Scratch: `work_fp >= (m + 1) * (k + 1)`.
+/// No rows move. For each column `c`: the pivot is the first unused row with a nonzero entry,
+/// as a one-hot mask (`pick_first`); its value `p` and the pivot-row entries `p_j` of the
+/// later columns are masked reductions; then every later column gets
+/// `col_j += (p_j / p) * f`, with `f = col_c` except `f = p + 1` at the pivot row, which
+/// eliminates column `c` from every other row and normalizes the pivot row in one update
+/// (characteristic 2: `-` is `+`). One prepared multiplier per (pivot, column) is applied to a
+/// whole column of `mp` rows. The unknown `x_c` is then the right-hand side of the row
+/// labelled `c`; the system is consistent iff every unlabelled row has a zero right-hand side.
+///
+/// Scratch: [`solve_scratch_fp_len`] and [`solve_scratch_u8_len`]; both are wiped.
+pub fn ct_solve_colmajor(
+    a: &mut [Fp],
+    mp: usize,
+    m: usize,
+    k: usize,
+    x: &mut [Fp],
+    work_fp: &mut [Fp],
+    work_u8: &mut [u8],
+) -> u8 {
+    assert!(k <= 254 && m <= mp && mp % 8 == 0 && a.len() >= (k + 1) * mp && x.len() >= k);
+    let (label, rest) = work_u8.split_at_mut(mp);
+    let (pick, _) = rest.split_at_mut(mp);
+    let (fcol, rest) = work_fp.split_at_mut(mp);
+    let (prow, rest) = rest.split_at_mut(k + 1);
+    let (coef, _) = rest.split_at_mut(k + 1);
+    label.fill(0xFF);
+    let mut full = 0xFFu8;
+    for c in 0..k {
+        let (done, rest) = a.split_at_mut((c + 1) * mp);
+        let colc = &done[c * mp..];
+        full &= pick_first(Fp::slice_as_bytes(colc), label, pick, c as u8);
+        let p = simd::and_or(colc, pick);
+        let inv = Fp::new(p).inv(); // 0 if no pivot: then every update below is zero
+        let fix = p ^ 1;
+        for i in 0..mp {
+            let v = colc[i].value();
+            fcol[i] = Fp::new(v ^ (pick[i] & (v ^ fix)));
+        }
+        let nj = k - c; // columns c+1 ..= k (the last one is b)
+        let rest = &mut rest[..nj * mp];
+        for jj in 0..nj {
+            prow[jj] = Fp::new(simd::and_or(&rest[jj * mp..(jj + 1) * mp], pick));
+        }
+        for jj in 0..nj {
+            coef[jj] = prow[jj] * inv;
+        }
+        for jj in 0..nj {
+            // Indexed, not `chunks_exact_mut(mp)`: that divides by `mp` (no hardware division).
+            axpy(&mut rest[jj * mp..(jj + 1) * mp], coef[jj], fcol);
+        }
+    }
+    let rhs = Fp::slice_as_bytes(&a[k * mp..(k + 1) * mp]);
+    let consistent = free_rows_zero(label, rhs);
+    for c in 0..k {
+        x[c] = Fp::new(select_label(label, rhs, c as u8));
+    }
+    zeroize_bytes(label);
+    zeroize_bytes(pick);
+    zeroize_fp(fcol);
+    zeroize_fp(prow);
+    zeroize_fp(coef);
+    full & consistent
+}
+
+/// `Fp` scratch of [`ct_solve_unique`]: the column-major copy plus the solver's scratch.
+pub const fn solve_unique_scratch_fp_len(m: usize, k: usize) -> usize {
+    let mp = pad32(m);
+    (k + 1) * mp + solve_scratch_fp_len(mp, k)
+}
+
+/// Constant-time solver for the overdetermined system `A x = b` with `A` `m x k` row-major
+/// (`m >= k`, `k <= 254`): copies it column-major and runs [`ct_solve_colmajor`]. Writes `x`
+/// (`k`) and returns `0xFF` iff `A` has full column rank and the system is consistent.
+///
+/// Scratch: `work_fp >= solve_unique_scratch_fp_len(m, k)`, `work_u8 >= 2 * pad32(m)`.
 pub fn ct_solve_unique(
     a_in: &[Fp],
     b_in: &[Fp],
@@ -139,57 +318,19 @@ pub fn ct_solve_unique(
     k: usize,
     x_out: &mut [Fp],
     work_fp: &mut [Fp],
+    work_u8: &mut [u8],
 ) -> u8 {
     debug_assert!(m >= k);
-    let cols = k + 1;
-    let (aug, rest_fp) = work_fp.split_at_mut(m * cols);
-    let (piv_buf, _) = rest_fp.split_at_mut(cols);
-
-    for i in 0..m {
-        aug[i * cols..i * cols + k].copy_from_slice(&a_in[i * k..(i + 1) * k]);
-        aug[i * cols + k] = b_in[i];
+    let mp = pad32(m);
+    let (a, rest) = work_fp.split_at_mut((k + 1) * mp);
+    a.fill(Fp::ZERO);
+    if m > 0 && k > 0 {
+        simd::transpose(a_in, m, k, k, a, mp);
     }
-
-    let mut full_rank_mask: u8 = 0xFF;
-    for c in 0..k {
-        // Swap the first row i >= c with a nonzero entry in column c into row c.
-        let mut found_mask: u8 = 0;
-        for i in c..m {
-            let nz = aug[i * cols + c].ct_is_nonzero_mask();
-            let swap_m = (!found_mask) & nz;
-            if c != i {
-                let (left, right) = aug.split_at_mut(i * cols);
-                ct_cswap_slice(&mut left[c * cols..(c + 1) * cols], &mut right[..cols], swap_m);
-            }
-            found_mask |= nz;
-        }
-        full_rank_mask &= found_mask;
-
-        let inv = aug[c * cols + c].inv();
-        let piv_slice = &mut aug[c * cols..(c + 1) * cols];
-        for j in c..=k {
-            piv_slice[j] = piv_slice[j] * inv;
-        }
-        piv_buf[c..=k].copy_from_slice(&piv_slice[c..=k]);
-
-        for i in 0..m {
-            if i != c {
-                let factor = aug[i * cols + c];
-                ct_row_elim(&mut aug[i * cols + c..i * cols + cols], factor, &piv_buf[c..=k]);
-            }
-        }
-    }
-
-    let mut consistent_mask: u8 = 0xFF;
-    for i in k..m {
-        consistent_mask &= aug[i * cols + k].ct_is_zero_mask();
-    }
-    for i in 0..k {
-        x_out[i] = aug[i * cols + k];
-    }
-    zeroize_fp(aug);
-    zeroize_fp(piv_buf);
-    full_rank_mask & consistent_mask
+    a[k * mp..k * mp + m].copy_from_slice(&b_in[..m]);
+    let ok = ct_solve_colmajor(a, mp, m, k, x_out, rest, work_u8);
+    zeroize_fp(a);
+    ok
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -198,14 +339,17 @@ pub fn ct_solve_unique(
 
 /// How decapsulation reads the public matrices `M_i = [[L_i, P_i], [Q_i, R_i]]`.
 pub trait PublicPasses {
-    /// Pass 1. For every `i` in `0..K`, column `i` of `a_right` (row-major `t*n x K`) is
-    /// `[M_i x_0; ...; M_i x_{t-1}]`, and column `i` of `a_left` is
-    /// `[y_0^T M_i; ...; y_{t-1}^T M_i]`. `xs`, `ys` hold `t` vectors of length `n`.
-    fn pass1(&self, xs: &[Fp], ys: &[Fp], a_right: &mut [Fp], a_left: &mut [Fp], work_fp: &mut [Fp], work_u32: &mut [u32]);
+    /// Pass 1. For every `i` in `0..K`, column `i` of `a_right` (column-major, stride `mp`) gets
+    /// `[M_i x_0; ...; M_i x_{t-1}]` in its first `t*n` rows, and column `i` of `a_left` gets
+    /// `[y_0^T M_i; ...; y_{t-1}^T M_i]`. `xs`, `ys` hold `t` vectors of length `n`, and
+    /// `ytabs[j*n + row]` is `ys[j*n + row]` prepared ([`MulTab`]). Rows `t*n..mp` are left as
+    /// they are (zero).
+    #[allow(clippy::too_many_arguments)]
+    fn pass1(&self, xs: &[Fp], ys: &[Fp], ytabs: &[MulTab], a_right: &mut [Fp], a_left: &mut [Fp], mp: usize, work_fp: &mut [Fp]);
 
     /// Pass 2. Overwrite `acc1` with `sum_i r1[i] M_i` and `acc2` with `sum_i r2[i] M_i`
-    /// (`n*n` unreduced `u32` each; at most `K * 250^2 < 2^32` per entry).
-    fn pass2(&self, r1: &[Fp], r2: &[Fp], acc1: &mut [u32], acc2: &mut [u32], work_fp: &mut [Fp]);
+    /// (`n*n` each, row-major).
+    fn pass2(&self, r1: &[Fp], r2: &[Fp], acc1: &mut [Fp], acc2: &mut [Fp], work_fp: &mut [Fp]);
 }
 
 /// `Fp` scratch the streaming passes need: one set of blocks `L, P, Q, R`.
@@ -216,7 +360,9 @@ pub const fn block_scratch_len(params: Params) -> usize {
     v * v + 2 * v * o + o * o
 }
 
-/// Pass-1 columns of one public matrix given as blocks: writes `col_r` and `col_l` (`t*n` each).
+/// Pass-1 columns of one public matrix given as blocks: writes `col_r` and `col_l` (`t*n`
+/// each; `t = 3`). Right: `M_i x_j` row by row as dot products. Left: `y_j^T M_i` as the
+/// rows of `M_i` times the prepared entries of the three `y_j` (one pass over each row).
 #[allow(clippy::too_many_arguments)]
 pub fn columns_from_blocks(
     params: Params,
@@ -225,94 +371,85 @@ pub fn columns_from_blocks(
     q: &[Fp],
     r: &[Fp],
     xs: &[Fp],
-    ys: &[Fp],
+    ytabs: &[MulTab],
     col_r: &mut [Fp],
     col_l: &mut [Fp],
-    acc_n: &mut [u32],
 ) {
     let n = params.n;
     let v = params.v();
     let o = params.o;
-    let t = params.kernel_vecs_for_solve();
-    for j in 0..t {
+    debug_assert_eq!(params.kernel_vecs_for_solve(), 3);
+    for j in 0..3 {
         let x = &xs[j * n..(j + 1) * n];
         let (x_top, x_bot) = x.split_at(v);
         for row in 0..v {
-            col_r[j * n + row] =
-                dot_fp(&l[row * v..(row + 1) * v], x_top) + dot_fp(&p[row * o..(row + 1) * o], x_bot);
+            col_r[j * n + row] = dot_fp(&l[row * v..(row + 1) * v], x_top) + dot_fp(&p[row * o..(row + 1) * o], x_bot);
         }
         for row in 0..o {
-            col_r[j * n + v + row] =
-                dot_fp(&q[row * v..(row + 1) * v], x_top) + dot_fp(&r[row * o..(row + 1) * o], x_bot);
+            col_r[j * n + v + row] = dot_fp(&q[row * v..(row + 1) * v], x_top) + dot_fp(&r[row * o..(row + 1) * o], x_bot);
         }
     }
-    for j in 0..t {
-        let yv = &ys[j * n..(j + 1) * n];
-        acc_n[..n].fill(0);
-        for row in 0..v {
-            let coeff = yv[row].value();
-            axpy_u32(&mut acc_n[..v], coeff, &l[row * v..(row + 1) * v]);
-            axpy_u32(&mut acc_n[v..n], coeff, &p[row * o..(row + 1) * o]);
-        }
-        for row in 0..o {
-            let coeff = yv[v + row].value();
-            axpy_u32(&mut acc_n[..v], coeff, &q[row * v..(row + 1) * v]);
-            axpy_u32(&mut acc_n[v..n], coeff, &r[row * o..(row + 1) * o]);
-        }
-        for col in 0..n {
-            col_l[j * n + col] = Fp::from_u32(acc_n[col]);
-        }
+    col_l[..3 * n].fill(Fp::ZERO);
+    let (d0, rest) = col_l.split_at_mut(n);
+    let (d1, rest) = rest.split_at_mut(n);
+    let d2 = &mut rest[..n];
+    for row in 0..n {
+        let t3 = [&ytabs[row], &ytabs[n + row], &ytabs[2 * n + row]];
+        let (left, right) = if row < v {
+            (&l[row * v..(row + 1) * v], &p[row * o..(row + 1) * o])
+        } else {
+            let rr = row - v;
+            (&q[rr * v..(rr + 1) * v], &r[rr * o..(rr + 1) * o])
+        };
+        axpy3_tab(&mut d0[..v], &mut d1[..v], &mut d2[..v], t3, left);
+        axpy3_tab(&mut d0[v..], &mut d1[v..], &mut d2[v..], t3, right);
     }
 }
 
 /// Pass-1 columns of one full `n x n` public matrix `mi`.
-pub fn columns_from_full(params: Params, mi: &[Fp], xs: &[Fp], ys: &[Fp], col_r: &mut [Fp], col_l: &mut [Fp], acc_n: &mut [u32]) {
+pub fn columns_from_full(params: Params, mi: &[Fp], xs: &[Fp], ytabs: &[MulTab], col_r: &mut [Fp], col_l: &mut [Fp]) {
     let n = params.n;
-    let t = params.kernel_vecs_for_solve();
-    for j in 0..t {
+    for j in 0..3 {
         let x = &xs[j * n..(j + 1) * n];
         for row in 0..n {
             col_r[j * n + row] = dot_fp(&mi[row * n..(row + 1) * n], x);
         }
     }
-    for j in 0..t {
-        let yv = &ys[j * n..(j + 1) * n];
-        acc_n[..n].fill(0);
-        for row in 0..n {
-            axpy_u32(&mut acc_n[..n], yv[row].value(), &mi[row * n..(row + 1) * n]);
-        }
-        for col in 0..n {
-            col_l[j * n + col] = Fp::from_u32(acc_n[col]);
-        }
+    col_l[..3 * n].fill(Fp::ZERO);
+    let (d0, rest) = col_l.split_at_mut(n);
+    let (d1, rest) = rest.split_at_mut(n);
+    let d2 = &mut rest[..n];
+    for row in 0..n {
+        let t3 = [&ytabs[row], &ytabs[n + row], &ytabs[2 * n + row]];
+        axpy3_tab(d0, d1, d2, t3, &mi[row * n..(row + 1) * n]);
+    }
+}
+
+/// `acc += c * M` for one public matrix given as blocks (`acc` is `n x n` row-major).
+pub fn accumulate_blocks_one(params: Params, l: &[Fp], p: &[Fp], q: &[Fp], r: &[Fp], t: &MulTab, acc: &mut [Fp]) {
+    let n = params.n;
+    let v = params.v();
+    let o = params.o;
+    for row in 0..v {
+        let d = &mut acc[row * n..(row + 1) * n];
+        axpy_tab(&mut d[..v], t, &l[row * v..(row + 1) * v]);
+        axpy_tab(&mut d[v..], t, &p[row * o..(row + 1) * o]);
+    }
+    for row in 0..o {
+        let d = &mut acc[(v + row) * n..(v + row + 1) * n];
+        axpy_tab(&mut d[..v], t, &q[row * v..(row + 1) * v]);
+        axpy_tab(&mut d[v..], t, &r[row * o..(row + 1) * o]);
     }
 }
 
 /// Pass-2 accumulation of one public matrix given as blocks: `acc1 += c1 * M_i`, `acc2 += c2 * M_i`.
 #[allow(clippy::too_many_arguments)]
-pub fn accumulate_blocks(params: Params, l: &[Fp], p: &[Fp], q: &[Fp], r: &[Fp], c1: u8, c2: u8, acc1: &mut [u32], acc2: &mut [u32]) {
-    let n = params.n;
-    let v = params.v();
-    let o = params.o;
-    for row in 0..v {
-        let l_row = &l[row * v..(row + 1) * v];
-        let p_row = &p[row * o..(row + 1) * o];
-        let d1 = &mut acc1[row * n..(row + 1) * n];
-        axpy_u32(&mut d1[..v], c1, l_row);
-        axpy_u32(&mut d1[v..], c1, p_row);
-        let d2 = &mut acc2[row * n..(row + 1) * n];
-        axpy_u32(&mut d2[..v], c2, l_row);
-        axpy_u32(&mut d2[v..], c2, p_row);
-    }
-    for row in 0..o {
-        let q_row = &q[row * v..(row + 1) * v];
-        let r_row = &r[row * o..(row + 1) * o];
-        let d1 = &mut acc1[(v + row) * n..(v + row + 1) * n];
-        axpy_u32(&mut d1[..v], c1, q_row);
-        axpy_u32(&mut d1[v..], c1, r_row);
-        let d2 = &mut acc2[(v + row) * n..(v + row + 1) * n];
-        axpy_u32(&mut d2[..v], c2, q_row);
-        axpy_u32(&mut d2[v..], c2, r_row);
-    }
+pub fn accumulate_blocks(params: Params, l: &[Fp], p: &[Fp], q: &[Fp], r: &[Fp], c1: Fp, c2: Fp, acc1: &mut [Fp], acc2: &mut [Fp]) {
+    let (mut t1, mut t2) = (MulTab::new(c1), MulTab::new(c2));
+    accumulate_blocks_one(params, l, p, q, r, &t1, acc1);
+    accumulate_blocks_one(params, l, p, q, r, &t2, acc2);
+    t1.zeroize();
+    t2.zeroize();
 }
 
 /// Expand `L_i, P_i, Q_i` from `pk_seed` with SHAKE128 (one lane).
@@ -320,33 +457,14 @@ pub fn expand_blocks(params: Params, pk_seed: &[u8; 32], idx: usize, l: &mut [Fp
     let mut xof = domain::shake128(domain::PUB, params.id);
     xof.update(pk_seed);
     xof.update(&(idx as u32).to_le_bytes());
-    xof.squeeze_fp_public(l);
-    xof.squeeze_fp_public(p);
-    xof.squeeze_fp_public(q);
+    xof.squeeze_fp(l);
+    xof.squeeze_fp(p);
+    xof.squeeze_fp(q);
 }
 
-/// `R_0..R_{K-1}` of a public key, as validated canonical bytes or as field elements.
-#[derive(Clone, Copy)]
-pub enum RBlocks<'a> {
-    /// `K * o * o` canonical bytes (the tail of `pk_bytes`).
-    Bytes(&'a [u8]),
-    /// `K * o * o` field elements.
-    Elems(&'a [Fp]),
-}
-
-impl RBlocks<'_> {
-    #[inline]
-    fn copy_block(&self, idx: usize, oo: usize, out: &mut [Fp]) {
-        match self {
-            RBlocks::Bytes(b) => {
-                for (d, &s) in out[..oo].iter_mut().zip(&b[idx * oo..(idx + 1) * oo]) {
-                    *d = Fp::new_checked(s);
-                }
-            }
-            RBlocks::Elems(e) => out[..oo].copy_from_slice(&e[idx * oo..(idx + 1) * oo]),
-        }
-    }
-}
+/// `R_0..R_{K-1}` of a public key (`K * o * o` elements, e.g. the tail of `pk_bytes` viewed
+/// with [`Fp::slice_from_bytes`]).
+pub type RBlocks<'a> = &'a [Fp];
 
 /// Single-lane, single-thread streaming passes (no allocation).
 pub struct StreamPasses<'a> {
@@ -356,42 +474,44 @@ pub struct StreamPasses<'a> {
 }
 
 impl PublicPasses for StreamPasses<'_> {
-    fn pass1(&self, xs: &[Fp], ys: &[Fp], a_right: &mut [Fp], a_left: &mut [Fp], work_fp: &mut [Fp], work_u32: &mut [u32]) {
+    fn pass1(&self, xs: &[Fp], _ys: &[Fp], ytabs: &[MulTab], a_right: &mut [Fp], a_left: &mut [Fp], mp: usize, work_fp: &mut [Fp]) {
         let params = self.params;
         let (n, v, o, k) = (params.n, params.v(), params.o, params.k);
         let tn = params.kernel_vecs_for_solve() * n;
+        let oo = o * o;
         let (l, rest) = work_fp.split_at_mut(v * v);
         let (p, rest) = rest.split_at_mut(v * o);
-        let (q, rest) = rest.split_at_mut(o * v);
-        let (r, rest) = rest.split_at_mut(o * o);
-        let (col_r, rest) = rest.split_at_mut(tn);
-        let (col_l, _) = rest.split_at_mut(tn);
+        let (q, _) = rest.split_at_mut(o * v);
         for idx in 0..k {
             expand_blocks(params, self.pk_seed, idx, l, p, q);
-            self.r_blocks.copy_block(idx, o * o, r);
-            columns_from_blocks(params, l, p, q, r, xs, ys, col_r, col_l, work_u32);
-            for row in 0..tn {
-                a_right[row * k + idx] = col_r[row];
-                a_left[row * k + idx] = col_l[row];
-            }
+            let r = &self.r_blocks[idx * oo..(idx + 1) * oo];
+            columns_from_blocks(
+                params,
+                l,
+                p,
+                q,
+                r,
+                xs,
+                ytabs,
+                &mut a_right[idx * mp..idx * mp + tn],
+                &mut a_left[idx * mp..idx * mp + tn],
+            );
         }
-        zeroize_fp(col_r);
-        zeroize_fp(col_l);
     }
 
-    fn pass2(&self, r1: &[Fp], r2: &[Fp], acc1: &mut [u32], acc2: &mut [u32], work_fp: &mut [Fp]) {
+    fn pass2(&self, r1: &[Fp], r2: &[Fp], acc1: &mut [Fp], acc2: &mut [Fp], work_fp: &mut [Fp]) {
         let params = self.params;
         let (v, o) = (params.v(), params.o);
+        let oo = o * o;
         let (l, rest) = work_fp.split_at_mut(v * v);
         let (p, rest) = rest.split_at_mut(v * o);
-        let (q, rest) = rest.split_at_mut(o * v);
-        let (r, _) = rest.split_at_mut(o * o);
-        acc1.fill(0);
-        acc2.fill(0);
+        let (q, _) = rest.split_at_mut(o * v);
+        acc1.fill(Fp::ZERO);
+        acc2.fill(Fp::ZERO);
         for idx in 0..params.k {
             expand_blocks(params, self.pk_seed, idx, l, p, q);
-            self.r_blocks.copy_block(idx, o * o, r);
-            accumulate_blocks(params, l, p, q, r, r1[idx].value(), r2[idx].value(), acc1, acc2);
+            let r = &self.r_blocks[idx * oo..(idx + 1) * oo];
+            accumulate_blocks(params, l, p, q, r, r1[idx], r2[idx], acc1, acc2);
         }
     }
 }
@@ -434,6 +554,12 @@ pub struct CoreOutput {
     pub fault: bool,
 }
 
+/// Column stride of the decapsulation systems: `pad32(3n)`.
+#[inline]
+pub const fn system_stride(params: Params) -> usize {
+    pad32(params.kernel_vecs_for_solve() * params.n)
+}
+
 /// `Fp` scratch needed by [`decaps_core`] (any [`PublicPasses`] implementation).
 pub const fn core_scratch_fp_len(params: Params) -> usize {
     let n = params.n;
@@ -442,25 +568,25 @@ pub const fn core_scratch_fp_len(params: Params) -> usize {
     let k = params.k;
     let t = params.kernel_vecs_for_solve();
     let tn = t * n;
-    let base = n * n + 2 * v * o + o * n + 2 * o * o + 2 * t * o + 4 * tn + 2 * tn * k + 2 * k;
+    let mp = system_stride(params);
+    let nr = n * params.r_e;
+    let base = 2 * v * o + o * n + 2 * o * o + 2 * t * o + 2 * tn + tn * TAB_BYTES + 2 * (k + 1) * mp + 2 * k + 2 * n * n;
     let w_null = o * o + 2 * o;
-    let w_pass = block_scratch_len(params) + 2 * tn;
-    let w_solve = (tn + 1) * (k + 1);
-    let w_fo = 2 * n * params.r_e;
+    let w_pass = block_scratch_len(params);
+    let w_solve = solve_scratch_fp_len(mp, k);
+    let w_fo = 4 * nr + n;
     let a = if w_null > w_pass { w_null } else { w_pass };
     let b = if w_solve > w_fo { w_solve } else { w_fo };
     base + if a > b { a } else { b }
 }
 
-/// `u32` scratch needed by [`decaps_core`]: `2 * n * n`.
-pub const fn core_scratch_u32_len(params: Params) -> usize {
-    2 * params.n * params.n
-}
-
-/// `u8` scratch needed by [`decaps_core`]: `o*o + 2*o + t`.
+/// `u8` scratch needed by [`decaps_core`]: the larger of the nullspace's `o*o + 2*o + t` and
+/// the solver's `2 * mp`.
 pub const fn core_scratch_u8_len(params: Params) -> usize {
     let o = params.o;
-    o * o + 2 * o + params.kernel_vecs_for_solve()
+    let null = o * o + 2 * o + params.kernel_vecs_for_solve();
+    let solve = solve_scratch_u8_len(system_stride(params));
+    if null > solve { null } else { solve }
 }
 
 #[inline]
@@ -592,19 +718,18 @@ pub fn fo_output(ss_ok: &[u8; 32], ss_rej: &[u8; 32], d: &FoDecision, faults: Co
     CoreOutput { ss: out, fault: (opaque(fault_mask) | opaque(fault_mask2)) != 0 }
 }
 
-/// Decapsulate `ct_bytes` (`n*n` canonical bytes, already validated by the caller).
+/// Decapsulate `ct_bytes` (`n*n` bytes; every byte is a field element).
 ///
 /// `tok_bad` is `0xFF` if the caller's own key-binding check failed (bare metal); it is folded
 /// into both fault masks so that skipping the caller's early return releases nothing.
-/// Scratch lengths: [`core_scratch_fp_len`], [`core_scratch_u32_len`], [`core_scratch_u8_len`].
-/// All scratch is wiped before returning.
+/// Scratch lengths: [`core_scratch_fp_len`], [`core_scratch_u8_len`]. All scratch is wiped
+/// before returning.
 #[allow(clippy::too_many_arguments)]
 pub fn decaps_core<P: PublicPasses>(
     sk: &SkView<'_>,
     ct_bytes: &[u8],
     passes: &P,
     scratch_fp: &mut [Fp],
-    scratch_u32: &mut [u32],
     scratch_u8: &mut [u8],
     faults: CoreFaults,
     tok_bad: u8,
@@ -619,12 +744,14 @@ pub fn decaps_core<P: PublicPasses>(
     let vo = v * o;
     let oo = o * o;
     let nn = n * n;
-    debug_assert_eq!(ct_bytes.len(), nn);
+    let mp = system_stride(params);
+    debug_assert_eq!(t, 3);
+    assert_eq!(ct_bytes.len(), nn);
+    let c_mat = Fp::slice_from_bytes(ct_bytes);
 
     let mut ss_rej = domain::shake256_32(domain::REJ, params.id, &[sk.pk_hash, sk.s_rej, ct_bytes]);
 
-    let (c_mat, rest) = scratch_fp.split_at_mut(nn);
-    let (sl_t, rest) = rest.split_at_mut(vo);
+    let (sl_t, rest) = scratch_fp.split_at_mut(vo);
     let (sr_t, rest) = rest.split_at_mut(vo);
     let (t_mat, rest) = rest.split_at_mut(o * n);
     let (y, rest) = rest.split_at_mut(oo);
@@ -633,128 +760,123 @@ pub fn decaps_core<P: PublicPasses>(
     let (ns_l, rest) = rest.split_at_mut(t * o);
     let (xs, rest) = rest.split_at_mut(tn);
     let (ys, rest) = rest.split_at_mut(tn);
-    let (rhs_r, rest) = rest.split_at_mut(tn);
-    let (rhs_l, rest) = rest.split_at_mut(tn);
-    let (a_right, rest) = rest.split_at_mut(tn * k);
-    let (a_left, rest) = rest.split_at_mut(tn * k);
+    let (ytab_buf, rest) = rest.split_at_mut(tn * TAB_BYTES);
+    let (a_right, rest) = rest.split_at_mut((k + 1) * mp);
+    let (a_left, rest) = rest.split_at_mut((k + 1) * mp);
     let (r_hat1, rest) = rest.split_at_mut(k);
-    let (r_hat2, work_fp) = rest.split_at_mut(k);
+    let (r_hat2, rest) = rest.split_at_mut(k);
+    let (acc1, rest) = rest.split_at_mut(nn);
+    let (acc2, work_fp) = rest.split_at_mut(nn);
 
-    for i in 0..nn {
-        c_mat[i] = Fp::new_checked(ct_bytes[i]);
-    }
-    for r in 0..v {
-        for c in 0..o {
-            sl_t[c * v + r] = sk.s_l[r * o + c];
-            sr_t[c * v + r] = sk.s_r[r * o + c];
+    simd::transpose(sk.s_l, v, o, o, sl_t, v);
+    simd::transpose(sk.s_r, v, o, o, sr_t, v);
+
+    // Step 1: T = S_L^T C_top + C_bot (o x n), row i = C_bot[i,:] + sum_kk S_L[kk,i] C[kk,:]
+    for i in 0..o {
+        let t_row = &mut t_mat[i * n..(i + 1) * n];
+        t_row.copy_from_slice(&c_mat[(v + i) * n..(v + i + 1) * n]);
+        for kk in 0..v {
+            axpy(t_row, sl_t[i * v + kk], &c_mat[kk * n..(kk + 1) * n]);
         }
     }
-
-    // Step 1: Y = O_L^T C O_R = (S_L^T C_top + C_bot) [S_R; I_o]
-    {
-        let acc_n = &mut scratch_u32[..n];
-        for i in 0..o {
-            let sl_row = &sl_t[i * v..(i + 1) * v];
-            let c_bot = &c_mat[(v + i) * n..(v + i + 1) * n];
-            for j in 0..n {
-                acc_n[j] = c_bot[j].value() as u32;
-            }
-            for k_idx in 0..v {
-                axpy_u32(acc_n, sl_row[k_idx].value(), &c_mat[k_idx * n..(k_idx + 1) * n]);
-            }
-            let t_row = &mut t_mat[i * n..(i + 1) * n];
-            for j in 0..n {
-                t_row[j] = Fp::from_u32(acc_n[j]);
-            }
-        }
-    }
+    // Y = T [S_R; I_o] (o x o): row i = T[i, v..] + sum_kk T[i,kk] S_R[kk,:]
     for i in 0..o {
         let t_row = &t_mat[i * n..(i + 1) * n];
-        for j in 0..o {
-            let val = dot_fp(&t_row[..v], &sr_t[j * v..(j + 1) * v]) + t_row[v + j];
-            y[i * o + j] = val;
-            yt[j * o + i] = val;
+        let y_row = &mut y[i * o..(i + 1) * o];
+        y_row.copy_from_slice(&t_row[v..]);
+        for kk in 0..v {
+            axpy(y_row, t_row[kk], &sk.s_r[kk * o..(kk + 1) * o]);
         }
     }
+    simd::transpose(y, o, o, o, yt, o);
 
     // Step 2: t vectors of ker(Y) and of ker(Y^T)
     let has_ker_r = ct_right_nullspace(y, o, o, t, ns_r, work_fp, scratch_u8);
     let has_ker_l = ct_right_nullspace(yt, o, o, t, ns_l, work_fp, scratch_u8);
 
-    // Lift: x_j = O_R w_j, y_j = O_L z_j
+    // Lift: x_j = O_R w_j = [S_R w_j; w_j], y_j = O_L z_j (columns of S_R, S_L times entries)
     for j in 0..t {
         let w = &ns_r[j * o..(j + 1) * o];
         let x = &mut xs[j * n..(j + 1) * n];
-        for row in 0..v {
-            x[row] = dot_fp(&sk.s_r[row * o..(row + 1) * o], w);
+        x[..v].fill(Fp::ZERO);
+        for c in 0..o {
+            axpy(&mut x[..v], w[c], &sr_t[c * v..(c + 1) * v]);
         }
         x[v..n].copy_from_slice(w);
 
         let z = &ns_l[j * o..(j + 1) * o];
         let yv = &mut ys[j * n..(j + 1) * n];
-        for row in 0..v {
-            yv[row] = dot_fp(&sk.s_l[row * o..(row + 1) * o], z);
+        yv[..v].fill(Fp::ZERO);
+        for c in 0..o {
+            axpy(&mut yv[..v], z[c], &sl_t[c * v..(c + 1) * v]);
         }
         yv[v..n].copy_from_slice(z);
     }
+    let ytabs = simd::tabs_in(ytab_buf);
+    simd::mul_tabs(ys, ytabs);
 
-    // Right-hand sides: [C x_j] and [y_j^T C]
+    // Right-hand sides (column K of each system): [C x_j] and [y_j^T C]
+    a_right.fill(Fp::ZERO);
+    a_left.fill(Fp::ZERO);
     {
-        let acc_n = &mut scratch_u32[..n];
+        let rhs_r = &mut a_right[k * mp..k * mp + tn];
         for j in 0..t {
             let x = &xs[j * n..(j + 1) * n];
             for row in 0..n {
                 rhs_r[j * n + row] = dot_fp(&c_mat[row * n..(row + 1) * n], x);
             }
-            let yv = &ys[j * n..(j + 1) * n];
-            acc_n.fill(0);
-            for row in 0..n {
-                axpy_u32(acc_n, yv[row].value(), &c_mat[row * n..(row + 1) * n]);
-            }
-            for col in 0..n {
-                rhs_l[j * n + col] = Fp::from_u32(acc_n[col]);
-            }
+        }
+        let rhs_l = &mut a_left[k * mp..k * mp + tn];
+        let (d0, rest) = rhs_l.split_at_mut(n);
+        let (d1, d2) = rest.split_at_mut(n);
+        for row in 0..n {
+            axpy3_tab(d0, d1, d2, [&ytabs[row], &ytabs[n + row], &ytabs[2 * n + row]], &c_mat[row * n..(row + 1) * n]);
         }
     }
 
     // Step 3 (pass 1): both systems in one pass over the public matrices
-    passes.pass1(xs, ys, a_right, a_left, work_fp, scratch_u32);
+    passes.pass1(xs, ys, ytabs, a_right, a_left, mp, work_fp);
 
-    // Step 4: constant-time solves
-    let solve_ok1 = ct_solve_unique(a_right, rhs_r, tn, k, r_hat1, work_fp);
-    let solve_ok2 = ct_solve_unique(a_left, rhs_l, tn, k, r_hat2, work_fp);
+    // Step 4: constant-time column-major solves
+    let solve_ok1 = ct_solve_colmajor(a_right, mp, tn, k, r_hat1, work_fp, scratch_u8);
+    let solve_ok2 = ct_solve_colmajor(a_left, mp, tn, k, r_hat2, work_fp, scratch_u8);
 
     // Step 5 (pass 2): sum_i r_hat_b[i] M_i for both branches
-    let (acc1, rest_u32) = scratch_u32.split_at_mut(nn);
-    let (acc2, _) = rest_u32.split_at_mut(nn);
     passes.pass2(r_hat1, r_hat2, acc1, acc2, work_fp);
 
     // Step 6: FO re-encryption check for both branches, computed twice per branch.
-    // Returns (check A ok-mask, check B ok-mask, rows-A count, columns-B count).
-    let verify_branch = |r_hat: &[Fp], acc_sum: &[u32], work_fp: &mut [Fp], abort_a: bool| -> (u8, u8, usize, usize) {
-        let nr = n * params.r_e;
+    // E' = U' V'^T against E_hat = C - sum_i r_hat[i] M_i. Check A builds E' row by row
+    // (rows of V'^T times the entries of a row of U'), check B column by column (rows of U'^T
+    // times the entries of a row of V'), each with its own E_hat entries, accumulator and loop
+    // bound. Returns (check A ok-mask, check B ok-mask, rows-A count, columns-B count).
+    let verify_branch = |r_hat: &[Fp], acc_sum: &[Fp], work_fp: &mut [Fp], abort_a: bool| -> (u8, u8, usize, usize) {
+        let re = params.r_e;
+        let nr = n * re;
         let (u_prime, w_rest) = work_fp.split_at_mut(nr);
-        let (v_prime, _) = w_rest.split_at_mut(nr);
+        let (v_prime, w_rest) = w_rest.split_at_mut(nr);
+        let (ut, w_rest) = w_rest.split_at_mut(nr);
+        let (vt, w_rest) = w_rest.split_at_mut(nr);
+        let (row, _) = w_rest.split_at_mut(n);
         let mut xof_e = domain::shake256(domain::E, params.id);
         xof_e.update(sk.pk_hash);
-        for x in r_hat.iter() {
-            xof_e.update(&[x.value()]);
-        }
-        xof_e.squeeze_fp_secret_ct(u_prime);
-        xof_e.squeeze_fp_secret_ct(v_prime);
+        xof_e.update(Fp::slice_as_bytes(r_hat));
+        xof_e.squeeze_fp(u_prime);
+        xof_e.squeeze_fp(v_prime);
+        simd::transpose(u_prime, n, re, re, ut, n);
+        simd::transpose(v_prime, n, re, re, vt, n);
 
         // Check A: row-major.
         let mut diff: u8 = 0;
         let mut cnt_a = 0usize;
         let rows_a = if abort_a { 0 } else { n };
         for i in 0..rows_a {
-            let u_row = &u_prime[i * params.r_e..(i + 1) * params.r_e];
-            for j in 0..n {
-                let v_row = &v_prime[j * params.r_e..(j + 1) * params.r_e];
-                let e_prime_ij = dot_fp(u_row, v_row);
-                let e_hat_ij = c_mat[i * n + j] - Fp::from_u32(acc_sum[i * n + j]);
-                diff |= e_prime_ij.value() ^ e_hat_ij.value();
+            for jj in 0..n {
+                row[jj] = c_mat[i * n + jj] - acc_sum[i * n + jj];
             }
+            for l in 0..re {
+                axpy(row, u_prime[i * re + l], &vt[l * n..(l + 1) * n]);
+            }
+            diff |= simd::or_all(row);
             cnt_a = opaque(cnt_a + 1);
         }
         // Check B: independent column-major recomputation with its own accumulator and loop
@@ -763,17 +885,20 @@ pub fn decaps_core<P: PublicPasses>(
         let mut diff_b: u8 = 0;
         let mut cnt_b = 0usize;
         for j in 0..n_b {
-            let v_row = &v_prime[j * params.r_e..(j + 1) * params.r_e];
-            for i in 0..n_b {
-                let u_row = &u_prime[i * params.r_e..(i + 1) * params.r_e];
-                let e_prime_ij = dot_fp(u_row, v_row);
-                let e_hat_ij = c_mat[i * n + j] - Fp::from_u32(acc_sum[i * n + j]);
-                diff_b |= e_prime_ij.value() ^ e_hat_ij.value();
+            for ii in 0..n {
+                row[ii] = c_mat[ii * n + j] - acc_sum[ii * n + j];
             }
+            for l in 0..re {
+                axpy(row, v_prime[j * re + l], &ut[l * n..(l + 1) * n]);
+            }
+            diff_b |= simd::or_all(row);
             cnt_b = opaque(cnt_b + 1);
         }
         zeroize_fp(u_prime);
         zeroize_fp(v_prime);
+        zeroize_fp(ut);
+        zeroize_fp(vt);
+        zeroize_fp(row);
         (ct_u8_is_zero_mask(diff), ct_u8_is_zero_mask(diff_b), cnt_a, cnt_b)
     };
 
@@ -798,9 +923,7 @@ pub fn decaps_core<P: PublicPasses>(
     }
     let mut xof_ss = domain::shake256(domain::SS, params.id);
     xof_ss.update(sk.pk_hash);
-    for x in r_hat1.iter() {
-        xof_ss.update(&[x.value()]);
-    }
+    xof_ss.update(Fp::slice_as_bytes(r_hat1));
     xof_ss.update(ct_bytes);
     let mut ss_ok = xof_ss.squeeze_32();
 
@@ -810,7 +933,121 @@ pub fn decaps_core<P: PublicPasses>(
     zeroize_bytes(&mut ss_rej);
     zeroize_bytes(&mut ss_ok);
     zeroize_fp(scratch_fp);
-    zeroize_u32(scratch_u32);
     zeroize_bytes(scratch_u8);
     res
+}
+
+#[cfg(all(test, feature = "alloc"))]
+mod tests {
+    use super::*;
+    use crate::linalg::Matrix;
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    /// Deterministic test stream; `density` of 256 keeps that fraction of entries nonzero, so
+    /// sparse systems exercise pivots below the first row and empty columns.
+    fn stream(tag: &[u8], len: usize, density: u16) -> Vec<Fp> {
+        let mut xof = crate::xof::Shake256::new();
+        xof.update(tag);
+        let mut raw = vec![0u8; 2 * len];
+        xof.squeeze(&mut raw);
+        (0..len).map(|i| if (raw[2 * i] as u16) < density { Fp::new(raw[2 * i + 1]) } else { Fp::ZERO }).collect()
+    }
+
+    fn solve_ct(a: &Matrix, b: &[Fp]) -> (Vec<Fp>, u8) {
+        let (m, k) = (a.rows(), a.cols());
+        let mut x = vec![Fp::ZERO; k];
+        let mut wf = vec![Fp::ZERO; solve_unique_scratch_fp_len(m, k)];
+        let mut wu = vec![0u8; solve_scratch_u8_len(pad32(m))];
+        let ok = ct_solve_unique(a.data(), b, m, k, &mut x, &mut wf, &mut wu);
+        assert!(wf.iter().all(|&v| v == Fp::ZERO) && wu.iter().all(|&v| v == 0), "scratch must be wiped");
+        (x, ok)
+    }
+
+    /// The column-major constant-time solve agrees with the variable-time reference on dense,
+    /// sparse, rank-deficient and inconsistent systems of many shapes (including `m` not a
+    /// multiple of 32, so the zero padding rows are exercised).
+    #[test]
+    fn test_ct_solve_colmajor_matches_reference() {
+        let mut cases = 0;
+        for &(m, k) in &[(1usize, 1usize), (5, 3), (31, 7), (32, 32), (33, 17), (60, 20), (90, 41), (156, 52)] {
+            for &density in &[256u16, 64, 16] {
+                for trial in 0..6u8 {
+                    let tag = [m as u8, k as u8, density as u8, trial];
+                    let mut a = Matrix::from_vec(m, k, stream(&tag, m * k, density));
+                    // Trial 4: duplicate a column (rank deficient); trial 5: zero a column.
+                    if trial == 4 && k > 1 {
+                        for r in 0..m {
+                            let v = a.get(r, 0);
+                            a.set(r, k - 1, v);
+                        }
+                    }
+                    if trial == 5 {
+                        for r in 0..m {
+                            a.set(r, k / 2, Fp::ZERO);
+                        }
+                    }
+                    let x_true = stream(&[tag[0], tag[1], tag[2], tag[3], 1], k, 256);
+                    let mut b = a.mul(&Matrix::from_vec(k, 1, x_true.clone())).data().to_vec();
+                    // Odd trials: perturb one right-hand side (inconsistent when m > rank).
+                    if trial % 2 == 1 {
+                        b[m - 1] += Fp::ONE;
+                    }
+                    let reference = Matrix::solve_unique(&a, &b);
+                    let (x, ok) = solve_ct(&a, &b);
+                    match reference {
+                        Some(xr) => {
+                            assert_eq!(ok, 0xFF, "m={m} k={k} d={density} t={trial}");
+                            assert_eq!(x, xr, "m={m} k={k} d={density} t={trial}");
+                        }
+                        None => assert_eq!(ok, 0x00, "m={m} k={k} d={density} t={trial}"),
+                    }
+                    cases += 1;
+                }
+            }
+        }
+        assert!(cases > 100);
+    }
+
+    /// `ct_right_nullspace` returns vectors in the kernel, the first `t` of the RREF basis, and
+    /// the right "has kernel" bit.
+    #[test]
+    fn test_ct_right_nullspace() {
+        for &(m, n, rank) in &[(10usize, 10usize, 7usize), (10, 10, 10), (12, 12, 11), (8, 8, 0)] {
+            let left = Matrix::from_vec(m, rank, stream(&[m as u8, rank as u8, 1], m * rank, 256));
+            let right = Matrix::from_vec(rank, n, stream(&[m as u8, rank as u8, 2], rank * n, 256));
+            let a = if rank == 0 { Matrix::zeros(m, n) } else { left.mul(&right) };
+            let t = 3;
+            let (vecs, has) = a.ct_right_nullspace_fixed(t);
+            let nullity = n - a.rank();
+            assert_eq!(has, if nullity > 0 { 0xFF } else { 0 });
+            let reference = a.right_nullspace();
+            for (s, v) in vecs.iter().enumerate() {
+                let av = a.mul(&Matrix::from_vec(n, 1, v.clone()));
+                assert!(av.data().iter().all(|&e| e == Fp::ZERO), "vector {s} not in the kernel");
+                if s < reference.len() {
+                    assert_eq!(v, &reference[s], "vector {s} differs from the RREF basis");
+                } else {
+                    assert!(v.iter().all(|&e| e == Fp::ZERO), "slot {s} beyond the nullity must be zero");
+                }
+            }
+        }
+    }
+
+    /// SWAR helpers of the solver: exhaustive over byte patterns in every lane position.
+    #[test]
+    fn test_solver_swar_helpers() {
+        for x in 0..=255u8 {
+            for lane in 0..8 {
+                let w = (x as u64) << (8 * lane);
+                let nz = nz80(w);
+                assert_eq!(nz, if x != 0 { 0x80u64 << (8 * lane) } else { 0 });
+                assert_eq!(widen80(nz), if x != 0 { 0xFFu64 << (8 * lane) } else { 0 });
+            }
+        }
+        assert_eq!(pad32(0), 0);
+        assert_eq!(pad32(1), 32);
+        assert_eq!(pad32(32), 32);
+        assert_eq!(pad32(156), 160);
+    }
 }

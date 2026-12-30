@@ -1,10 +1,10 @@
-//! Parameter sets for BiVine-KEM and BiVine-PKE over F_251.
+//! Parameter sets for BiVine-KEM and BiVine-PKE over GF(2^8).
 //!
 //! All production sets satisfy:
 //!   - `n = 3o` (Beullens' intersection attack needs `n < 3o`),
 //!   - `K <= v = n - o` (one-vector rectangular MinRank on `L(x)` is trivial). `K` may be odd:
 //!     the 4-way SHAKE128 loops handle any tail one lane at a time,
-//!   - ciphertext `C` in `F_251^{n x n}` (`ct_bytes = n * n`),
+//!   - ciphertext `C` in `GF(2^8)^{n x n}` (`ct_bytes = n * n`),
 //!   - the design rule of SPEC.md, Section 2.3:
 //!       * dual-branch DFR <= 2^-(lambda + 64), so the decryption-failure term of the
 //!         classical-ROM FO bound is below 2^-lambda for up to 2^64 random-oracle queries
@@ -87,8 +87,8 @@ impl Params {
     };
 
     /// Validate structural invariants of a parameter set to prevent underflow/overflow
-    /// (including `u32` accumulator bounds in `axpy_u32`, matching `bivine-inlean::paramsValidate`)
-    /// or degenerate instances when deserializing untrusted inputs or creating masked keys.
+    /// (including `K <= 254`, which the constant-time solver's one-byte row labels need) or
+    /// degenerate instances when deserializing untrusted inputs or creating masked keys.
     #[inline]
     pub const fn validate(&self) -> bool {
         let t = self.kernel_vecs_for_solve();
@@ -99,7 +99,7 @@ impl Params {
             || self.o < self.r_e + t
             || self.o > 1024
             || self.n > 4096
-            || self.k > 4096
+            || self.k > 254
         {
             return false;
         }
@@ -140,7 +140,7 @@ impl Params {
 
     #[inline]
     pub const fn ct_bytes(&self) -> usize {
-        // Pure single-matrix ciphertext C ∈ F_251^{n x n} (zero auxiliary mask `d`!)
+        // Pure single-matrix ciphertext C ∈ GF(2^8)^{n x n} (zero auxiliary mask `d`!)
         self.n * self.n
     }
 
@@ -175,7 +175,7 @@ impl Params {
 
     /// Number of kernel vectors used to build the overdetermined linear system for `r`.
     /// Each kernel vector yields `v = n - o = K` independent equations on `K` unknowns,
-    /// so 3 vectors yield `3 * K` independent equations (rank-deficiency prob < 251^{-2K}).
+    /// so 3 vectors yield `3 * K` independent equations (rank-deficiency prob < 256^{-2K}).
     #[inline]
     pub const fn kernel_vecs_for_solve(&self) -> usize {
         3

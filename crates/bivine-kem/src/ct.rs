@@ -122,8 +122,8 @@ impl Opaque for bool {
 impl Opaque for Fp {
     #[inline(always)]
     fn opaque(self) -> Self {
-        // `Fp` holds a canonical value below 251 and the barrier returns the same bits.
-        Fp::from_canonical_unchecked(opaque_u32(self.value() as u32) as u8)
+        // Every byte is an element and the barrier returns the same bits.
+        Fp::new(opaque_u32(self.value() as u32) as u8)
     }
 }
 
@@ -188,7 +188,7 @@ mod tests {
         assert_eq!(opaque(usize::MAX), usize::MAX);
         assert!(opaque(true));
         assert!(!opaque(false));
-        assert_eq!(opaque(Fp::new_checked(250)), Fp::new_checked(250));
+        assert_eq!(opaque(Fp::new(250)), Fp::new(250));
         let a = [1u8, 2, 3];
         assert_eq!(opaque(&a[..]), &a[..]);
         assert_eq!(opaque([9u8; 4]), [9u8; 4]);

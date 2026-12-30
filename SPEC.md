@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| **Version** | 3.0 (not wire-compatible with 2.0: new parameter sets, domain separation and secret-key format) |
-| **Field** | $\mathbb{F}_{251}$ (`q = 251`, prime, one byte per element) |
+| **Version** | 3.1 (not wire-compatible with 3.0: the field changed from $\mathbb{F}_{251}$ to $\mathbb{F}_{256}$; the parameter sets, sizes, wire layouts and domain tags are unchanged) |
+| **Field** | $\mathbb{F}_{256} = \mathbb{F}_2[x]/(x^8+x^4+x^3+x+1)$ (`q = 256`, the AES field, one byte per element) |
 | **Design** | KEM from a bipartite oil-and-vinegar secret subspace and MinRank, with the $\mathsf{FO}^{\not\perp}$ transform; PKE as HPKE (RFC 9180) base mode over the KEM |
 | **Reference implementation** | [crates/bivine-kem/](crates/bivine-kem/) (Rust, no dependencies) |
 | **Independent reference** | [analysis/differential_test.py](analysis/differential_test.py) (Python 3) |
@@ -15,9 +15,10 @@ The keywords **MUST** and **MUST NOT** are used as in RFC 2119. [paper/main.md](
 ## 1. Conventions and Field Encoding
 
 - **Byte order.** Multi-byte integers (`u32`, `u64`) are little-endian. `LE32(x)` and `LE64(x)` denote their encodings.
-- **Field elements.** An element of $\mathbb{F}_{251}$ is a canonical integer in $\lbrace 0, 1, \dots, 250 \rbrace$. It is serialized as one byte, `0x00` to `0xFA`.
-- **Strict decoding.** A byte $\ge 251$ (`0xFB` to `0xFF`) in a field-element position **MUST** be rejected. Implementations **MUST NOT** reduce such bytes modulo 251.
-- **Matrices.** An $m \times n$ matrix $A$ is serialized in row-major order as $m \cdot n$ canonical bytes. Entry $A_{i,j}$ ($0 \le i < m$, $0 \le j < n$) is at byte offset $i \cdot n + j$.
+- **Field elements.** An element of $\mathbb{F}_{256}$ is a polynomial $\sum_{k=0}^{7} b_k x^k$ over $\mathbb{F}_2$, reduced modulo $x^8+x^4+x^3+x+1$ (`0x11B`). It is serialized as the byte $\sum_k b_k 2^k$. Addition is bytewise XOR; multiplication is the polynomial product reduced modulo `0x11B` (the AES `•` operation, so $\lbrace 57 \rbrace \bullet \lbrace 83 \rbrace = \lbrace c1 \rbrace$).
+- **Decoding.** Every byte value `0x00` to `0xFF` is a valid field element; there is no non-canonical encoding. Decoders check only lengths and the parameter `id`.
+- **Characteristic 2.** $-a = a$, so the formulas below have no signs; implementations **MAY** write subtraction as addition.
+- **Matrices.** An $m \times n$ matrix $A$ is serialized in row-major order as $m \cdot n$ bytes. Entry $A_{i,j}$ ($0 \le i < m$, $0 \le j < n$) is at byte offset $i \cdot n + j$.
 - **Hash functions.** `SHAKE128` (rate 168 bytes) and `SHAKE256` (rate 136 bytes) as defined in FIPS 202, with domain padding `0x1F ... 0x80`.
 - **Notation.** `||` is byte concatenation. `x(nB)` means that field `x` is `n` bytes long.
 
@@ -68,10 +69,10 @@ ct_bytes          = n * n
 
 | Parameter set | DFR | Double-KKM (conservative) | Standard | Fast rectangular MM | Floor (Krylov limit) |
 |---|---:|---:|---:|---:|---:|
-| `BiVine-Toy` | $< 2^{-79.7}$ | 30.7 | 35.1 | — | — |
-| `BiVine-KEM-128` | $< 2^{-207.2}$ | 139.4 | 146.7 | 139.1 | 138.4 |
-| `BiVine-KEM-192` | $< 2^{-271.0}$ | 203.1 | 210.9 | 202.8 | 202.1 |
-| `BiVine-KEM-256` | $< 2^{-334.8}$ | 267.7 | 276.0 | 267.5 | 266.7 |
+| `BiVine-Toy` | $\le 2^{-80.0}$ | 30.7 | 35.1 | — | — |
+| `BiVine-KEM-128` | $\le 2^{-208.0}$ | 139.4 | 146.7 | 139.1 | 138.4 |
+| `BiVine-KEM-192` | $\le 2^{-272.0}$ | 203.1 | 210.9 | 202.8 | 202.1 |
+| `BiVine-KEM-256` | $\le 2^{-336.0}$ | 267.7 | 276.0 | 267.5 | 266.7 |
 
 These estimates are the cost of the best Support Minors attack on the ciphertext:
 
@@ -114,8 +115,8 @@ H(tag) = LE8(len(tag)) || tag || id(1B)
 | `"BiVine3/KEYGEN"` | SHAKE256 | `H(tag) \|\| pk_seed(32B) \|\| sk_seed(64B)` | `s_rej(96B)`, `S_L`, `S_R` |
 | `"BiVine3/PUB"` | SHAKE128 | `H(tag) \|\| pk_seed(32B) \|\| LE32(idx)` | Public blocks `L_idx`, `P_idx`, `Q_idx` |
 | `"BiVine3/PKHASH"` | SHAKE256 | `H(tag) \|\| pk_bytes` | 32-byte `pk_hash` |
-| `"BiVine3/R"` | SHAKE256 | `H(tag) \|\| pk_hash(32B) \|\| m(96B)` | Message vector `r` in $\mathbb{F}_{251}^K$ |
-| `"BiVine3/E"` | SHAKE256 | `H(tag) \|\| pk_hash(32B) \|\| r_bytes(K B)` | Noise factors `U`, `V` in $\mathbb{F}_{251}^{n \times r_E}$ |
+| `"BiVine3/R"` | SHAKE256 | `H(tag) \|\| pk_hash(32B) \|\| m(96B)` | Message vector `r` in $\mathbb{F}_{256}^K$ |
+| `"BiVine3/E"` | SHAKE256 | `H(tag) \|\| pk_hash(32B) \|\| r_bytes(K B)` | Noise factors `U`, `V` in $\mathbb{F}_{256}^{n \times r_E}$ |
 | `"BiVine3/SS"` | SHAKE256 | `H(tag) \|\| pk_hash(32B) \|\| r_bytes(K B) \|\| C_bytes(n² B)` | 32-byte shared secret `ss` |
 | `"BiVine3/REJ"` | SHAKE256 | `H(tag) \|\| pk_hash(32B) \|\| s_rej(96B) \|\| C_bytes(n² B)` | 32-byte implicit rejection key `ss_rej` |
 
@@ -156,38 +157,18 @@ Notes:
 
 These algorithms are normative. Implementations **MUST** follow them exactly to reproduce the test vectors.
 
-### 4.1 Public Rejection Sampling: `SamplePublicFp(xof, count)`
+### 4.1 `SampleFp(xof, count)`
 
-This algorithm is used only for the public blocks `L_i`, `P_i` and `Q_i`, never for secret values.
-
-```text
-out = []
-while len(out) < count:
-    need  = count - len(out)
-    req   = min(256, need + (need >> 4) + 16)
-    chunk = xof.squeeze(req)
-    for byte b in chunk:
-        if b < 251:
-            out.append(b)
-            if len(out) == count:
-                break
-return out
-```
-
-> [!IMPORTANT]
-> The loop stops as soon as `len(out) == count`. The unused bytes at the end of the last `chunk` are discarded; the next call on the same XOF stream does not use them. To match the test vectors, implementations **MUST** use the same chunk size rule, `req = min(256, need + (need >> 4) + 16)`.
-
-### 4.2 Constant-Time Secret Sampling: `SampleSecretFp(xof, count)`
-
-This algorithm is used for all secret values: `S_L`, `S_R`, `r`, `U`, `V` and masks.
+Every byte is a uniform field element, so one algorithm serves public and secret values alike (`L_i`, `P_i`, `Q_i`, `S_L`, `S_R`, `r`, `U`, `V` and masks):
 
 ```text
-out = []
-for j in 0 .. count:
-    w = LE64(xof.squeeze(8))
-    out.append(w mod 251)   // constant-time reduction; bias < 2^-56 per element
-return out
+return xof.squeeze(count)   // byte j is element j; no rejection, no reduction, no bias
 ```
+
+Successive calls on one XOF stream continue where the previous call stopped: no squeezed byte is skipped or discarded. The sampler takes the same time for every output, so it is constant time without further care.
+
+> [!NOTE]
+> Version 3.0 used rejection sampling (`b < 251`) for public values and a 64-bit reduction modulo 251 for secret values. Both are gone in 3.1.
 
 ---
 
@@ -201,7 +182,7 @@ Length: `pk_bytes = 1 + 32 + K * o * o`.
 id (1B) || pk_seed (32B) || R_0 (o*o B) || R_1 (o*o B) || ... || R_{K-1} (o*o B)
 ```
 
-Each `R_idx` is stored in row-major order, as canonical bytes.
+Each `R_idx` is stored in row-major order, one byte per element.
 
 ### 5.2 Secret Key
 
@@ -241,14 +222,14 @@ When decoding a masked secret key, implementations **MUST** check:
 - `rank(mac_a_l) == 4` and `rank(mac_a_r) == 4`;
 - the share-MAC: $\sum_{s=0}^{2} (A S^{(s)} - T^{(s)}) = 0$;
 - `mac_a_commit` and `s_rej_commit`;
-- trapdoor consistency against `pk`: $O_L^T M_{\text{idx}} O_R = 0$ (the masked key is the one format that embeds `pk` next to the trapdoor, so it is the one format that needs this check) for all `idx` in `0 .. K-1` (checked in masked 3-share form via a Freivalds zero-syndrome check in `MaskedSecretKey::from_bytes`: $R$ rounds, 2 probes per round, soundness error $\le (1/251 + 1/251^2)^R$; $R = 17, 25, 33$ at levels 1, 3, 5 gives $< 2^{-135.4}, 2^{-199.1}, 2^{-262.8}$, or exactly in `from_bytes_unmasked_check`).
+- trapdoor consistency against `pk`: $O_L^T M_{\text{idx}} O_R = 0$ (the masked key is the one format that embeds `pk` next to the trapdoor, so it is the one format that needs this check) for all `idx` in `0 .. K-1` (checked in masked 3-share form via a Freivalds zero-syndrome check in `MaskedSecretKey::from_bytes`: $R$ rounds, 2 probes per round, soundness error $\le (1/256 + 1/256^2)^R$; $R = 17, 25, 33$ at levels 1, 3, 5 gives $< 2^{-135.9}, 2^{-199.8}, 2^{-263.8}$, or exactly in `from_bytes_unmasked_check`).
 
 ### 5.4 KEM Ciphertext
 
 Length: `ct_bytes = n * n`.
 
 ```text
-C (n*n B, row-major, canonical bytes)
+C (n*n B, row-major)
 ```
 
 ### 5.5 PKE Ciphertext
@@ -268,9 +249,9 @@ enc (n*n B) || body (len(plaintext) B) || tag (16B)
 ### 6.1 `ExpandPublicBlocks(params, pk_seed, idx)`
 
 1. `xof = SHAKE128(H("BiVine3/PUB") || pk_seed || LE32(idx))`.
-2. `L_idx = SamplePublicFp(xof, v * v)`, a $v \times v$ matrix.
-3. `P_idx = SamplePublicFp(xof, v * o)`, a $v \times o$ matrix.
-4. `Q_idx = SamplePublicFp(xof, o * v)`, an $o \times v$ matrix.
+2. `L_idx = SampleFp(xof, v * v)`, a $v \times v$ matrix.
+3. `P_idx = SampleFp(xof, v * o)`, a $v \times o$ matrix.
+4. `Q_idx = SampleFp(xof, o * v)`, an $o \times v$ matrix.
 5. Return `(L_idx, P_idx, Q_idx)`.
 
 ### 6.2 `KEM.KeyGen_Derand(params, seed)`
@@ -280,10 +261,10 @@ enc (n*n B) || body (len(plaintext) B) || tag (16B)
 1. `pk_seed = SHAKE256(H("BiVine3/PKSEED") || seed[0..32], 32)`.
 2. `xof = SHAKE256(H("BiVine3/KEYGEN") || pk_seed || seed[32..96])`.
 3. `s_rej = xof.squeeze(96)`.
-4. `S_L = SampleSecretFp(xof, v * o)`, then `S_R = SampleSecretFp(xof, v * o)`. Both are $v \times o$ matrices.
+4. `S_L = SampleFp(xof, v * o)`, then `S_R = SampleFp(xof, v * o)`. Both are $v \times o$ matrices.
 5. For `idx = 0 .. K-1`:
    - `(L_idx, P_idx, Q_idx) = ExpandPublicBlocks(params, pk_seed, idx)`;
-   - `R_idx = -((S_L^T · L_idx + Q_idx) · S_R + S_L^T · P_idx)`, an $o \times o$ matrix.
+   - `R_idx = (S_L^T · L_idx + Q_idx) · S_R + S_L^T · P_idx`, an $o \times o$ matrix (in characteristic 2 this is the unique $R$ with $O_L^T M_{\text{idx}} O_R = 0$ for $O_L = \binom{S_L}{I_o}$, $O_R = \binom{S_R}{I_o}$).
 6. `pk = (id, pk_seed, R_0, ..., R_{K-1})` and `pk_hash = SHAKE256(H("BiVine3/PKHASH") || pk_bytes, 32)`.
 7. Return `pk` and `sk = (S_L, S_R, s_rej, pk, pk_hash)`. The serialized secret key is `id || seed` (Section 5.2).
 
@@ -292,9 +273,9 @@ enc (n*n B) || body (len(plaintext) B) || tag (16B)
 `m` is a 96-byte (768-bit) encapsulation seed.
 
 1. `pk_hash = SHAKE256(H("BiVine3/PKHASH") || pk_bytes, 32)`.
-2. `r = SampleSecretFp(SHAKE256(H("BiVine3/R") || pk_hash || m), K)`.
+2. `r = SampleFp(SHAKE256(H("BiVine3/R") || pk_hash || m), K)`.
 3. `xof_e = SHAKE256(H("BiVine3/E") || pk_hash || r_bytes)`.
-4. `U = SampleSecretFp(xof_e, n * r_E)`, then `V = SampleSecretFp(xof_e, n * r_E)`. Both are $n \times r_E$ matrices.
+4. `U = SampleFp(xof_e, n * r_E)`, then `V = SampleFp(xof_e, n * r_E)`. Both are $n \times r_E$ matrices.
 5. `E = U · V^T`, an $n \times n$ matrix.
 6. `C = E + Σ_{idx=0}^{K-1} r[idx] · M_idx`, where $M_{\text{idx}} = \begin{pmatrix} L_{\text{idx}} & P_{\text{idx}} \\ Q_{\text{idx}} & R_{\text{idx}} \end{pmatrix}$.
 7. `ss = SHAKE256(H("BiVine3/SS") || pk_hash || r_bytes || C_bytes, 32)`.
@@ -309,13 +290,13 @@ Decapsulation runs in constant time. It always runs both branches, and it uses i
 3. **Branch 1 (right kernel).**
    1. Run constant-time Gauss–Jordan elimination with a fixed schedule to get $t = 3$ vectors $w_0, w_1, w_2 \in \ker(Y)$. Set the flag `has_1` (see the note below).
    2. Lift each vector: $x_j = \binom{S_R w_j}{w_j} \in O_R$.
-   3. Build the $(3n \times K)$ system $[M_i x_j] \cdot \hat{r}_1 = [C x_j]$. Solve it in constant time. The result is `r_hat_1` and the flag `solve_ok_1`.
+   3. Build the $(3n \times K)$ system $[M_i x_j] \cdot \hat{r}_1 = [C x_j]$. Solve it in constant time. The result is `r_hat_1` and the flag `solve_ok_1`, set when the system has full column rank $K$ and is consistent.
 4. **Branch 2 (left kernel).** Run the same procedure on $Y^T$:
    1. Find $z_0, z_1, z_2 \in \ker(Y^T)$ and set the flag `has_2`.
    2. Lift each vector: $y_j = \binom{S_L z_j}{z_j} \in O_L$.
    3. Solve $[y_j^T M_i] \cdot \hat{r}_2 = [y_j^T C]$. The result is `r_hat_2` and the flag `solve_ok_2`.
 5. **Re-encryption check, both branches.** For $b \in \lbrace 1, 2 \rbrace$:
-   1. Compute $\hat{E}_b = C - \sum_i \hat{r}_b[i] \, M_i$.
+   1. Compute $\hat{E}_b = C + \sum_i \hat{r}_b[i] \, M_i$ (that is, $C - \sum_i \hat{r}_b[i] M_i$ in characteristic 2).
    2. Derive `U'_b` and `V'_b` from `H("BiVine3/E") || pk_hash || r_hat_b`, as in encapsulation.
    3. Set `fo_ok_b = ct_eq(U'_b · V'_b^T, E_hat_b)` and `ok_b = has_b & solve_ok_b & fo_ok_b`.
 6. **Output.**
@@ -326,24 +307,25 @@ Decapsulation runs in constant time. It always runs both branches, and it uses i
 > [!NOTE]
 > The unmasked decapsulation sets `has_b` when the nullity is at least 1. The masked decapsulation requires a nullity of at least $t = 3$. This closes a chosen-ciphertext oracle on the case nullity $= 1$. Both rules accept every valid ciphertext, because $o - r_E \ge 12 \ge 3$ for all production parameter sets.
 
-**One implementation.** `decaps`, `decaps_expanded` and `decaps_baremetal` run the same code, `decaps_core` in [crates/bivine-kem/src/decaps_core.rs](crates/bivine-kem/src/decaps_core.rs). It allocates nothing; the three entry points differ only in where the public matrices come from (streamed from `pk_seed` with 4-way SHAKE128 across threads, read from an expanded key, or streamed one at a time on bare metal). The core also hardens step 5 and step 6 against single faults, without changing the output: each branch computes the re-encryption check twice (row-major and column-major, with loop counters), the reject decision is derived independently of the accept decision, two output multiplexers must agree, and on any inconsistency the output is `ss_rej` (the bare-metal API returns `FaultDetected` instead).
+**One implementation.** `decaps`, `decaps_expanded` and `decaps_baremetal` run the same code, `decaps_core` in [crates/bivine-kem/src/decaps_core.rs](crates/bivine-kem/src/decaps_core.rs). It allocates nothing. The step 3 and 4 systems are stored column-major and solved by a fixed-schedule Gauss–Jordan elimination (`ct_solve_colmajor`): each column picks its first unused nonzero row with a branch-free one-hot mask, rows are labelled instead of swapped, and one masked axpy per column both eliminates and normalizes; the system is accepted when every column found a pivot and every unlabelled row has a zero right-hand side. The three entry points differ only in where the public matrices come from (streamed from `pk_seed` with 4-way SHAKE128 across threads, read from an expanded key, or streamed one at a time on bare metal). The core also hardens step 5 and step 6 against single faults, without changing the output: each branch computes the re-encryption check twice (row-major and column-major, with loop counters), the reject decision is derived independently of the accept decision, two output multiplexers must agree, and on any inconsistency the output is `ss_rej` (the bare-metal API returns `FaultDetected` instead).
 
 **Masked decapsulation** (`decaps_masked_dfa`). The output is identical to `KEM.Decaps`. The following values stay in 3-share (second-order) masked form during the whole computation:
 
 - `S_L`, `S_R` and `s_rej`;
 - the projections `Pi_r` and `Pi_l`;
-- `solve_ok`, `r_hat`, `U'`, `V'` and `E'`;
+- `r_hat`, `U'`, `V'` and `E'` (the rank part of `solve_ok` is public: it is computed from the unmasked blinded system `Pi * A * B0 * B1`, which reveals only `rank(A)`; see below);
 - `fo_ok`, `ok_b` and `ss_ok`.
 
 The main techniques are:
 
 - **Refresh and arithmetic.** 3-mask share refresh (Barthe et al.), ISW-masked RREF (`isw_simd_mac3`), and ISW-masked $U' V'^T - \hat{E}$.
-- **Shuffling.** Division-free Fisher–Yates shuffling of the loops.
+- **Shuffling.** Division-free Fisher–Yates shuffling of the loops. Shuffling hides the processing order from power and EM measurements. The permutation is used as a memory index, so an attacker who observes memory accesses (cache timing) can recover it; the masking does not depend on it.
 - **Projection and solve.**
   - The projections `Pi_r` and `Pi_l` are ISW-masked, with consistent dummy blending.
   - Before the projected system is unmasked, it is multiplied on the right by `B0 * B1`, one share at a time. `B0` and `B1` are two independent random invertible $K \times K$ matrices, and they are never multiplied together in memory. The unmasked matrix `Pi * A * B0 * B1` then reveals only `rank(A)`, not the row space of `A`, when `A` is rank-deficient.
   - The system is solved with a 3-share right-hand side (`ct_solve_masked_rhs_3share`), and the result is unblinded share by share: `r = B0 * (B1 * y)`.
-- **Conversions and hashing.** A bitsliced 2-step mod-251 A2B with a `+5` overflow correction, a Kogge–Stone B2A (`b2a_u64_mod251_3share`), and a 3-share Boolean-masked `Keccak-f[1600]` (`MaskedShake256`).
+- **Shares and hashing.** In $\mathbb{F}_{256}$ the additive shares of an element are XOR shares of its byte, so the arithmetic and Boolean sharings coincide and no A2B or B2A conversion is needed. The 3-share Boolean-masked `Keccak-f[1600]` (`MaskedShake256`) takes the share bytes directly (after a refresh), and its output bytes are field-element shares. Bit-slicing for the Boolean gadgets is done one share at a time, followed by a refresh.
+- **Inversion.** Pivot inverses and nonzero tests use $a^{254}$ and $a^{255}$, computed by a Rivain–Prouff addition chain: squarings are $\mathbb{F}_2$-linear and are applied share by share, and the five multiplications are ISW multiplications with a refreshed second operand (`isw_inv_and_nz3`).
 - **Fault countermeasures.** Triple-encoded FO zero checks, the 5-stage masked control-flow sponge (Section 3.2, note 2), an infective `late_mac` check, and two 3-share `SecMux_32` selectors.
 
 ### 6.5 `PKE.Encrypt_Derand(pk, plaintext, aad, m)` and `PKE.Decrypt(sk, pke_ct, aad)`
@@ -388,9 +370,10 @@ The inputs are `params = BiVine-Toy` (`id = 0x00`, `o = 10`, `n = 30`, `K = 20`,
 
 | Value | Definition | SHAKE256 output (32 bytes, hex) |
 |---|---|---|
-| `pk_hash` | `SHAKE256(H("BiVine3/PKHASH") \|\| pk_bytes, 32)` | `815143dc81e45d7c2173fadd4d2422cf471eaee9056279dd5d7e98e079898675` |
-| `ct_hash` | `SHAKE256(ct_bytes, 32)` | `e2ff53a4c9e9765674b2351a666b415c37b07513a6b0f7b0bcc90d26abd64399` |
-| `ss` | `SHAKE256(H("BiVine3/SS") \|\| ..., 32)` | `7291aee17a135d300dda6cb9b662ff9141e7538fcba9bffd4b123cb0a9fb634d` |
+| `pk_hash` | `SHAKE256(H("BiVine3/PKHASH") \|\| pk_bytes, 32)` | `7621d5371f56f5d2b6d7478d901113e7e06f5cf78d63f3a86fbff346f1dc19dc` |
+| `ct_hash` | `SHAKE256(ct_bytes, 32)` | `6910bc3ecb48591fabd853021c8f364a396a95bf3fbb397f0f6d86e193328359` |
+| `ss` | `SHAKE256(H("BiVine3/SS") \|\| ..., 32)` | `51589264c7a585b3e96a584832f3627babd5aef5170ba0d096b493d6cbe03fb2` |
+| `ss_rej` for `C[0] ^= 0x01` | `SHAKE256(H("BiVine3/REJ") \|\| ..., 32)` | `208887b89f08affa70ccbe1581b2a0f712f557025a4d94d26a3ce7d6a4cc9c7f` |
 
 Deterministic test vectors for all four parameter sets are in [crates/bivine-kem/kat/bivine_kem_kat.rsp](crates/bivine-kem/kat/bivine_kem_kat.rsp). Two independent implementations check them bit for bit:
 

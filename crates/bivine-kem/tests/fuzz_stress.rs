@@ -5,7 +5,8 @@
 //! `Ciphertext::from_bytes`, `PkeCiphertext::from_bytes`, `decaps`, `decaps_expanded`,
 //! `decaps_masked_dfa`, `decrypt`, `decrypt_masked`) verifying:
 //!   - ZERO panics, integer underflows, or out-of-bounds accesses on arbitrary byte streams,
-//!   - Strict rejection of every out-of-range F_251 byte (>= 251) and truncated/oversized slice,
+//!   - Acceptance of every byte value (each is a GF(2^8) element) and strict rejection of every
+//!     truncated/oversized slice,
 //!   - Strict implicit rejection on crafted low-rank / rank-0 / rank-1 / rank-rE / rank-o / full-rank
 //!     ciphertexts (never leaks valid SS, always deterministic across unmasked/expanded/masked),
 //!   - Strict rejection of every single-byte tampered MaskedSecretKey / PkeCiphertext, and of
@@ -69,7 +70,7 @@ fn fuzz_deserializers_arbitrary_and_out_of_range_bytes() {
         let _ = PkeCiphertext::from_bytes(params, &buf);
     }
 
-    // 2. Targeted non-canonical byte injection (>= 251) at every single region of valid encodings
+    // 2. Targeted byte changes at every region of valid encodings
     let seed = [0x3Cu8; KEYGEN_SEED_BYTES];
     let m = [0xC3u8; ENCAPS_SEED_BYTES];
     let mask_seed = [0x55u8; 32];
@@ -84,26 +85,28 @@ fn fuzz_deserializers_arbitrary_and_out_of_range_bytes() {
     let ct_b = ct.to_bytes();
     let pke_b = pke_ct.to_bytes();
 
-    // Every F_251 byte position in PK (33..pk_b.len()) must reject 251..=255
+    // Every byte is a field element: any value at any field position of PK parses (there is
+    // no non-canonical encoding left to reject), and round-trips exactly.
     for pos in (33..pk_b.len()).step_by(17) {
-        for bad in 251u8..=255 {
+        for bad in [0u8, 0x80, 0xFB, 0xFF] {
             let mut mutated = pk_b.clone();
             mutated[pos] = bad;
-            assert!(
-                PublicKey::from_bytes(params, &mutated).is_none(),
-                "PK accepted non-canonical byte {bad} at offset {pos}!"
-            );
+            let parsed = PublicKey::from_bytes(params, &mutated).expect("every byte is a field element");
+            assert_eq!(parsed.to_bytes(), mutated, "PK byte {bad} at offset {pos} must round-trip");
         }
     }
-    // Every F_251 byte position in CT (0..ct_b.len()) must reject 251..=255
+    // Any value at any position of CT parses and round-trips; a changed byte decapsulates to the
+    // implicit-rejection key, never to the original secret.
+    let ss_valid = decaps(&sk, &ct);
     for pos in (0..ct_b.len()).step_by(13) {
-        for bad in 251u8..=255 {
+        for bad in [0u8, 0x80, 0xFB, 0xFF] {
             let mut mutated = ct_b.clone();
             mutated[pos] = bad;
-            assert!(
-                Ciphertext::from_bytes(params, &mutated).is_none(),
-                "CT accepted non-canonical byte {bad} at offset {pos}!"
-            );
+            let parsed = Ciphertext::from_bytes(params, &mutated).expect("every byte is a field element");
+            assert_eq!(parsed.to_bytes(), mutated, "CT byte {bad} at offset {pos} must round-trip");
+            if bad != ct_b[pos] && pos % 91 == 0 {
+                assert_ne!(decaps(&sk, &parsed), ss_valid, "changed CT byte at {pos} must be rejected");
+            }
         }
     }
     // Wrong param ID byte in PK, SK, MSK must always fail
@@ -139,7 +142,7 @@ fn fuzz_deserializers_arbitrary_and_out_of_range_bytes() {
     let share_end = 1 + 6 * params.v() * params.o;
     for pos in (1..share_end).step_by(23) {
         let mut mutated = msk_b.as_slice().to_vec();
-        mutated[pos] = (mutated[pos] + 1) % 251;
+        mutated[pos] ^= 1;
         assert!(
             MaskedSecretKey::from_bytes(params, &mutated, &LOAD_ENT).is_none(),
             "MSK Share-MAC missed corruption at {pos}!"
@@ -191,10 +194,10 @@ fn fuzz_crafted_rank_spectrum_and_consistency_across_all_decaps_engines() {
         let mut u_d = vec![Fp::ZERO; n * target_rank];
         let mut v_d = vec![Fp::ZERO; n * target_rank];
         for x in u_d.iter_mut() {
-            *x = Fp::new_checked((rng.next_u64() % 251) as u8);
+            *x = Fp::new(rng.next_u64() as u8);
         }
         for x in v_d.iter_mut() {
-            *x = Fp::new_checked((rng.next_u64() % 251) as u8);
+            *x = Fp::new(rng.next_u64() as u8);
         }
         let u = Matrix::from_vec(n, target_rank, u_d);
         let v = Matrix::from_vec(n, target_rank, v_d);
@@ -206,8 +209,8 @@ fn fuzz_crafted_rank_spectrum_and_consistency_across_all_decaps_engines() {
         let flips = 1 + (i % 5);
         for _ in 0..flips {
             let idx = (rng.next_u64() as usize) % (n * n);
-            let delta = 1 + (rng.next_u64() % 250) as u8;
-            c.data_mut()[idx] += Fp::new_checked(delta);
+            let delta = 1 + (rng.next_u64() % 255) as u8;
+            c.data_mut()[idx] += Fp::new(delta);
         }
         crafted.push(Ciphertext { c });
     }

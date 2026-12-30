@@ -225,47 +225,20 @@ impl Shake256 {
         out
     }
 
-    /// Sample `count` uniformly random elements of F_251 via rejection sampling
-    /// on bytes `< 251` (exact uniform distribution; acceptance probability 251/256 = 98.05%).
-    /// Used for PUBLIC matrix expansion (`L_i, P_i, Q_i`).
-    pub fn squeeze_fp_public(&mut self, out: &mut [Fp]) {
-        let mut filled = 0;
-        let mut chunk = [0u8; 256];
-        while filled < out.len() {
-            let need = out.len() - filled;
-            let req = core::cmp::min(chunk.len(), need + (need >> 4) + 16);
-            self.squeeze(&mut chunk[..req]);
-            for &b in &chunk[..req] {
-                if b < 251 {
-                    out[filled] = Fp::new_checked(b);
-                    filled += 1;
-                    if filled == out.len() {
-                        break;
-                    }
-                }
-            }
-        }
+    /// Squeeze field elements: every output byte is one uniform element of GF(2^8)
+    /// (SPEC.md, Section 4). Used for public blocks and secret values alike.
+    pub fn squeeze_fp(&mut self, out: &mut [Fp]) {
+        self.squeeze(Fp::slice_as_bytes_mut(out));
     }
 
-    /// Constant-time near-uniform sampling of F_251 elements for SECRET data:
-    /// draws a 64-bit word per element and reduces mod 251 in constant time
-    /// (total variation distance < 251 / 2^64 < 2^{-56} per element, zero secret-dependent timing).
-    pub fn squeeze_fp_secret_ct(&mut self, out: &mut [Fp]) {
-        let mut buf = [0u8; 8];
-        for slot in out.iter_mut() {
-            self.squeeze(&mut buf);
-            let w = u64::from_le_bytes(buf);
-            *slot = Fp::from_u64(w);
-        }
-        zeroize_bytes(&mut buf);
-    }
+
 }
 
 /// 2-way parallel SHAKE256 sponge (`Shake256x2`) computing two independent
 /// SHAKE256 streams in lockstep. On `aarch64`, uses ARMv8.2-A hardware SHA3
 /// instructions (`EOR3`, `RAX1`, `XAR`, `BCAX`) on `uint64x2_t` when available
 /// (Apple Silicon M1-M5, Neoverse, etc.), with portable scalar fallback.
-/// Uses a 2-block FIFO per lane so rejection-sampling phase drift between lanes
+/// Uses a 2-block FIFO per lane so the two lanes can be squeezed by different amounts
 /// NEVER breaks 2-way hardware SHA3 lockstep! 100% bit-exact to two `Shake256`s.
 pub struct Shake256x2 {
     st0: [u64; 25],
@@ -709,70 +682,9 @@ impl Shake256x2 {
         }
     }
 
-    /// 2-way bit-exact public F_251 rejection sampling for two equal-length buffers.
-    /// Produces the EXACT same byte-by-byte stream and Fp elements as calling
-    /// `Shake256::squeeze_fp_public` independently on lane 0 and lane 1.
-    pub fn squeeze_fp_public_both(&mut self, out0: &mut [Fp], out1: &mut [Fp]) {
-        debug_assert_eq!(out0.len(), out1.len());
-        let target = out0.len();
-        let mut f0 = 0usize;
-        let mut f1 = 0usize;
-        let mut c0 = [0u8; 256];
-        let mut c1 = [0u8; 256];
-
-        while f0 < target && f1 < target {
-            let need0 = target - f0;
-            let need1 = target - f1;
-            let req0 = core::cmp::min(c0.len(), need0 + (need0 >> 4) + 16);
-            let req1 = core::cmp::min(c1.len(), need1 + (need1 >> 4) + 16);
-            self.squeeze_both(&mut c0[..req0], &mut c1[..req1]);
-            for &b in &c0[..req0] {
-                if b < 251 {
-                    out0[f0] = Fp::new_checked(b);
-                    f0 += 1;
-                    if f0 == target {
-                        break;
-                    }
-                }
-            }
-            for &b in &c1[..req1] {
-                if b < 251 {
-                    out1[f1] = Fp::new_checked(b);
-                    f1 += 1;
-                    if f1 == target {
-                        break;
-                    }
-                }
-            }
-        }
-        while f0 < target {
-            let need0 = target - f0;
-            let req0 = core::cmp::min(c0.len(), need0 + (need0 >> 4) + 16);
-            self.squeeze_lane0(&mut c0[..req0]);
-            for &b in &c0[..req0] {
-                if b < 251 {
-                    out0[f0] = Fp::new_checked(b);
-                    f0 += 1;
-                    if f0 == target {
-                        break;
-                    }
-                }
-            }
-        }
-        while f1 < target {
-            let need1 = target - f1;
-            let req1 = core::cmp::min(c1.len(), need1 + (need1 >> 4) + 16);
-            self.squeeze_lane1(&mut c1[..req1]);
-            for &b in &c1[..req1] {
-                if b < 251 {
-                    out1[f1] = Fp::new_checked(b);
-                    f1 += 1;
-                    if f1 == target {
-                        break;
-                    }
-                }
-            }
-        }
+    /// Squeeze field elements from both lanes (bit-exact to `squeeze_fp` on each lane).
+    pub fn squeeze_fp_both(&mut self, out0: &mut [Fp], out1: &mut [Fp]) {
+        self.squeeze_both(Fp::slice_as_bytes_mut(out0), Fp::slice_as_bytes_mut(out1));
     }
 }
 
@@ -885,29 +797,16 @@ impl Shake128 {
         }
     }
 
-    pub fn squeeze_fp_public(&mut self, out: &mut [Fp]) {
-        let mut filled = 0;
-        let mut chunk = [0u8; 256];
-        while filled < out.len() {
-            let need = out.len() - filled;
-            let req = core::cmp::min(chunk.len(), need + (need >> 4) + 16);
-            self.squeeze(&mut chunk[..req]);
-            for &b in &chunk[..req] {
-                if b < 251 {
-                    out[filled] = Fp::new_checked(b);
-                    filled += 1;
-                    if filled == out.len() {
-                        break;
-                    }
-                }
-            }
-        }
+    /// Squeeze field elements: every output byte is one uniform element of GF(2^8)
+    /// (SPEC.md, Section 4). Used for public blocks and secret values alike.
+    pub fn squeeze_fp(&mut self, out: &mut [Fp]) {
+        self.squeeze(Fp::slice_as_bytes_mut(out));
     }
 }
 
 /// 2-way parallel FIPS-202 SHAKE128 sponge (`Shake128x2`, rate = 168 bytes) using
 /// ARMv8.2-A hardware SHA3 (`EOR3`/`RAX1`/`XAR`/`BCAX`) on `aarch64`, with 2-block FIFO
-/// lockstep immune to rejection-sampling drift. 100% bit-exact to two `Shake128`s.
+/// lockstep (the lanes may be squeezed by different amounts). 100% bit-exact to two `Shake128`s.
 pub struct Shake128x2 {
     st0: [u64; 25],
     st1: [u64; 25],
@@ -1070,67 +969,9 @@ impl Shake128x2 {
         }
     }
 
-    pub fn squeeze_fp_public_both(&mut self, out0: &mut [Fp], out1: &mut [Fp]) {
-        debug_assert_eq!(out0.len(), out1.len());
-        let target = out0.len();
-        let mut f0 = 0usize;
-        let mut f1 = 0usize;
-        let mut c0 = [0u8; 256];
-        let mut c1 = [0u8; 256];
-
-        while f0 < target && f1 < target {
-            let need0 = target - f0;
-            let need1 = target - f1;
-            let req0 = core::cmp::min(c0.len(), need0 + (need0 >> 4) + 16);
-            let req1 = core::cmp::min(c1.len(), need1 + (need1 >> 4) + 16);
-            self.squeeze_both(&mut c0[..req0], &mut c1[..req1]);
-            for &b in &c0[..req0] {
-                if b < 251 {
-                    out0[f0] = Fp::new_checked(b);
-                    f0 += 1;
-                    if f0 == target {
-                        break;
-                    }
-                }
-            }
-            for &b in &c1[..req1] {
-                if b < 251 {
-                    out1[f1] = Fp::new_checked(b);
-                    f1 += 1;
-                    if f1 == target {
-                        break;
-                    }
-                }
-            }
-        }
-        while f0 < target {
-            let need0 = target - f0;
-            let req0 = core::cmp::min(c0.len(), need0 + (need0 >> 4) + 16);
-            self.squeeze_lane0(&mut c0[..req0]);
-            for &b in &c0[..req0] {
-                if b < 251 {
-                    out0[f0] = Fp::new_checked(b);
-                    f0 += 1;
-                    if f0 == target {
-                        break;
-                    }
-                }
-            }
-        }
-        while f1 < target {
-            let need1 = target - f1;
-            let req1 = core::cmp::min(c1.len(), need1 + (need1 >> 4) + 16);
-            self.squeeze_lane1(&mut c1[..req1]);
-            for &b in &c1[..req1] {
-                if b < 251 {
-                    out1[f1] = Fp::new_checked(b);
-                    f1 += 1;
-                    if f1 == target {
-                        break;
-                    }
-                }
-            }
-        }
+    /// Squeeze field elements from both lanes (bit-exact to `squeeze_fp` on each lane).
+    pub fn squeeze_fp_both(&mut self, out0: &mut [Fp], out1: &mut [Fp]) {
+        self.squeeze_both(Fp::slice_as_bytes_mut(out0), Fp::slice_as_bytes_mut(out1));
     }
 }
 
@@ -1262,54 +1103,15 @@ impl Shake128x4 {
         }
     }
 
-    pub fn squeeze_fp_public_4(&mut self, outs: [&mut [Fp]; 4]) {
-        let target = outs[0].len();
-        debug_assert!(outs.iter().all(|o| o.len() == target));
-        let mut filled = [0usize; 4];
-        let mut c0 = [0u8; 256];
-        let mut c1 = [0u8; 256];
-        let mut c2 = [0u8; 256];
-        let mut c3 = [0u8; 256];
-
-        while filled.iter().all(|&f| f < target) {
-            let req = |f: usize| {
-                let need = target - f;
-                core::cmp::min(256, need + (need >> 4) + 16)
-            };
-            let r0 = req(filled[0]);
-            let r1 = req(filled[1]);
-            let r2 = req(filled[2]);
-            let r3 = req(filled[3]);
-            self.squeeze_4([&mut c0[..r0], &mut c1[..r1], &mut c2[..r2], &mut c3[..r3]]);
-            let chunks: [&[u8]; 4] = [&c0[..r0], &c1[..r1], &c2[..r2], &c3[..r3]];
-            for lane in 0..4 {
-                for &b in chunks[lane] {
-                    if b < 251 {
-                        outs[lane][filled[lane]] = Fp::new_checked(b);
-                        filled[lane] += 1;
-                        if filled[lane] == target {
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        for lane in 0..4 {
-            while filled[lane] < target {
-                let need = target - filled[lane];
-                let r = core::cmp::min(256, need + (need >> 4) + 16);
-                self.squeeze_lane(lane, &mut c0[..r]);
-                for &b in &c0[..r] {
-                    if b < 251 {
-                        outs[lane][filled[lane]] = Fp::new_checked(b);
-                        filled[lane] += 1;
-                        if filled[lane] == target {
-                            break;
-                        }
-                    }
-                }
-            }
-        }
+    /// Squeeze field elements from all four lanes (bit-exact to `squeeze_fp` on each lane).
+    pub fn squeeze_fp_4(&mut self, outs: [&mut [Fp]; 4]) {
+        let [a, b, c, d] = outs;
+        self.squeeze_4([
+            Fp::slice_as_bytes_mut(a),
+            Fp::slice_as_bytes_mut(b),
+            Fp::slice_as_bytes_mut(c),
+            Fp::slice_as_bytes_mut(d),
+        ]);
     }
 }
 
@@ -1372,19 +1174,19 @@ mod tests {
         assert_eq!(r0, p0);
         assert_eq!(r1, p1);
 
-        // Verify F_251 public rejection sampling bit-exactness across 3 sequential blocks (L, P, Q)
+        // Verify field-element squeezing bit-exactness across 3 sequential blocks (L, P, Q)
         let mut l0_ref = vec![Fp::ZERO; 112 * 112];
         let mut l1_ref = vec![Fp::ZERO; 112 * 112];
         let mut p0_ref = vec![Fp::ZERO; 112 * 56];
         let mut p1_ref = vec![Fp::ZERO; 112 * 56];
         let mut q0_ref = vec![Fp::ZERO; 56 * 112];
         let mut q1_ref = vec![Fp::ZERO; 56 * 112];
-        s0.squeeze_fp_public(&mut l0_ref);
-        s0.squeeze_fp_public(&mut p0_ref);
-        s0.squeeze_fp_public(&mut q0_ref);
-        s1.squeeze_fp_public(&mut l1_ref);
-        s1.squeeze_fp_public(&mut p1_ref);
-        s1.squeeze_fp_public(&mut q1_ref);
+        s0.squeeze_fp(&mut l0_ref);
+        s0.squeeze_fp(&mut p0_ref);
+        s0.squeeze_fp(&mut q0_ref);
+        s1.squeeze_fp(&mut l1_ref);
+        s1.squeeze_fp(&mut p1_ref);
+        s1.squeeze_fp(&mut q1_ref);
 
         let mut l0_x2 = vec![Fp::ZERO; 112 * 112];
         let mut l1_x2 = vec![Fp::ZERO; 112 * 112];
@@ -1392,9 +1194,9 @@ mod tests {
         let mut p1_x2 = vec![Fp::ZERO; 112 * 56];
         let mut q0_x2 = vec![Fp::ZERO; 56 * 112];
         let mut q1_x2 = vec![Fp::ZERO; 56 * 112];
-        x2.squeeze_fp_public_both(&mut l0_x2, &mut l1_x2);
-        x2.squeeze_fp_public_both(&mut p0_x2, &mut p1_x2);
-        x2.squeeze_fp_public_both(&mut q0_x2, &mut q1_x2);
+        x2.squeeze_fp_both(&mut l0_x2, &mut l1_x2);
+        x2.squeeze_fp_both(&mut p0_x2, &mut p1_x2);
+        x2.squeeze_fp_both(&mut q0_x2, &mut q1_x2);
 
         assert_eq!(l0_ref, l0_x2);
         assert_eq!(l1_ref, l1_x2);
@@ -1432,9 +1234,9 @@ mod tests {
         let mut a1 = vec![Fp::ZERO; 92 * 92];
         let mut b0 = vec![Fp::ZERO; 92 * 92];
         let mut b1 = vec![Fp::ZERO; 92 * 92];
-        s0.squeeze_fp_public(&mut a0);
-        s1.squeeze_fp_public(&mut a1);
-        x2.squeeze_fp_public_both(&mut b0, &mut b1);
+        s0.squeeze_fp(&mut a0);
+        s1.squeeze_fp(&mut a1);
+        x2.squeeze_fp_both(&mut b0, &mut b1);
         assert_eq!(a0, b0);
         assert_eq!(a1, b1);
     }
@@ -1474,21 +1276,21 @@ mod tests {
         assert_eq!(r2, p2);
         assert_eq!(r3, p3);
 
-        // F_251 public rejection sampling parity
+        // Field-element squeeze parity
         let mut a0 = vec![Fp::ZERO; 92 * 92];
         let mut a1 = vec![Fp::ZERO; 92 * 92];
         let mut a2 = vec![Fp::ZERO; 92 * 92];
         let mut a3 = vec![Fp::ZERO; 92 * 92];
-        s[0].squeeze_fp_public(&mut a0);
-        s[1].squeeze_fp_public(&mut a1);
-        s[2].squeeze_fp_public(&mut a2);
-        s[3].squeeze_fp_public(&mut a3);
+        s[0].squeeze_fp(&mut a0);
+        s[1].squeeze_fp(&mut a1);
+        s[2].squeeze_fp(&mut a2);
+        s[3].squeeze_fp(&mut a3);
 
         let mut b0 = vec![Fp::ZERO; 92 * 92];
         let mut b1 = vec![Fp::ZERO; 92 * 92];
         let mut b2 = vec![Fp::ZERO; 92 * 92];
         let mut b3 = vec![Fp::ZERO; 92 * 92];
-        x4.squeeze_fp_public_4([&mut b0, &mut b1, &mut b2, &mut b3]);
+        x4.squeeze_fp_4([&mut b0, &mut b1, &mut b2, &mut b3]);
         assert_eq!(a0, b0);
         assert_eq!(a1, b1);
         assert_eq!(a2, b2);

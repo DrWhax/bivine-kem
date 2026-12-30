@@ -54,10 +54,6 @@ jobs:
           cargo test --release
           cargo test --release --lib --no-default-features --features std
           cargo test --release --lib --no-default-features
-      - name: Exhaustive 2^32 check of the 32-bit fold16 reductions (mod 251 / mod 250)
-        if: runner.os == 'Linux' && runner.arch == 'X64'
-        working-directory: crates/bivine-kem
-        run: cargo test --release --lib fold16 -- --include-ignored
       - name: Rustdoc (-D warnings)
         working-directory: crates/bivine-kem
         env:

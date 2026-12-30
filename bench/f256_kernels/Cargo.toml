@@ -6,8 +6,10 @@ edition = "2024"
 [dependencies]
 # portable constant-time kernels (Cortex-M3 candidates), checked by the self-test
 f256_cm3 = { path = "cortex_m3" }
-# the e2e mode and the solve rows call the real crate (single thread: no `parallel`)
-bivine-kem = { path = "../../crates/bivine-kem", default-features = false, features = ["std"] }
+# the e2e mode and the solve rows call the real crate (single thread: no `parallel`). This is the
+# F_251 baseline of analysis/f256_evaluation.md, so it is pinned to the last F_251 commit of the
+# library (50939a7); the library itself moved to GF(2^8) after it.
+bivine-kem = { git = "https://github.com/DrWhax/bivine-kem", rev = "50939a7d2714985d3df903023fe880e5ae83eabf", default-features = false, features = ["std"] }
 
 [lints.rust]
 # --cfg f256_emulate_gfni: run the GFNI backend's logic on CPUs without GFNI (see gf_x86.rs)

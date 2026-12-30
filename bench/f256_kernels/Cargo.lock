@@ -5,6 +5,7 @@ version = 4
 [[package]]
 name = "bivine-kem"
 version = "0.1.0"
+source = "git+https://github.com/DrWhax/bivine-kem?rev=50939a7d2714985d3df903023fe880e5ae83eabf#50939a7d2714985d3df903023fe880e5ae83eabf"
 
 [[package]]
 name = "f256_cm3"

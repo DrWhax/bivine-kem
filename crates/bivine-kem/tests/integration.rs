@@ -184,9 +184,10 @@ fn test_bit_exact_python_differential_kat() {
     let (ct, ss_enc) = encaps_deterministic(&pk, &m);
     let ss_dec = decaps(&sk, &ct);
 
-    let expected_pk_hash = hex_to_32("815143dc81e45d7c2173fadd4d2422cf471eaee9056279dd5d7e98e079898675");
-    let expected_ct_hash = hex_to_32("e2ff53a4c9e9765674b2351a666b415c37b07513a6b0f7b0bcc90d26abd64399");
-    let expected_ss = hex_to_32("7291aee17a135d300dda6cb9b662ff9141e7538fcba9bffd4b123cb0a9fb634d");
+    let expected_pk_hash = hex_to_32("7621d5371f56f5d2b6d7478d901113e7e06f5cf78d63f3a86fbff346f1dc19dc");
+    let expected_ct_hash = hex_to_32("6910bc3ecb48591fabd853021c8f364a396a95bf3fbb397f0f6d86e193328359");
+    let expected_ss = hex_to_32("51589264c7a585b3e96a584832f3627babd5aef5170ba0d096b493d6cbe03fb2");
+    let expected_rej = hex_to_32("208887b89f08affa70ccbe1581b2a0f712f557025a4d94d26a3ce7d6a4cc9c7f");
 
     assert_eq!(pk.hash(), expected_pk_hash, "pk_hash diverged from Python reference!");
     let ct_bytes = ct.to_bytes();
@@ -194,6 +195,11 @@ fn test_bit_exact_python_differential_kat() {
     assert_eq!(ct_hash, expected_ct_hash, "ct_hash diverged from Python reference!");
     assert_eq!(ss_enc, expected_ss, "encaps shared secret diverged from Python reference!");
     assert_eq!(ss_dec, expected_ss, "decaps shared secret diverged from Python reference!");
+    // Implicit rejection of `C[0] ^= 1`, also computed by the Python reference.
+    let mut bad = ct_bytes.clone();
+    bad[0] ^= 1;
+    let ss_rej = decaps(&sk, &Ciphertext::from_bytes(params, &bad).unwrap());
+    assert_eq!(ss_rej, expected_rej, "implicit rejection key diverged from Python reference!");
 }
 
 /// Verify constant-time Gauss-Jordan nullspace & linear solver against reference implementations.
@@ -205,10 +211,10 @@ fn test_constant_time_linalg_matches_reference() {
 
     // 1. Overdetermined solvable system (18 x 10)
     let mut a_data = vec![Fp::ZERO; 18 * 10];
-    xof.squeeze_fp_public(&mut a_data);
+    xof.squeeze_fp(&mut a_data);
     let a = Matrix::from_vec(18, 10, a_data);
     let mut x_true = vec![Fp::ZERO; 10];
-    xof.squeeze_fp_public(&mut x_true);
+    xof.squeeze_fp(&mut x_true);
     let b = a.mul(&Matrix::from_vec(10, 1, x_true.clone())).data().to_vec();
 
     let (x_ct, ok_ct) = Matrix::ct_solve_unique(&a, &b);
@@ -224,8 +230,8 @@ fn test_constant_time_linalg_matches_reference() {
     // 3. Rank-deficient nullspace extraction (12 x 12 of rank 8 -> nullity 4)
     let mut u_d = vec![Fp::ZERO; 12 * 8];
     let mut v_d = vec![Fp::ZERO; 8 * 12];
-    xof.squeeze_fp_public(&mut u_d);
-    xof.squeeze_fp_public(&mut v_d);
+    xof.squeeze_fp(&mut u_d);
+    xof.squeeze_fp(&mut v_d);
     let y = Matrix::from_vec(12, 8, u_d).mul(&Matrix::from_vec(8, 12, v_d));
     let (ns_ct, has_any) = y.ct_right_nullspace_fixed(3);
     assert_eq!(has_any, 0xFF);
@@ -244,7 +250,7 @@ fn test_constant_time_linalg_matches_reference() {
     // 4. Full-rank square matrix -> nullity 0, has_any == 0x00
     let mut full_d = vec![Fp::ZERO; 10 * 10];
     let full = loop {
-        xof.squeeze_fp_public(&mut full_d);
+        xof.squeeze_fp(&mut full_d);
         let m = Matrix::from_vec(10, 10, full_d.clone());
         if m.rank() == 10 {
             break m;
@@ -273,7 +279,7 @@ fn test_decaps_timing_parity_no_early_return_oracle() {
     let mut xof = Shake256::new();
     xof.update(b"malformed-full-rank");
     let mut rand_c = vec![Fp::ZERO; params.n * params.n];
-    xof.squeeze_fp_public(&mut rand_c);
+    xof.squeeze_fp(&mut rand_c);
     let ct_rand = Ciphertext {
         c: Matrix::from_vec(params.n, params.n, rand_c),
     };
@@ -330,7 +336,7 @@ fn test_dudect_welch_t_test_decaps() {
     let mut xof = Shake256::new();
     xof.update(b"dudect-malformed");
     let mut rand_c = vec![Fp::ZERO; params.n * params.n];
-    xof.squeeze_fp_public(&mut rand_c);
+    xof.squeeze_fp(&mut rand_c);
     let ct_bad = Ciphertext {
         c: Matrix::from_vec(params.n, params.n, rand_c),
     };
@@ -421,7 +427,7 @@ fn test_randomized_os_csprng_apis_and_key_serialization() {
 
         // Flip 1 byte in serialized MaskedSecretKey share -> MUST be rejected by Share-MAC!
         let mut bad_msk_bytes = msk_bytes.as_slice().to_vec();
-        bad_msk_bytes[5] = (bad_msk_bytes[5] + 1) % 251;
+        bad_msk_bytes[5] ^= 1;
         assert!(
             MaskedSecretKey::from_bytes(params, &bad_msk_bytes, &[0x4Cu8; 32]).is_none(),
             "Corrupted MaskedSecretKey bytes must fail homomorphic Share-MAC on load!"

@@ -12,13 +12,17 @@ Cortex-M3 mode (`--target thumbv7m-none-eabi`, pure `no_std` build) instead veri
 variable-latency multiply/divide instructions never touch data:
   - ZERO `udiv`/`sdiv`/`umlal`/`smlal` (UMLAL/UDIV latency is operand-dependent on Cortex-M3),
   - every `umull`/`smull` is an overflow check (`checked_mul` on public parameters): its
-    high-result register is compared with #0 by the very next instruction. Field and mod-250
-    reductions on 32-bit targets use the 32-bit-only fold16 path (constant-time `MUL`).
+    high-result register is compared with #0 by the very next instruction. The GF(2^8) product
+    on 32-bit targets is a carry-less multiply from masked 32-bit `MUL`s (constant time).
 
 Every mode then applies the constant-time rules of scripts/ct_audit.py (A: no address computed
 from loaded data, B: no gathers, C: no 256/512-byte tables, D: no load/store predicated on data on
 Cortex-M3) to every function, with the exceptions in KEM_ALLOW, each of which says why its data is
 public, and runs the rules' negative self-test for the same target.
+
+The KEM modes also check that no masked gadget taking a share triple by value (`[Fp; 3]`,
+`[u8; 3]`) is called out of line: the ABI would pass the three shares in one register. On
+Cortex-M3 this check runs on a second build with `alloc`, since the masked code needs it.
 
 `--f256-kernels` audits the GF(2^8) kernels of analysis/f256_evaluation.md instead (condition 1):
 the backends of bench/f256_kernels (every function reachable from the five secret-handling
@@ -53,10 +57,6 @@ def _min_stack_parse(hit):
     return any(c.endswith("getenv") for c in hit.calls) and re.search(r"(\$-48|#48)\b.*(\$9|#9)\b", hit.window)
 
 
-_NEW_CHECKED = ("Fp::new_checked on the S_L/S_R bytes in decaps_baremetal: its assert (b < 251) "
-                "holds on every path that reaches it, because the constant-time bad_sk OR-reduction "
-                "before it returns InvalidSecretKey for any byte >= 251")
-
 # Exceptions to the constant-time rules for crates/bivine-kem: (regex on the demangled function
 # path, condition, reason), see ct_audit.audit. Each one must say why its data is public; a
 # finding anywhere else fails the audit, and the report counts every use of every entry.
@@ -70,17 +70,36 @@ KEM_ALLOW = {
          "the API already returned to the caller"),
         (r"masked::MaskedSecretKey::from_bytes$", "switch.table",
          "4-entry switch table indexed by params.id, the public parameter-set id"),
-        (r"baremetal::decaps_baremetal$", "#251", _NEW_CHECKED),
     ],
     "C": [
         (r"sha256::compress$", None,
          "SHA-256 round constants K[0..64] (64 x u32 = 256 bytes), read at the public round "
          "index; rule A finds no data-dependent index into them"),
     ],
-    "D": [
-        (r"baremetal::decaps_baremetal$", "#251", _NEW_CHECKED),
-    ],
 }
+
+
+# Masked gadgets that take or return a share triple by value (`[Fp; 3]`, `[u8; 3]`): an
+# out-of-line call would pass the triple in one register (s0 | s1 << 8 | s2 << 16), so all three
+# shares of a secret meet in one value. They are #[inline(always)]; this check keeps it so.
+SHARE_GADGETS = re.compile(r"(isw_refresh3_fp|isw_mul3_ref|isw_pow2k3|isw_inv_and_nz3|isw_dot3_ref|share_bit3|"
+                           r"sec_mux3_bytes|sec_mux3_32)")
+
+
+def share_triple_calls(lines, label):
+    """Fail if any call targets a share-triple gadget (it must stay inlined)."""
+    bad = []
+    for line in lines:
+        parts = line.split()
+        if len(parts) >= 2 and parts[0] in ("bl", "call", "callq", "blx", "b", "jmp") and SHARE_GADGETS.search(parts[-1]):
+            bad.append(line.strip())
+    if bad:
+        print(f"FAIL: [{label}] out-of-line calls to share-triple gadgets (shares would be packed in one register):",
+              file=sys.stderr)
+        for b in bad[:20]:
+            print(f"  {b}", file=sys.stderr)
+        sys.exit(1)
+    print(f"[{label}] SHARE-TRIPLE CHECK PASSED (no out-of-line call to a gadget taking shares by value)")
 
 
 def ct_rules(lines, isa, label, allow, roots=None):
@@ -151,13 +170,15 @@ def audit_target(repo_root: str, target: str | None, avx2: bool):
             if not stripped or stripped.startswith(".") or stripped.startswith(";") or stripped.startswith("//") or stripped.startswith("#"):
                 continue
             op = stripped.split()[0]
+            if not is_x86:
+                op = op.split(".")[0]  # Apple syntax: `tbl.16b`, `pmull2.8h`
             if div_re.fullmatch(op):
                 divs.append((cur_fn, stripped))
             if is_x86:
-                if op.startswith("vp") or op in ("vmovdqu", "vmovdqa", "vpermq", "vextracti128", "vinserti128"):
+                if op.startswith(("vp", "vgf2p8", "gf2p8")) or op in ("vmovdqu", "vmovdqa", "vextracti128", "vinserti128"):
                     simd_ops += 1
             else:
-                if op in ("umull", "umlal", "umull2", "umlal2", "uqsub", "eor3", "rax1", "xar", "bcax", "addv", "cmhs", "ushr", "mla", "mls"):
+                if op in ("tbl", "pmull", "pmull2", "eor3", "rax1", "xar", "bcax", "umull", "umull2", "ushr", "cmeq", "bsl", "bif", "bit"):
                     simd_ops += 1
 
         label = f"{target or arch}" + (" (+avx2)" if (avx2 and is_x86) else "")
@@ -171,13 +192,15 @@ def audit_target(repo_root: str, target: str | None, avx2: bool):
             print("FAIL: Expected SIMD vector instructions to be emitted, found 0!", file=sys.stderr)
             sys.exit(1)
         print(f"[{label}] ASM AUDIT PASSED (0 hardware divisions, {simd_ops:,} SIMD ops verified)!")
+    share_triple_calls(lines, label)
     ct_rules(lines, "x86" if is_x86 else "aarch64", label, KEM_ALLOW)
     ct_self_test(target or ct_audit.host_triple())
     print(f"[{label}] CONSTANT-TIME RULES PASSED (A-E, with the exceptions listed above)")
 
 
 def is_overflow_check(insns, i, fn, hi, window=4):
-    """True if the high word `hi` of the long multiply at `insns[i]` is compared with #0 within
+    """True if the high word `hi` of the long multiply at `insns[i]` is compared with #0 (`cmp` or
+    `cbz`/`cbnz`) within
     `window` following instructions of the same function, with no intervening write to `hi`
     and no branch (the code shape of `checked_mul`; the scheduler may interleave unrelated ops)."""
     if not hi:
@@ -189,6 +212,8 @@ def is_overflow_check(insns, i, fn, hi, window=4):
             if ops[:2] == [hi, "#0"]:
                 return True
             continue
+        if op in ("cbnz", "cbz") and ops and ops[0] == hi:
+            return True  # compare-and-branch on the high word: the same check in one instruction
         if op.startswith("b") or op.startswith("it") or (ops and ops[0] == hi):
             return False
     return False
@@ -257,6 +282,26 @@ def audit_cortex_m3(crate_dir: str, target: str):
     ct_rules(lines, "thumb", target, KEM_ALLOW)
     ct_self_test(target)
     print(f"[{target}] CONSTANT-TIME RULES PASSED (A-E, with the exceptions listed above)")
+    # The masked decapsulation needs `alloc`, so the pure no_std build above has none of it. A
+    # second build with `alloc` gets only the share-triple check (rules A-E are not applied to it).
+    with tempfile.TemporaryDirectory(prefix="bivine_asm_audit_m3a_") as tmp_target:
+        env = os.environ.copy()
+        env["CARGO_TARGET_DIR"] = tmp_target
+        cmd = ["cargo", "rustc", "--lib", "--release", "--no-default-features", "--features", "alloc",
+               "--target", target, "--", "--emit=asm"]
+        print(f"Running: {' '.join(cmd)}")
+        res = subprocess.run(cmd, cwd=crate_dir, env=env, capture_output=True, text=True)
+        if res.returncode != 0:
+            print(res.stdout)
+            print(res.stderr, file=sys.stderr)
+            sys.exit(res.returncode)
+        asm_files = glob.glob(os.path.join(tmp_target, "**", "*.s"), recursive=True)
+        with open(max(asm_files, key=os.path.getsize), "r", encoding="utf-8", errors="replace") as f:
+            alines = f.readlines()
+        if not any("decaps_masked_dfa_inner" in l for l in alines):
+            print("FAIL: decaps_masked_dfa_inner not found in the alloc build (audit scope lost)", file=sys.stderr)
+            sys.exit(1)
+        share_triple_calls(alines, f"{target} +alloc")
 
 
 def emit_asm(crate_dir, cargo_args, cross):

@@ -8,12 +8,16 @@
 //!      0.769 / 0.789 / 0.804), where b=1 is strictly underdetermined at the chosen
 //!      n', up to 11424 x 8568, recovering exact (r, E) and
 //!      verifying rank parity against Uniform Random MinRank (0 hidden subspace leakage).
-//!   3. Multi-threaded Combinatorial Kernel Attack up to 24 bits (q=251, rE=1, 2, 3 -> up to
-//!      ~15.8M trials), recovering exact (r, E) and checking the exact q^{r_E} scaling law.
+//!   3. Multi-threaded Combinatorial Kernel Attack up to 24 bits (q=256, rE=1, 2, 3 -> up to
+//!      ~16.8M trials), recovering exact (r, E) and checking the exact q^{r_E} scaling law.
 //!   4. Bipartite Kipnis-Shamir Key Recovery:
 //!      (a) r=2 (n=2o) all the way to the level-1 oil dimension o=52, n=104!
-//!      (b) Hybrid Eigenvector + Left-Nullspace Oracle at n=2o+1 (q^1) and n=2o+2 (q^2 = 63k),
+//!      (b) Hybrid Eigenvector + Left-Nullspace Oracle at n=2o+1 (q^1) and n=2o+2 (q^2 = 65.5k),
 //!      empirically proving the exact q^{n-2o} exponential wall up to r=3 (n=3o).
+//!
+//! Everything is over GF(2^8) (q = 256, characteristic 2): the Laplace signs of the
+//! Support-Minors equations are all +1, and the Kipnis-Shamir factoring uses the trace map
+//! instead of the odd-characteristic quadratic character.
 
 #![allow(clippy::needless_range_loop)]
 #![allow(clippy::too_many_arguments)]
@@ -27,15 +31,15 @@ use bivine_kem::field::Fp;
 use bivine_kem::kem::{encaps_deterministic, expand_public_blocks, keygen_deterministic};
 use bivine_kem::linalg::Matrix;
 use bivine_kem::params::Params;
-use bivine_kem::simd::{ct_row_elim, dot_fp};
+use bivine_kem::simd::{axpy, ct_row_elim, dot_fp};
 use bivine_kem::xof::{Shake256, shake256_96};
 
 // ============================================================================
-// Fast Multi-Threaded ARM64 NEON Row-Echelon + Right-Nullspace Solver (F_251)
+// Fast Multi-Threaded ARM64 NEON Row-Echelon + Right-Nullspace Solver (GF(2^8))
 // ============================================================================
 
 /// Computes `(rank, single_kernel_vector_if_nullity_1, nullity)` of an `nrows x ncols`
-/// matrix over F_251 using sparse-skipping multi-threaded ARM64 NEON forward elimination
+/// matrix over GF(2^8) using sparse-skipping multi-threaded ARM64 NEON forward elimination
 /// followed by back-substitution.
 fn parallel_neon_nullspace(
     mat: &mut [Fp],
@@ -75,7 +79,7 @@ fn parallel_neon_nullspace(
         {
             let prow = &mut mat[rank * ncols + col..(rank + 1) * ncols];
             for x in prow.iter_mut() {
-                *x = *x * inv_p;
+                *x *= inv_p;
             }
         }
 
@@ -156,6 +160,20 @@ struct MinRankInstance {
     o_r: Option<Vec<Fp>>, // n x o (row-major)
 }
 
+/// `C = sum_idx r[idx] M_idx + U V^T` (`U`, `V` are `n x r_e`, row-major).
+fn minrank_ciphertext(ms: &[Vec<Fp>], r: &[Fp], u: &[Fp], vm: &[Fp], n: usize, r_e: usize) -> Vec<Fp> {
+    let mut c = vec![Fp::ZERO; n * n];
+    for (m, &ri) in ms.iter().zip(r) {
+        axpy(&mut c, ri, m);
+    }
+    for row in 0..n {
+        for col in 0..n {
+            c[row * n + col] += dot_fp(&u[row * r_e..(row + 1) * r_e], &vm[col * r_e..(col + 1) * r_e]);
+        }
+    }
+    c
+}
+
 fn gen_bivine_custom(o: usize, n: usize, k: usize, r_e: usize, seed_tag: &[u8]) -> MinRankInstance {
     let v = n - o;
     let mut xof = Shake256::new();
@@ -164,8 +182,8 @@ fn gen_bivine_custom(o: usize, n: usize, k: usize, r_e: usize, seed_tag: &[u8]) 
 
     let mut sl = vec![Fp::ZERO; v * o];
     let mut sr = vec![Fp::ZERO; v * o];
-    xof.squeeze_fp_public(&mut sl);
-    xof.squeeze_fp_public(&mut sr);
+    xof.squeeze_fp(&mut sl);
+    xof.squeeze_fp(&mut sr);
 
     let mut o_l = vec![Fp::ZERO; n * o];
     let mut o_r = vec![Fp::ZERO; n * o];
@@ -185,31 +203,24 @@ fn gen_bivine_custom(o: usize, n: usize, k: usize, r_e: usize, seed_tag: &[u8]) 
         let mut l = vec![Fp::ZERO; v * v];
         let mut p = vec![Fp::ZERO; v * o];
         let mut q = vec![Fp::ZERO; o * v];
-        xof.squeeze_fp_public(&mut l);
-        xof.squeeze_fp_public(&mut p);
-        xof.squeeze_fp_public(&mut q);
+        xof.squeeze_fp(&mut l);
+        xof.squeeze_fp(&mut p);
+        xof.squeeze_fp(&mut q);
 
         // tmp = S_L^T L + Q (o x v)
-        let mut tmp = vec![Fp::ZERO; o * v];
+        let mut tmp = q.clone();
         for i in 0..o {
-            for j in 0..v {
-                let mut acc = q[i * v + j].value() as u32;
-                for t in 0..v {
-                    acc += (sl[t * o + i].value() as u32) * (l[t * v + j].value() as u32);
-                }
-                tmp[i * v + j] = Fp::from_u32(acc);
+            for t in 0..v {
+                axpy(&mut tmp[i * v..(i + 1) * v], sl[t * o + i], &l[t * v..(t + 1) * v]);
             }
         }
-        // R = -(tmp * S_R + S_L^T * P) (o x o)
+        // R = tmp * S_R + S_L^T * P (o x o), as in keygen: O_L^T M O_R = 2R = 0 in characteristic 2
         let mut r_blk = vec![Fp::ZERO; o * o];
         for i in 0..o {
-            for j in 0..o {
-                let mut acc = 0u32;
-                for t in 0..v {
-                    acc += (tmp[i * v + t].value() as u32) * (sr[t * o + j].value() as u32);
-                    acc += (sl[t * o + i].value() as u32) * (p[t * o + j].value() as u32);
-                }
-                r_blk[i * o + j] = -Fp::from_u32(acc);
+            let row = &mut r_blk[i * o..(i + 1) * o];
+            for t in 0..v {
+                axpy(row, tmp[i * v + t], &sr[t * o..(t + 1) * o]);
+                axpy(row, sl[t * o + i], &p[t * o..(t + 1) * o]);
             }
         }
 
@@ -226,25 +237,12 @@ fn gen_bivine_custom(o: usize, n: usize, k: usize, r_e: usize, seed_tag: &[u8]) 
     }
 
     let mut r_secret = vec![Fp::ZERO; k];
-    xof.squeeze_fp_public(&mut r_secret);
+    xof.squeeze_fp(&mut r_secret);
     let mut u = vec![Fp::ZERO; n * r_e];
     let mut vm = vec![Fp::ZERO; n * r_e];
-    xof.squeeze_fp_public(&mut u);
-    xof.squeeze_fp_public(&mut vm);
-
-    let mut c = vec![Fp::ZERO; n * n];
-    for row in 0..n {
-        for col in 0..n {
-            let mut acc = 0u32;
-            for t in 0..r_e {
-                acc += (u[row * r_e + t].value() as u32) * (vm[col * r_e + t].value() as u32);
-            }
-            for idx in 0..k {
-                acc += (r_secret[idx].value() as u32) * (ms[idx][row * n + col].value() as u32);
-            }
-            c[row * n + col] = Fp::from_u32(acc);
-        }
-    }
+    xof.squeeze_fp(&mut u);
+    xof.squeeze_fp(&mut vm);
+    let c = minrank_ciphertext(&ms, &r_secret, &u, &vm, n, r_e);
 
     MinRankInstance {
         n,
@@ -265,29 +263,16 @@ fn gen_uniform_minrank(n: usize, k: usize, r_e: usize, seed_tag: &[u8]) -> MinRa
     let mut ms = Vec::with_capacity(k);
     for _ in 0..k {
         let mut m = vec![Fp::ZERO; n * n];
-        xof.squeeze_fp_public(&mut m);
+        xof.squeeze_fp(&mut m);
         ms.push(m);
     }
     let mut r_secret = vec![Fp::ZERO; k];
-    xof.squeeze_fp_public(&mut r_secret);
+    xof.squeeze_fp(&mut r_secret);
     let mut u = vec![Fp::ZERO; n * r_e];
     let mut vm = vec![Fp::ZERO; n * r_e];
-    xof.squeeze_fp_public(&mut u);
-    xof.squeeze_fp_public(&mut vm);
-
-    let mut c = vec![Fp::ZERO; n * n];
-    for row in 0..n {
-        for col in 0..n {
-            let mut acc = 0u32;
-            for t in 0..r_e {
-                acc += (u[row * r_e + t].value() as u32) * (vm[col * r_e + t].value() as u32);
-            }
-            for idx in 0..k {
-                acc += (r_secret[idx].value() as u32) * (ms[idx][row * n + col].value() as u32);
-            }
-            c[row * n + col] = Fp::from_u32(acc);
-        }
-    }
+    xof.squeeze_fp(&mut u);
+    xof.squeeze_fp(&mut vm);
+    let c = minrank_ciphertext(&ms, &r_secret, &u, &vm, n, r_e);
     MinRankInstance {
         n,
         k,
@@ -351,7 +336,8 @@ fn solve_support_minors_b1(
     let ncols = (k + 1) * num_c;
     let nrows = n * subsets.len();
 
-    // Precompute subset -> (p, col, minor_idx, sign_pos)
+    // Precompute subset -> (col, minor_idx, sign_pos). The Laplace signs (-1)^p are all +1 in
+    // characteristic 2 (negation is the identity); they are kept for the general form.
     let sub_maps: Vec<Vec<(usize, usize, bool)>> = subsets
         .iter()
         .map(|j_sub| {
@@ -492,7 +478,7 @@ fn solve_support_minors_b2(
 }
 
 // ============================================================================
-// ATTACK 3: Multi-Threaded Combinatorial Kernel Attack (up to 24-bit q=251, rE=3!)
+// ATTACK 3: Multi-Threaded Combinatorial Kernel Attack (up to 24-bit q=256, rE=3!)
 // ============================================================================
 
 /// Fast non-CT exact unique solver for small `n x k` linear systems (`n > k`, e.g. 15 x 10).
@@ -501,19 +487,19 @@ fn solve_support_minors_b2(
 fn fast_solve_overdetermined(a_cols: &[Fp], rhs: &[Fp], n: usize, k: usize) -> Option<Vec<Fp>> {
     // Copy into row-major augmented matrix [A | b] of size n x (k+1)
     let w = k + 1;
-    let mut m = [0u8; 32 * 24]; // stack-allocated for n <= 32, k < 24
+    let mut m = [Fp::ZERO; 32 * 24]; // stack-allocated for n <= 32, k < 24
     for r in 0..n {
         for c in 0..k {
-            m[r * w + c] = a_cols[c * n + r].value();
+            m[r * w + c] = a_cols[c * n + r];
         }
-        m[r * w + k] = rhs[r].value();
+        m[r * w + k] = rhs[r];
     }
 
     // Forward elimination
     for col in 0..k {
         let mut piv = None;
         for r in col..n {
-            if m[r * w + col] != 0 {
+            if m[r * w + col] != Fp::ZERO {
                 piv = Some(r);
                 break;
             }
@@ -524,24 +510,24 @@ fn fast_solve_overdetermined(a_cols: &[Fp], rhs: &[Fp], n: usize, k: usize) -> O
                 m.swap(col * w + j, pr * w + j);
             }
         }
-        let inv_p = Fp::new_checked(m[col * w + col]).inv().value() as u32;
+        let inv_p = m[col * w + col].inv();
         for j in col..w {
-            m[col * w + j] = ((m[col * w + j] as u32 * inv_p) % 251) as u8;
+            m[col * w + j] *= inv_p;
         }
         for r in (col + 1)..n {
             let f = m[r * w + col];
-            if f != 0 {
-                let neg_f = (251 - f as u32) % 251;
+            if f != Fp::ZERO {
                 for j in col..w {
-                    m[r * w + j] = ((m[r * w + j] as u32 + neg_f * m[col * w + j] as u32) % 251) as u8;
+                    let pv = m[col * w + j];
+                    m[r * w + j] -= f * pv;
                 }
             }
         }
     }
 
-    // Instant consistency check on excess rows k..n (rejects non-kernel x on row k with prob 250/251!)
+    // Instant consistency check on excess rows k..n (rejects non-kernel x on row k with prob 255/256!)
     for r in k..n {
-        if m[r * w + k] != 0 {
+        if m[r * w + k] != Fp::ZERO {
             return None;
         }
     }
@@ -549,11 +535,11 @@ fn fast_solve_overdetermined(a_cols: &[Fp], rhs: &[Fp], n: usize, k: usize) -> O
     // Back-substitution
     let mut sol = vec![Fp::ZERO; k];
     for r in (0..k).rev() {
-        let mut acc = m[r * w + k] as u32;
+        let mut acc = m[r * w + k];
         for j in (r + 1)..k {
-            acc += (251 - m[r * w + j] as u32) * (sol[j].value() as u32);
+            acc -= m[r * w + j] * sol[j];
         }
-        sol[r] = Fp::from_u32(acc);
+        sol[r] = acc;
     }
     Some(sol)
 }
@@ -594,14 +580,14 @@ fn mt_combinatorial_kernel_break(
                     }
                     local_trials += 1;
 
-                    // Sample random normalized x = [1, x_1, ..., x_{n-1}] in F_251^n
+                    // Sample random normalized x = [1, x_1, ..., x_{n-1}] in GF(2^8)^n (every byte
+                    // is a uniform element)
                     x[0] = Fp::ONE;
                     for i in 1..n {
                         rng ^= rng >> 12;
                         rng ^= rng << 25;
                         rng ^= rng >> 27;
-                        let v = (rng.wrapping_mul(0x2545F4914F6CDD1D) >> 56) as u8;
-                        x[i] = Fp::new_checked(if v < 251 { v } else { v - 251 });
+                        x[i] = Fp::new((rng.wrapping_mul(0x2545F4914F6CDD1D) >> 56) as u8);
                     }
 
                     // rhs = C * x
@@ -620,12 +606,13 @@ fn mt_combinatorial_kernel_break(
                     if let Some(sol) = fast_solve_overdetermined(&a_cols, &rhs, n, k)
                         && sol == inst.r_secret
                     {
-                        trials_ref.fetch_add(local_trials & 1023, Ordering::Relaxed);
                         *ans_ref.lock().unwrap() = Some(sol);
                         found_ref.store(true, Ordering::Relaxed);
                         break;
                     }
                 }
+                // Every thread adds its trials not yet counted in blocks of 1024
+                trials_ref.fetch_add(local_trials & 1023, Ordering::Relaxed);
             });
         }
     });
@@ -653,7 +640,7 @@ fn mat_inv_fp(a: &[Fp], n: usize) -> Option<Vec<Fp>> {
         }
         let inv_p = m[col * w + col].inv();
         for j in col..w {
-            m[col * w + j] = m[col * w + j] * inv_p;
+            m[col * w + j] *= inv_p;
         }
         let piv_copy = m[col * w + col..(col + 1) * w].to_vec();
         for r in 0..n {
@@ -713,7 +700,7 @@ fn rref_basis(rows: &[Vec<Fp>], ncols: usize) -> (usize, Vec<Vec<Fp>>) {
         }
         let inv_p = m[rank * ncols + col].inv();
         for j in col..ncols {
-            m[rank * ncols + j] = m[rank * ncols + j] * inv_p;
+            m[rank * ncols + j] *= inv_p;
         }
         let piv_copy = m[rank * ncols + col..(rank + 1) * ncols].to_vec();
         for r in 0..nrows {
@@ -745,7 +732,7 @@ fn rref_basis(rows: &[Vec<Fp>], ncols: usize) -> (usize, Vec<Vec<Fp>>) {
     (rank, basis)
 }
 
-// Univariate polynomials over F_251 (low-to-high degree)
+// Univariate polynomials over GF(2^8) (low-to-high degree)
 fn poly_trim(mut p: Vec<Fp>) -> Vec<Fp> {
     while p.len() > 1 && *p.last().unwrap() == Fp::ZERO {
         p.pop();
@@ -808,18 +795,30 @@ fn poly_powmod_u128(base: &[Fp], mut exp: u128, modp: &[Fp]) -> Vec<Fp> {
     }
     res
 }
-/// Compute `base^((251^d - 1)/2) mod modp` cleanly for arbitrary `d >= 1` via repeated `p`-th powers!
-/// Note: `(q^d - 1)/2 = ((q - 1)/2) * (1 + q + q^2 + ... + q^{d-1})`, so we just accumulate
-/// `prod_{j=0}^{d-1} (base^{(q-1)/2})^{(q^j)}`! Works for ANY `d` (even `d = 52`, zero overflow!).
-fn poly_pow_half_qd(base: &[Fp], d: usize, modp: &[Fp]) -> Vec<Fp> {
-    let cur_half = poly_powmod_u128(base, 125, modp); // (251 - 1)/2 = 125
-    let mut prod = cur_half.clone();
-    let mut cur = cur_half;
-    for _ in 1..d {
-        cur = poly_powmod_u128(&cur, 251, modp);
-        prod = poly_divmod(&poly_mul(&prod, &cur), modp).1;
+fn poly_add(a: &[Fp], b: &[Fp]) -> Vec<Fp> {
+    let mut out = vec![Fp::ZERO; a.len().max(b.len())];
+    for (i, &x) in a.iter().enumerate() {
+        out[i] += x;
     }
-    prod
+    for (i, &y) in b.iter().enumerate() {
+        out[i] += y;
+    }
+    poly_trim(out)
+}
+/// Absolute trace `Tr(a) = a + a^2 + a^4 + ... + a^(2^(8d-1)) mod modp`, i.e. the trace map
+/// from `GF(2^(8d)) = GF(q^d)` to `GF(2)` applied in every factor of `modp`. In characteristic 2
+/// it replaces the quadratic character `a^((q^d - 1)/2)` of odd-characteristic Cantor-Zassenhaus:
+/// when `modp` is a product of distinct irreducibles of degree `d`, `Tr(a)` is 0 or 1 modulo each
+/// factor, independently and uniformly for a random `a`, so `gcd(Tr(a), modp)` is a proper factor
+/// with probability `1 - 2^(1-r)` (`r >= 2` factors).
+fn poly_trace_qd(a: &[Fp], d: usize, modp: &[Fp]) -> Vec<Fp> {
+    let mut cur = poly_divmod(a, modp).1;
+    let mut acc = cur.clone();
+    for _ in 1..(8 * d) {
+        cur = poly_divmod(&poly_mul(&cur, &cur), modp).1;
+        acc = poly_add(&acc, &cur);
+    }
+    acc
 }
 
 fn charpoly_krylov(w: &[Fp], n: usize, seed: u64) -> Vec<Fp> {
@@ -830,7 +829,7 @@ fn charpoly_krylov(w: &[Fp], n: usize, seed: u64) -> Vec<Fp> {
             rng ^= rng >> 12;
             rng ^= rng << 25;
             rng ^= rng >> 27;
-            *slot = Fp::from_u64(rng);
+            *slot = Fp::new((rng >> 32) as u8);
         }
         let mut vecs = Vec::with_capacity(n + 1);
         vecs.push(v.clone());
@@ -860,10 +859,10 @@ fn factor_monic_sqfree(mut f: Vec<Fp>, seed: u64) -> Vec<Vec<Fp>> {
     let mut rng = seed ^ 0xDEAD_BEEF_9999_1111;
     let mut factors = Vec::new();
     let mut d = 1usize;
-    let mut x_pow = vec![Fp::ZERO, Fp::ONE]; // x^{q^d} mod f
+    let mut x_pow = vec![Fp::ZERO, Fp::ONE]; // x^{q^d} mod f, q = 256
 
     while f.len() > 2 * d {
-        x_pow = poly_powmod_u128(&x_pow, 251, &f);
+        x_pow = poly_powmod_u128(&x_pow, 256, &f);
         let mut diff = x_pow.clone();
         if diff.len() < 2 {
             diff.resize(2, Fp::ZERO);
@@ -884,7 +883,7 @@ fn factor_monic_sqfree(mut f: Vec<Fp>, seed: u64) -> Vec<Vec<Fp>> {
                         rng ^= rng >> 12;
                         rng ^= rng << 25;
                         rng ^= rng >> 27;
-                        *slot = Fp::from_u64(rng);
+                        *slot = Fp::new((rng >> 32) as u8);
                     }
                     a = poly_trim(a);
                     if a.len() <= 1 {
@@ -896,9 +895,9 @@ fn factor_monic_sqfree(mut f: Vec<Fp>, seed: u64) -> Vec<Vec<Fp>> {
                         stack.push(g1);
                         break;
                     }
-                    let mut ap = poly_pow_half_qd(&a, d, &h);
-                    ap[0] -= Fp::ONE;
-                    let g2 = poly_gcd(ap, h.clone());
+                    // Characteristic 2: split with the trace map (no quadratic character)
+                    let tr = poly_trace_qd(&a, d, &h);
+                    let g2 = poly_gcd(tr, h.clone());
                     if g2.len() > 1 && g2.len() < h.len() {
                         stack.push(poly_divmod(&h, &g2).0);
                         stack.push(g2);
@@ -947,7 +946,8 @@ fn ks_r2_break(o: usize) -> (Vec<usize>, usize, bool, f64) {
             }
             let w = mat_mul_sq(&ma_inv, &inst.ms[b], n);
             let chi = charpoly_krylov(&w, n, o as u64);
-            let dchi: Vec<Fp> = (1..chi.len()).map(|i| chi[i] * Fp::from_u64(i as u64)).collect();
+            // Formal derivative in characteristic 2: d/dt t^i = (i mod 2) t^(i-1)
+            let dchi: Vec<Fp> = (1..chi.len()).map(|i| if i % 2 == 1 { chi[i] } else { Fp::ZERO }).collect();
             if poly_gcd(chi.clone(), dchi).len() == 1 {
                 picked = Some((w, chi));
                 break 'pencil;
@@ -1038,10 +1038,10 @@ fn ks_r2_break(o: usize) -> (Vec<usize>, usize, bool, f64) {
 }
 
 /// Hybrid Bipartite Kipnis-Shamir Eigenvector Oracle at `n = 2o + d` (`d = 1, 2`):
-/// Samples random linear combinations `A, B in span(M_i)`, finds F_251 eigenvalues `lambda`
+/// Samples random linear combinations `A, B in span(M_i)`, finds GF(2^8) eigenvalues `lambda`
 /// (roots of det(B - lambda A) = 0, i.e., linear factors of chi_{A^{-1} B}(t)), extracts
 /// eigenvectors `x`, computes candidate `O_L = ker(L(x)^T)`, and verifies if `O_L^T M_i`
-/// has an `o`-dim right kernel `O_R`! Expected trials: `q^{n - 2o} = 251^d`.
+/// has an `o`-dim right kernel `O_R`! Expected trials: `q^{n - 2o} = 256^d`.
 fn mt_hybrid_ks_eigenvector_break(
     o: usize,
     n: usize,
@@ -1091,27 +1091,23 @@ fn mt_hybrid_ks_eigenvector_break(
 
                     // Random combination W = sum_{j=0}^{nw-1} c_j * (M_0^{-1} M_{j+1})
                     // Every W maps O_R into M_0^{-1}(O_L^perp) (dim v = o + d)!
-                    let mut coeffs = [0u8; 32];
+                    let mut coeffs = [Fp::ZERO; 32];
                     for j in 0..nw {
                         rng ^= rng >> 12;
                         rng ^= rng << 25;
                         rng ^= rng >> 27;
-                        let v = (rng.wrapping_mul(0x2545F4914F6CDD1D) >> 56) as u8;
-                        coeffs[j] = if v < 251 { v } else { v - 251 };
+                        coeffs[j] = Fp::new((rng.wrapping_mul(0x2545F4914F6CDD1D) >> 56) as u8);
                     }
-                    for idx in 0..(n * n) {
-                        let mut acc = 0u32;
-                        for j in 0..nw {
-                            acc += (coeffs[j] as u32) * (wi_ref[j][idx].value() as u32);
-                        }
-                        w_mat[idx] = Fp::from_u32(acc);
+                    w_mat.fill(Fp::ZERO);
+                    for j in 0..nw {
+                        axpy(&mut w_mat, coeffs[j], &wi_ref[j]);
                     }
 
-                    // Fast check: find F_251 roots of chi_W(t) by evaluating chi_W(lam) for lam=0..251!
-                    // Using Krylov charpoly takes O(n^3) (~2 us for n=14), then Horner eval on 251 points takes <1 us!
+                    // Fast check: find GF(2^8) roots of chi_W(t) by evaluating chi_W(lam) at all 256 points!
+                    // Using Krylov charpoly takes O(n^3) (~2 us for n=14), then Horner eval on 256 points takes <1 us!
                     let chi = charpoly_krylov(&w_mat, n, rng);
-                    for lam_u8 in 0..251u8 {
-                        let lam = Fp::new_checked(lam_u8);
+                    for lam_u8 in 0..=255u8 {
+                        let lam = Fp::new(lam_u8);
                         // Horner evaluate chi(lam)
                         let mut val = Fp::ZERO;
                         for &c in chi.iter().rev() {
@@ -1142,12 +1138,8 @@ fn mt_hybrid_ks_eigenvector_break(
                                     for u in &cand_ol {
                                         // u^T * mk
                                         let mut row = vec![Fp::ZERO; n];
-                                        for col in 0..n {
-                                            let mut acc = 0u32;
-                                            for rr in 0..n {
-                                                acc += (u[rr].value() as u32) * (mk[rr * n + col].value() as u32);
-                                            }
-                                            row[col] = Fp::from_u32(acc);
+                                        for rr in 0..n {
+                                            axpy(&mut row, u[rr], &mk[rr * n..(rr + 1) * n]);
                                         }
                                         check_rows.push(row);
                                     }
@@ -1295,20 +1287,20 @@ fn main() {
     // ------------------------------------------------------------------------
     // ATTACK 3: Multi-Threaded Combinatorial Kernel Attack up to 24 Bits!
     // ------------------------------------------------------------------------
-    println!("\n[3] MULTI-THREADED COMBINATORIAL KERNEL ATTACK OVER F_251 (8-BIT -> 16-BIT -> 24-BIT!)");
+    println!("\n[3] MULTI-THREADED COMBINATORIAL KERNEL ATTACK OVER GF(2^8) (8-BIT -> 16-BIT -> 24-BIT!)");
     println!("------------------------------------------------------------------------------------------------------------------------");
     for &(label, o, n, k, r_e, max_t) in &[
-        ("Kern-8bit  (q=251, rE=1)", 4usize, 12usize,  8usize, 1usize,     5_000u64),
-        ("Kern-16bit (q=251, rE=2)", 4,      12,       8,      2,        600_000),
-        ("Kern-24bit (q=251, rE=3)", 5,      15,      10,      3,     80_000_000),
+        ("Kern-8bit  (q=256, rE=1)", 4usize, 12usize,  8usize, 1usize,     5_000u64),
+        ("Kern-16bit (q=256, rE=2)", 4,      12,       8,      2,        600_000),
+        ("Kern-24bit (q=256, rE=3)", 5,      15,      10,      3,     85_000_000),
     ] {
         let inst = gen_bivine_custom(o, n, k, r_e, label.as_bytes());
-        let expected = 251u64.pow(r_e as u32);
+        let expected = 256u64.pow(r_e as u32);
         let (trials, ok, ms) = mt_combinatorial_kernel_break(&inst, max_t, nthreads);
         assert!(ok, "Combinatorial kernel attack failed on {label}!");
         let rate_m = (trials as f64) / (ms / 1000.0) / 1e6;
         println!(
-            "  {:<26} | trials={trials:10} vs theory 251^{r_e}={expected:10} ({:4.2}x) | {:8.2} ms ({:5.2}M/s) | EXACT SECRET RECOVERED!",
+            "  {:<26} | trials={trials:10} vs theory 256^{r_e}={expected:10} ({:4.2}x) | {:8.2} ms ({:5.2}M/s) | EXACT SECRET RECOVERED!",
             label, trials as f64 / expected as f64, ms, rate_m
         );
     }
@@ -1330,11 +1322,11 @@ fn main() {
         ("Hybrid-KS n=2o+1 (8-bit)",  6usize, 13usize, 8usize,    10_000u64),
         ("Hybrid-KS n=2o+2 (16-bit)", 6,      14,      9,        600_000),
     ] {
-        let expected = 251u64.pow((n - 2 * o) as u32);
+        let expected = 256u64.pow((n - 2 * o) as u32);
         let (trials, ok, ms) = mt_hybrid_ks_eigenvector_break(o, n, k, max_t, nthreads);
         assert!(ok, "Hybrid KS failed on {label}!");
         println!(
-            "  {:<26} | o={o} n={n:2} v-o={} | trials={trials:8} vs theory 251^{}={expected:7} ({:4.2}x) | {:8.2} ms | FULL KEY (O_L & O_R) RECOVERED!",
+            "  {:<26} | o={o} n={n:2} v-o={} | trials={trials:8} vs theory 256^{}={expected:7} ({:4.2}x) | {:8.2} ms | FULL KEY (O_L & O_R) RECOVERED!",
             label, n - 2 * o, n - 2 * o, trials as f64 / expected as f64, ms
         );
     }

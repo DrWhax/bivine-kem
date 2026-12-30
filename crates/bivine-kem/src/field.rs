@@ -1,144 +1,127 @@
-//! Strongly-typed finite field F_251 arithmetic with constant-time operations.
+//! The finite field GF(2^8) = F_2\[x\] / (x^8 + x^4 + x^3 + x + 1) (`0x11B`, the AES polynomial),
+//! one byte per element.
 //!
-//! Q = 251 is the largest prime fitting in a single byte (`u8`).
-//! Every arithmetic operation is constant-time (no secret-dependent branches or
-//! lookup tables) and overflow-free.
+//! Every byte is an element, so decoding never fails and sampling is a plain XOF squeeze.
+//! Addition and subtraction are XOR, negation is the identity. Multiplication is a carry-less
+//! product computed with masked 32-bit integer multiplies (BearSSL's "holes" technique), followed
+//! by a fixed two-step reduction: no table, no branch and no 64-bit multiply, so it is constant
+//! time on every target with a hardware 32-bit multiply, including Cortex-M3 (single-cycle
+//! `MUL`). RISC-V cores without the M extension would turn each `*` into a call to the
+//! variable-time `__mulsi3` loop; there [`clmul8`] is eight masked shift-and-XOR steps instead.
+//! The vector kernels in `simd.rs` use register shuffles (`TBL`, `PSHUFB`) or `GF2P8MULB`.
 
 #[cfg(feature = "alloc")]
 use alloc::vec::Vec;
-use core::ops::{Add, AddAssign, Mul, Neg, Sub, SubAssign};
+use core::ops::{Add, AddAssign, Mul, MulAssign, Neg, Sub, SubAssign};
 
-pub const Q: u32 = 251;
-pub const Q_U8: u8 = 251;
-pub const Q_U64: u64 = 251;
+/// The reduction polynomial `x^8 + x^4 + x^3 + x + 1`.
+pub const POLY: u32 = 0x11B;
 
-/// Element of the prime field F_251, always reduced to `0..251`.
+/// Number of field elements.
+pub const ORDER: u32 = 256;
+
+/// Element of GF(2^8). Every `u8` is a valid element.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 #[repr(transparent)]
 pub struct Fp(u8);
+
+/// Carry-less product of two bytes (degree <= 14).
+///
+/// Each operand is split into four bit classes (`x & 0x11`, `x & 0x22`, `x & 0x44`, `x & 0x88`);
+/// the integer product of two classes has its bits only at positions of one class, and at most
+/// two bit pairs land on any position, so the carries go to positions of other classes, which
+/// the final masks drop. The 16 multiplies are 32-bit (`MUL` on Cortex-M3: one cycle,
+/// data-independent) and wrapping, so debug builds do not add an overflow check (a `UMULL` on
+/// 32-bit Arm, variable-time on Cortex-M3).
+#[cfg(not(all(any(target_arch = "riscv32", target_arch = "riscv64"), not(target_feature = "m"))))]
+#[inline]
+pub const fn clmul8(a: u8, b: u8) -> u16 {
+    let (a, b) = (a as u32, b as u32);
+    let (a0, a1, a2, a3) = (a & 0x11, a & 0x22, a & 0x44, a & 0x88);
+    let (b0, b1, b2, b3) = (b & 0x11, b & 0x22, b & 0x44, b & 0x88);
+    let z0 = a0.wrapping_mul(b0) ^ a1.wrapping_mul(b3) ^ a2.wrapping_mul(b2) ^ a3.wrapping_mul(b1);
+    let z1 = a0.wrapping_mul(b1) ^ a1.wrapping_mul(b0) ^ a2.wrapping_mul(b3) ^ a3.wrapping_mul(b2);
+    let z2 = a0.wrapping_mul(b2) ^ a1.wrapping_mul(b1) ^ a2.wrapping_mul(b0) ^ a3.wrapping_mul(b3);
+    let z3 = a0.wrapping_mul(b3) ^ a1.wrapping_mul(b2) ^ a2.wrapping_mul(b1) ^ a3.wrapping_mul(b0);
+    ((z0 & 0x1111) | (z1 & 0x2222) | (z2 & 0x4444) | (z3 & 0x8888)) as u16
+}
+
+/// Carry-less product of two bytes (degree <= 14), RISC-V without the M extension: eight masked
+/// shift-and-XOR steps. The masks go through `black_box`, so LLVM cannot turn `x & -(bit)` into
+/// a select, which RISC-V without Zicond would lower to a branch.
+#[cfg(all(any(target_arch = "riscv32", target_arch = "riscv64"), not(target_feature = "m")))]
+#[inline]
+pub const fn clmul8(a: u8, b: u8) -> u16 {
+    let (a, b) = (a as u32, b as u32);
+    let mut r = 0u32;
+    let mut i = 0;
+    while i < 8 {
+        let mask = core::hint::black_box(0u32.wrapping_sub((b >> i) & 1));
+        r ^= (a << i) & mask;
+        i += 1;
+    }
+    r as u16
+}
+
+/// Reduce a polynomial of degree <= 14 modulo `POLY`: two folds of the high byte
+/// (`x^8 = x^4 + x^3 + x + 1`), shifts and XORs only.
+#[inline]
+pub const fn reduce15(x: u16) -> u8 {
+    let x = x as u32;
+    let h = x >> 8;
+    let x = (x & 0xFF) ^ h ^ (h << 1) ^ (h << 3) ^ (h << 4);
+    let h = x >> 8;
+    ((x & 0xFF) ^ h ^ (h << 1) ^ (h << 3) ^ (h << 4)) as u8
+}
 
 impl Fp {
     pub const ZERO: Self = Self(0);
     pub const ONE: Self = Self(1);
 
-    /// Construct from a canonical representative `v < 251`.
-    #[inline]
-    pub fn from_canonical(v: u8) -> Option<Self> {
-        if v < Q_U8 {
-            Some(Self(v))
-        } else {
-            None
-        }
-    }
-
-    /// Construct from bits that are already a canonical value (used only by `ct::opaque`,
-    /// which returns the bits it was given).
+    /// The element with byte encoding `v` (every byte is canonical).
     #[inline(always)]
-    pub(crate) const fn from_canonical_unchecked(v: u8) -> Self {
+    pub const fn new(v: u8) -> Self {
         Self(v)
     }
 
-    /// Construct directly from a canonical `v < 251` (panics if `v >= 251`, in all build profiles).
-    #[inline]
-    pub const fn new_checked(v: u8) -> Self {
-        assert!(v < Q_U8, "Fp value out of range (>= 251)");
-        Self(v)
-    }
-
-    /// Reduce a `u32` modulo 251 in constant time. Exact for all `x: u32`.
-    ///
-    /// On 64-bit targets this is a 64-bit Barrett reduction (`Lean Theorem barrett_u32_exact`).
-    /// On 32-bit targets it uses [`Self::from_u32_fold16`], which needs only 32x32->32-bit
-    /// multiplies: a 64-bit product would compile to `UMULL`/`UMLAL`, whose latency on
-    /// Cortex-M3 depends on the operand values (early termination), leaking secret data.
-    #[inline]
-    pub const fn from_u32(x: u32) -> Self {
-        #[cfg(not(target_pointer_width = "64"))]
-        {
-            Self::from_u32_fold16(x)
-        }
-        #[cfg(target_pointer_width = "64")]
-        {
-            Self::from_u32_barrett64(x)
-        }
-    }
-
-    /// 32-bit-only constant-time reduction mod 251 (exact for all `x: u32`;
-    /// `Lean Theorem fold16_mod251_exact`). Uses `2^16 = 25 (mod 251)` to fold
-    /// `x -> 25*hi + lo` three times (`x < 2^32 -> <= 1_703_910 -> <= 66_160 -> <= 65_560`), then a
-    /// 16-bit Barrett step `q = (y * 261) >> 16` (`y * 261 < 2^25`) leaving `r` in `0..=501`, and
-    /// two branchless conditional subtractions. Every multiply is by a small constant with a
-    /// 32-bit result (`MUL`, single-cycle and data-independent on Cortex-M3).
-    #[inline]
-    pub const fn from_u32_fold16(x: u32) -> Self {
-        let y1 = (x >> 16) * 25 + (x & 0xFFFF);
-        let y2 = (y1 >> 16) * 25 + (y1 & 0xFFFF);
-        let y3 = (y2 >> 16) * 25 + (y2 & 0xFFFF);
-        let q = (y3 * 261) >> 16;
-        let r = y3 - q * 251;
-        let r1 = Self::csub_u32(r, 251);
-        let r2 = Self::csub_u32(r1, 251);
-        Self(r2 as u8)
-    }
-
-    /// 64-bit Barrett reduction mod 251 (exact for all `x: u32`; `Lean Theorem barrett_u32_exact`).
-    #[inline]
-    pub const fn from_u32_barrett64(x: u32) -> Self {
-        // 2^32 / 251 = 17111423.49003984 -> use 64-bit product with ceil(2^32/251) or floor
-        // Floor: m = floor(2^32 / 251) = 17111423.
-        // Wait: for x up to u32::MAX, q = ((x as u64) * 17111423) >> 32 satisfies
-        // floor(x/251) - 1 <= q <= floor(x/251), so r = x - q * 251 is in [0, 501].
-        let q = ((x as u64) * 17_111_423u64) >> 32;
-        let r = (x as u64) - q * Q_U64;
-        // At most two conditional subtractions of 251 (constant-time)
-        let r1 = Self::csub_u64(r, Q_U64);
-        let r2 = Self::csub_u64(r1, Q_U64);
-        Self(r2 as u8)
-    }
-
-    /// Reduce a `u64` modulo 251 in constant time.
-    /// Exact for all `x <= 2^56` (e.g., dot products of up to 2^40 terms of 250*250)
-    /// and folds high bits cleanly for full `u64`.
-    #[inline]
-    pub const fn from_u64(x: u64) -> Self {
-        // 2^32 mod 251 = 4_294_967_296 mod 251 = 123.
-        // Fold 64-bit x = hi * 2^32 + lo -> (hi_mod * 123 + lo_mod) mod 251.
-        let lo = (x & 0xFFFF_FFFF) as u32;
-        let hi = (x >> 32) as u32;
-        let lo_r = Self::from_u32(lo).0 as u32;
-        let hi_r = Self::from_u32(hi).0 as u32;
-        Self::from_u32(lo_r + hi_r * 123)
-    }
-
-    /// Constant-time subtraction: returns `a - b` if `a >= b`, else `a`.
-    #[inline]
-    const fn csub_u64(a: u64, b: u64) -> u64 {
-        let diff = a.wrapping_sub(b);
-        // If a < b, high bit of diff is 1 (since a, b < 2^63).
-        let borrow = diff >> 63;
-        let mask = 0u64.wrapping_sub(borrow);
-        diff.wrapping_add(b & mask)
-    }
-
-    /// Constant-time subtraction on `u32` (for small sums `< 2 * 251`).
-    #[inline]
-    const fn csub_u32(a: u32, b: u32) -> u32 {
-        let diff = a.wrapping_sub(b);
-        let borrow = diff >> 31;
-        let mask = 0u32.wrapping_sub(borrow);
-        diff.wrapping_add(b & mask)
-    }
-
-    #[inline]
+    #[inline(always)]
     pub const fn value(self) -> u8 {
         self.0
+    }
+
+    /// View a byte slice as field elements (every byte is an element; `Fp` is `repr(transparent)`).
+    #[inline(always)]
+    pub fn slice_from_bytes(b: &[u8]) -> &[Fp] {
+        // SAFETY: `Fp` is `repr(transparent)` over `u8` and every `u8` is a valid `Fp`.
+        unsafe { core::slice::from_raw_parts(b.as_ptr() as *const Fp, b.len()) }
+    }
+
+    /// Mutable view of a byte slice as field elements.
+    #[inline(always)]
+    pub fn slice_from_bytes_mut(b: &mut [u8]) -> &mut [Fp] {
+        // SAFETY: as in `slice_from_bytes`; both views have the same validity invariant.
+        unsafe { core::slice::from_raw_parts_mut(b.as_mut_ptr() as *mut Fp, b.len()) }
+    }
+
+    /// View field elements as their byte encodings.
+    #[inline(always)]
+    pub fn slice_as_bytes(x: &[Fp]) -> &[u8] {
+        // SAFETY: `Fp` is `repr(transparent)` over `u8`.
+        unsafe { core::slice::from_raw_parts(x.as_ptr() as *const u8, x.len()) }
+    }
+
+    /// Mutable view of field elements as bytes (every byte written back is a valid element).
+    #[inline(always)]
+    pub fn slice_as_bytes_mut(x: &mut [Fp]) -> &mut [u8] {
+        // SAFETY: `Fp` is `repr(transparent)` over `u8` and every `u8` is a valid `Fp`.
+        unsafe { core::slice::from_raw_parts_mut(x.as_mut_ptr() as *mut u8, x.len()) }
     }
 
     /// Constant-time check for zero: returns `0xFF` if zero, `0x00` if nonzero.
     #[inline]
     pub const fn ct_is_zero_mask(self) -> u8 {
         let v = self.0 as u16;
-        // (v - 1) >> 8 is 0xFF when v == 0, and 0x00 when 1 <= v <= 250
+        // (v - 1) >> 8 is 0xFF when v == 0, and 0x00 when 1 <= v <= 255
         (v.wrapping_sub(1) >> 8) as u8
     }
 
@@ -154,63 +137,55 @@ impl Fp {
         Self((a.0 & mask) | (b.0 & !mask))
     }
 
-    /// Constant-time multiplicative inverse in F_251 via Fermat's Little Theorem:
-    /// `self^249 mod 251`. Returns `Fp::ZERO` if `self == 0`.
-    /// 249 = 0b1111_1001 -> short fixed addition chain (10 multiplications, zero branches).
+    /// Constant-time multiplicative inverse `self^254` (fixed square-and-multiply chain,
+    /// 13 multiplications, no branch). Returns `Fp::ZERO` for `Fp::ZERO`.
     #[inline]
     pub const fn inv(self) -> Self {
-        let x1 = self;
-        let x2 = x1.mul_const(x1); // 2
-        let x3 = x2.mul_const(x1); // 3
-        let x6 = x3.mul_const(x3); // 6
-        let x7 = x6.mul_const(x1); // 7
-        let x14 = x7.mul_const(x7); // 14
-        let x15 = x14.mul_const(x1); // 15
-        let x30 = x15.mul_const(x15); // 30
-        let x31 = x30.mul_const(x1); // 31
-        let x62 = x31.mul_const(x31); // 62
-        let x124 = x62.mul_const(x62); // 124
-        let x248 = x124.mul_const(x124); // 248
-        x248.mul_const(x1) // 249
+        // 254 = 2 + 4 + ... + 128
+        let mut sq = self.mul_const(self); // x^2
+        let mut acc = sq;
+        let mut i = 0;
+        while i < 6 {
+            sq = sq.mul_const(sq);
+            acc = acc.mul_const(sq);
+            i += 1;
+        }
+        acc
     }
 
-    #[inline]
+    #[inline(always)]
     pub const fn add_const(self, rhs: Self) -> Self {
-        let s = (self.0 as u32) + (rhs.0 as u32);
-        Self(Self::csub_u32(s, Q) as u8)
+        Self(self.0 ^ rhs.0)
     }
 
-    #[inline]
+    #[inline(always)]
     pub const fn sub_const(self, rhs: Self) -> Self {
-        let s = (self.0 as u32) + Q - (rhs.0 as u32);
-        Self(Self::csub_u32(s, Q) as u8)
+        Self(self.0 ^ rhs.0)
     }
 
-    #[inline]
+    /// Characteristic 2: `-x == x`.
+    #[inline(always)]
     pub const fn neg_const(self) -> Self {
-        let raw = Q_U8 - self.0;
-        // If self == 0, raw == 251 -> map to 0 in constant time
-        let mask = self.ct_is_nonzero_mask();
-        Self(raw & mask)
+        self
     }
 
+    /// Constant-time product (see [`clmul8`] and [`reduce15`]).
     #[inline]
     pub const fn mul_const(self, rhs: Self) -> Self {
-        let p = (self.0 as u32) * (rhs.0 as u32);
-        Self::from_u32(p)
+        Self(reduce15(clmul8(self.0, rhs.0)))
     }
 }
 
 impl Add for Fp {
     type Output = Self;
-    #[inline]
+    #[inline(always)]
     fn add(self, rhs: Self) -> Self {
         self.add_const(rhs)
     }
 }
 
 impl AddAssign for Fp {
-    #[inline]
+    #[inline(always)]
     fn add_assign(&mut self, rhs: Self) {
         *self = self.add_const(rhs);
     }
@@ -218,14 +193,14 @@ impl AddAssign for Fp {
 
 impl Sub for Fp {
     type Output = Self;
-    #[inline]
+    #[inline(always)]
     fn sub(self, rhs: Self) -> Self {
         self.sub_const(rhs)
     }
 }
 
 impl SubAssign for Fp {
-    #[inline]
+    #[inline(always)]
     fn sub_assign(&mut self, rhs: Self) {
         *self = self.sub_const(rhs);
     }
@@ -233,9 +208,9 @@ impl SubAssign for Fp {
 
 impl Neg for Fp {
     type Output = Self;
-    #[inline]
+    #[inline(always)]
     fn neg(self) -> Self {
-        self.neg_const()
+        self
     }
 }
 
@@ -244,6 +219,13 @@ impl Mul for Fp {
     #[inline]
     fn mul(self, rhs: Self) -> Self {
         self.mul_const(rhs)
+    }
+}
+
+impl MulAssign for Fp {
+    #[inline]
+    fn mul_assign(&mut self, rhs: Self) {
+        *self = self.mul_const(rhs);
     }
 }
 
@@ -282,58 +264,24 @@ pub fn ct_select_32(if_true: &[u8; 32], if_false: &[u8; 32], cond: bool) -> [u8;
     ct_select_32_mask(if_true, if_false, mask)
 }
 
-/// Constant-time unbiased mapping of a uniform `u64` into `F_251 \ {0} = {1..=250}`.
-/// Computes `(x mod 250) + 1` in constant time without hardware division
-/// (total variation distance < 250 / 2^64 < 2^{-56}).
+/// Constant-time mapping of a uniform `u64` to a uniform nonzero element:
+/// `(x mod 255) + 1` without division (total variation distance < 255 / 2^64 < 2^-56).
+/// Since `256 = 1 (mod 255)`, `x mod 255` is the byte sum of `x` folded twice.
 #[inline]
 pub const fn ct_nonzero_fp_from_u64(x: u64) -> Fp {
-    // 2^32 mod 250 = 4_294_967_296 mod 250 = 46.
-    // Barrett mod 250 for u32: floor(2^32 / 250) = 17_179_869.
-    let lo = (x & 0xFFFF_FFFF) as u32;
-    let hi = (x >> 32) as u32;
-    let lo_r = ct_mod250_u32(lo);
-    let hi_r = ct_mod250_u32(hi);
-    let r = ct_mod250_u32(lo_r + hi_r * 46);
-    Fp::new_checked((r as u8) + 1)
-}
-
-#[inline]
-const fn ct_mod250_u32(x: u32) -> u32 {
-    #[cfg(not(target_pointer_width = "64"))]
-    {
-        ct_mod250_u32_fold16(x)
+    let mut s = 0u32;
+    let mut i = 0;
+    while i < 8 {
+        s += ((x >> (8 * i)) & 0xFF) as u32; // <= 2040
+        i += 1;
     }
-    #[cfg(target_pointer_width = "64")]
-    {
-        ct_mod250_u32_barrett64(x)
-    }
-}
-
-/// 32-bit-only constant-time reduction mod 250 (exact for all `x: u32`;
-/// `Lean Theorem fold16_mod250_exact`), using `2^16 = 36 (mod 250)`:
-/// `x -> 36*hi + lo` three times (`< 2_424_796 -> < 66_832 -> < 65_572`), then
-/// `q = (y * 262) >> 16` (`y * 262 < 2^25`) leaving `r` in `0..=499`, and two conditional
-/// subtractions. No 64-bit multiply (see `Fp::from_u32`).
-#[cfg_attr(target_pointer_width = "64", allow(dead_code))]
-#[inline]
-pub(crate) const fn ct_mod250_u32_fold16(x: u32) -> u32 {
-    let y1 = (x >> 16) * 36 + (x & 0xFFFF);
-    let y2 = (y1 >> 16) * 36 + (y1 & 0xFFFF);
-    let y3 = (y2 >> 16) * 36 + (y2 & 0xFFFF);
-    let q = (y3 * 262) >> 16;
-    let r = y3 - q * 250;
-    let r1 = Fp::csub_u32(r, 250);
-    Fp::csub_u32(r1, 250)
-}
-
-#[cfg_attr(not(target_pointer_width = "64"), allow(dead_code))]
-#[inline]
-pub(crate) const fn ct_mod250_u32_barrett64(x: u32) -> u32 {
-    let q = ((x as u64) * 17_179_869u64) >> 32;
-    let r = (x as u64) - q * 250u64;
-    let r1 = Fp::csub_u64(r, 250u64);
-    let r2 = Fp::csub_u64(r1, 250u64);
-    r2 as u32
+    let s = (s & 0xFF) + (s >> 8); // <= 262
+    let s = (s & 0xFF) + (s >> 8); // <= 255
+    // map 255 to 0 (constant time)
+    let d = s.wrapping_sub(255);
+    let keep = 0u32.wrapping_sub(d >> 31); // all ones iff s < 255
+    let r = (s & keep) | (d & !keep);
+    Fp::new((r as u8) + 1)
 }
 
 /// Securely zeroize a slice of bytes using volatile writes + compiler fence.
@@ -487,105 +435,79 @@ impl Drop for SharedSecret {
 mod tests {
     use super::*;
 
+    /// Shift-and-add reference with branches (tests only).
+    fn mul_ref(mut a: u8, mut b: u8) -> u8 {
+        let mut p = 0u8;
+        while b != 0 {
+            if b & 1 != 0 {
+                p ^= a;
+            }
+            let hi = a & 0x80;
+            a <<= 1;
+            if hi != 0 {
+                a ^= 0x1B;
+            }
+            b >>= 1;
+        }
+        p
+    }
+
     #[test]
     fn test_exhaustive_field_axioms() {
         assert_eq!(Fp::ZERO.inv(), Fp::ZERO);
-        for a in 0..Q_U8 {
-            let fa = Fp::new_checked(a);
+        for a in 0..=255u8 {
+            let fa = Fp::new(a);
             assert_eq!((fa + (-fa)).value(), 0);
+            assert_eq!(fa * Fp::ONE, fa);
             if a != 0 {
-                let inv = fa.inv();
-                assert_eq!((fa * inv).value(), 1, "inv failed for {a}");
+                assert_eq!((fa * fa.inv()).value(), 1, "inv failed for {a}");
             }
-            for b in 0..Q_U8 {
-                let fb = Fp::new_checked(b);
-                assert_eq!((fa + fb).value(), ((a as u32 + b as u32) % Q) as u8);
-                assert_eq!((fa - fb).value(), ((a as u32 + Q - b as u32) % Q) as u8);
-                assert_eq!((fa * fb).value(), ((a as u32 * b as u32) % Q) as u8);
+            for b in 0..=255u8 {
+                let fb = Fp::new(b);
+                assert_eq!((fa + fb).value(), a ^ b);
+                assert_eq!((fa - fb).value(), a ^ b);
+                assert_eq!((fa * fb).value(), mul_ref(a, b), "mul {a} {b}");
             }
+        }
+        // AES test value: {57} * {83} = {c1} (FIPS 197, Section 4.2)
+        assert_eq!((Fp::new(0x57) * Fp::new(0x83)).value(), 0xC1);
+    }
+
+    #[test]
+    fn test_clmul_and_reduce() {
+        for a in 0..=255u8 {
+            for b in 0..=255u8 {
+                let mut r = 0u16;
+                for i in 0..8 {
+                    if (b >> i) & 1 == 1 {
+                        r ^= (a as u16) << i;
+                    }
+                }
+                assert_eq!(clmul8(a, b), r);
+            }
+        }
+        for x in 0..(1u32 << 15) {
+            let mut y = x;
+            for i in (8..15).rev() {
+                if (y >> i) & 1 == 1 {
+                    y ^= POLY << (i - 8);
+                }
+            }
+            assert_eq!(reduce15(x as u16) as u32, y);
         }
     }
 
     #[test]
-    fn test_barrett_edge_cases() {
-        for x in [
-            0u32,
-            1,
-            250,
-            251,
-            252,
-            501,
-            502,
-            62500,
-            1_000_000,
-            u32::MAX - 1,
-            u32::MAX,
-        ] {
-            assert_eq!(Fp::from_u32(x).value(), (x % Q) as u8);
-        }
-        for x in [
-            0u64,
-            250,
-            251,
-            1u64 << 32,
-            (1u64 << 32) - 1,
-            1u64 << 48,
-            u64::MAX - 250,
-            u64::MAX,
-        ] {
-            assert_eq!(Fp::from_u64(x).value(), (x % Q_U64) as u8);
-            assert_eq!(ct_nonzero_fp_from_u64(x).value(), ((x % 250) + 1) as u8);
-        }
-    }
-}
-
-#[cfg(test)]
-mod fold16_tests {
-    use super::*;
-
-    fn check(x: u32) {
-        assert_eq!(Fp::from_u32_fold16(x).value() as u32, x % 251, "fold16 mod 251 at {x}");
-        assert_eq!(Fp::from_u32_barrett64(x).value() as u32, x % 251, "barrett64 mod 251 at {x}");
-        assert_eq!(ct_mod250_u32_fold16(x), x % 250, "fold16 mod 250 at {x}");
-        assert_eq!(ct_mod250_u32_barrett64(x), x % 250, "barrett64 mod 250 at {x}");
-    }
-
-    /// Edge cases around every fold/Barrett boundary plus 2^20 pseudo-random inputs.
-    #[test]
-    fn test_32bit_only_reductions_match_modulo() {
-        let edges = [0u32, 1, 249, 250, 251, 252, 500, 501, 502, 65_535, 65_536, 65_560, 65_561,
-            66_160, 66_161, 1_703_909, 1_703_910, 1_703_911, u32::MAX - 1, u32::MAX];
-        for &x in &edges {
-            check(x);
-        }
-        for k in 0..32 {
-            let p = 1u32 << k;
-            for x in [p.wrapping_sub(1), p, p.wrapping_add(1)] {
-                check(x);
-            }
+    fn test_nonzero_sampler() {
+        for x in [0u64, 1, 254, 255, 256, 0xFF, 0xFFFF, 1 << 32, u64::MAX, u64::MAX - 1, 0x0123_4567_89AB_CDEF] {
+            assert_eq!(ct_nonzero_fp_from_u64(x).value() as u64, (x % 255) + 1, "x = {x:#x}");
         }
         let mut st = 0x9E37_79B9_7F4A_7C15u64;
-        for _ in 0..(1 << 20) {
+        for _ in 0..(1 << 16) {
             st ^= st << 13;
             st ^= st >> 7;
             st ^= st << 17;
-            check(st as u32);
-            check((st >> 32) as u32);
-        }
-    }
-
-    /// Exhaustive over all 2^32 inputs (~10-30 s in release): `cargo test --release -- --ignored`.
-    #[test]
-    #[ignore]
-    fn test_32bit_only_reductions_exhaustive() {
-        let mut x: u32 = 0;
-        loop {
-            assert_eq!(Fp::from_u32_fold16(x).value() as u32, x % 251);
-            assert_eq!(ct_mod250_u32_fold16(x), x % 250);
-            if x == u32::MAX {
-                break;
-            }
-            x += 1;
+            assert_eq!(ct_nonzero_fp_from_u64(st).value() as u64, (st % 255) + 1);
         }
     }
 }

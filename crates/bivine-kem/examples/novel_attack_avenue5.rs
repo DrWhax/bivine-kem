@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use bivine_kem::field::Fp;
 use bivine_kem::params::Params;
-use bivine_kem::simd::ct_row_elim;
+use bivine_kem::simd::{axpy, ct_row_elim, dot_fp};
 use bivine_kem::xof::Shake256;
 
 fn combinations(n: usize, k: usize) -> Vec<Vec<usize>> {
@@ -41,7 +41,7 @@ fn find_subset_idx(sorted: &[Vec<usize>], target: &[usize]) -> usize {
     sorted.binary_search_by(|s| s.as_slice().cmp(target)).unwrap()
 }
 
-/// Fast NEON row-echelon rank + nullity computation over F_251.
+/// Fast NEON row-echelon rank + nullity computation over GF(2^8).
 fn neon_rank_nullity(mat: &mut [Fp], nrows: usize, ncols: usize) -> (usize, usize) {
     let mut rank = 0usize;
     for col in 0..ncols {
@@ -57,7 +57,7 @@ fn neon_rank_nullity(mat: &mut [Fp], nrows: usize, ncols: usize) -> (usize, usiz
         }
         let inv_p = mat[rank * ncols + col].inv();
         for j in col..ncols {
-            mat[rank * ncols + j] = mat[rank * ncols + j] * inv_p;
+            mat[rank * ncols + j] *= inv_p;
         }
         let (top, bottom) = mat.split_at_mut((rank + 1) * ncols);
         let piv_slice = &top[rank * ncols + col..(rank + 1) * ncols];
@@ -86,37 +86,32 @@ fn gen_bivine(o: usize, n: usize, k: usize, r_e: usize, tag: &[u8]) -> Inst {
 
     let mut sl = vec![Fp::ZERO; v * o];
     let mut sr = vec![Fp::ZERO; v * o];
-    xof.squeeze_fp_public(&mut sl);
-    xof.squeeze_fp_public(&mut sr);
+    xof.squeeze_fp(&mut sl);
+    xof.squeeze_fp(&mut sr);
 
     let mut ms = Vec::with_capacity(k);
     for _ in 0..k {
         let mut l = vec![Fp::ZERO; v * v];
         let mut p = vec![Fp::ZERO; v * o];
         let mut q = vec![Fp::ZERO; o * v];
-        xof.squeeze_fp_public(&mut l);
-        xof.squeeze_fp_public(&mut p);
-        xof.squeeze_fp_public(&mut q);
+        xof.squeeze_fp(&mut l);
+        xof.squeeze_fp(&mut p);
+        xof.squeeze_fp(&mut q);
 
-        let mut tmp = vec![Fp::ZERO; o * v];
+        // tmp = S_L^T L + Q (o x v)
+        let mut tmp = q.clone();
         for i in 0..o {
-            for j in 0..v {
-                let mut acc = q[i * v + j].value() as u32;
-                for t in 0..v {
-                    acc += (sl[t * o + i].value() as u32) * (l[t * v + j].value() as u32);
-                }
-                tmp[i * v + j] = Fp::from_u32(acc);
+            for t in 0..v {
+                axpy(&mut tmp[i * v..(i + 1) * v], sl[t * o + i], &l[t * v..(t + 1) * v]);
             }
         }
+        // R = tmp S_R + S_L^T P (o x o; characteristic 2, so O_L^T M O_R = 2R = 0 needs no sign)
         let mut r_blk = vec![Fp::ZERO; o * o];
         for i in 0..o {
-            for j in 0..o {
-                let mut acc = 0u32;
-                for t in 0..v {
-                    acc += (tmp[i * v + t].value() as u32) * (sr[t * o + j].value() as u32);
-                    acc += (sl[t * o + i].value() as u32) * (p[t * o + j].value() as u32);
-                }
-                r_blk[i * o + j] = -Fp::from_u32(acc);
+            let row = &mut r_blk[i * o..(i + 1) * o];
+            for t in 0..v {
+                axpy(row, tmp[i * v + t], &sr[t * o..(t + 1) * o]);
+                axpy(row, sl[t * o + i], &p[t * o..(t + 1) * o]);
             }
         }
         let mut m = vec![Fp::ZERO; n * n];
@@ -132,23 +127,20 @@ fn gen_bivine(o: usize, n: usize, k: usize, r_e: usize, tag: &[u8]) -> Inst {
     }
 
     let mut r_sec = vec![Fp::ZERO; k];
-    xof.squeeze_fp_public(&mut r_sec);
+    xof.squeeze_fp(&mut r_sec);
     let mut u = vec![Fp::ZERO; n * r_e];
     let mut vm = vec![Fp::ZERO; n * r_e];
-    xof.squeeze_fp_public(&mut u);
-    xof.squeeze_fp_public(&mut vm);
+    xof.squeeze_fp(&mut u);
+    xof.squeeze_fp(&mut vm);
 
+    // C = sum_idx r_idx M_idx + U V^T
     let mut c = vec![Fp::ZERO; n * n];
+    for idx in 0..k {
+        axpy(&mut c, r_sec[idx], &ms[idx]);
+    }
     for r in 0..n {
         for col in 0..n {
-            let mut acc = 0u32;
-            for t in 0..r_e {
-                acc += (u[r * r_e + t].value() as u32) * (vm[col * r_e + t].value() as u32);
-            }
-            for idx in 0..k {
-                acc += (r_sec[idx].value() as u32) * (ms[idx][r * n + col].value() as u32);
-            }
-            c[r * n + col] = Fp::from_u32(acc);
+            c[r * n + col] += dot_fp(&u[r * r_e..(r + 1) * r_e], &vm[col * r_e..(col + 1) * r_e]);
         }
     }
     Inst { ms, c }
@@ -157,6 +149,7 @@ fn gen_bivine(o: usize, n: usize, k: usize, r_e: usize, tag: &[u8]) -> Inst {
 /// Generate all quadratic Grassmannian Plucker relations on `Gr(r, n')`:
 /// For each `(r-1)`-subset `A` and `(r+1)`-subset `B` with `|B \ A| >= 3`:
 ///   sum_{p=0}^{r} (-1)^p * sign(insert B[p] into A) * c_{sorted(A U {B[p]})} * c_{B \ {B[p]}} = 0
+/// The relations are defined over Z, so they hold over GF(2^8), where every sign is +1.
 fn plucker_relations(n_prime: usize, r: usize, minors: &[Vec<usize>]) -> Vec<Vec<(usize, usize, bool)>> {
     let a_subs = combinations(n_prime, r - 1);
     let b_subs = combinations(n_prime, r + 1);
@@ -220,6 +213,8 @@ fn test_plucker_bidegree_12(o: usize, n: usize, k: usize, r_e: usize, np: usize,
     let num_c = minors.len();
     let n_sub = subsets.len();
 
+    // (column, minor, sign of (-1)^p) per subset; in characteristic 2 every sign is +1 and
+    // negation is the identity, so the signed terms below are plain sums.
     let sub_maps: Vec<Vec<(usize, usize, bool)>> = subsets
         .iter()
         .map(|j_sub| {

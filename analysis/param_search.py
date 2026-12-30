@@ -19,7 +19,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from security_estimator import (double_kkm_support_minors_cost, support_minors_cost,
     row_annihilator_cost, wedge_schur_cost, kernel_attack_cost, kipnis_shamir_cost)
-Q = 251
+Q = 256  # GF(2^8); v3.0 used 251 and found the same sets
 L2Q = math.log2(Q)
 def dfr_log2(o, rE):  # dual-branch bound, as in paper 3.2
     g = o - rE

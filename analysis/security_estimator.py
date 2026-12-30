@@ -418,10 +418,10 @@ def rule_floor(ps: ParamSet, kkm_cons: float, ann_kkm: float, other_q: float) ->
 
 def main():
     params = [
-        ParamSet("BiVine-Toy (TEST ONLY)", 0, 251, 10, 30, 20, 6, "bipartite"),
-        ParamSet("BiVine-KEM-128", 1, 251, 52, 156, 101, 40, "bipartite"),
-        ParamSet("BiVine-KEM-192", 3, 251, 76, 228, 152, 60, "bipartite"),
-        ParamSet("BiVine-KEM-256", 5, 251, 102, 306, 202, 82, "bipartite"),
+        ParamSet("BiVine-Toy (TEST ONLY)", 0, 256, 10, 30, 20, 6, "bipartite"),
+        ParamSet("BiVine-KEM-128", 1, 256, 52, 156, 101, 40, "bipartite"),
+        ParamSet("BiVine-KEM-192", 3, 256, 76, 228, 152, 60, "bipartite"),
+        ParamSet("BiVine-KEM-256", 5, 256, 102, 306, 202, 82, "bipartite"),
         # Comparison against textbook alternating UOV with K=o
         ParamSet("AltOV-KEM-128 (comparison)", 1, 256, 96, 288, 96, 76, "alternating"),
     ]

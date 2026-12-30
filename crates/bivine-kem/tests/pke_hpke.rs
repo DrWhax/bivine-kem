@@ -181,10 +181,11 @@ fn tampering_and_wrong_key_are_rejected() {
         )
         .is_none()
     );
-    // A non-canonical field byte in enc is refused at parse time.
+    // Every byte of enc is a field element: a changed byte parses, and decryption fails.
     let mut bad = bytes.clone();
-    bad[3] = 0xFB;
-    assert!(PkeCiphertext::from_bytes(params, &bad).is_none());
+    bad[3] ^= 0xFB;
+    let parsed = PkeCiphertext::from_bytes(params, &bad).expect("every byte is a field element");
+    assert!(decrypt(&sk, &parsed, aad).is_none());
     // Wrong parameter set: the lengths no longer line up with a valid ciphertext.
     let other = PkeCiphertext::from_bytes(Params::BIVINE_128, &bytes);
     assert!(other.is_none());

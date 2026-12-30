@@ -21,8 +21,8 @@
 //! 98 masked key-integrity (share-MAC) bypass.
 
 use bivine_kem::baremetal::{
-    decaps_baremetal, decaps_scratch_fp_len, decaps_scratch_u32_len, decaps_scratch_u8_len,
-    expand_sk_baremetal, keygen_scratch_fp_len, keygen_scratch_u32_len,
+    decaps_baremetal, decaps_scratch_fp_len, decaps_scratch_u8_len, expand_sk_baremetal,
+    keygen_scratch_fp_len,
 };
 use bivine_kem::field::{Fp, SharedSecret};
 use bivine_kem::kem::{
@@ -85,15 +85,11 @@ fn baremetal_decaps(sk: &SecretKey, ct_bytes: &[u8]) -> Result<SharedSecret, ()>
     const KFP: usize = keygen_scratch_fp_len(P);
     const DFP: usize = decaps_scratch_fp_len(P);
     const FP: usize = if KFP > DFP { KFP } else { DFP };
-    const KU: usize = keygen_scratch_u32_len(P);
-    const DU: usize = decaps_scratch_u32_len(P);
-    const U32: usize = if KU > DU { KU } else { DU };
     let mut esk = [0u8; ESK];
     let mut fp = [Fp::ZERO; FP];
-    let mut u32s = [0u32; U32];
     let mut u8s = [0u8; decaps_scratch_u8_len(P)];
-    let vsk = expand_sk_baremetal(P, &sk.to_bytes(), &mut esk, &mut fp, &mut u32s).map_err(|_| ())?;
-    decaps_baremetal(P, &esk, &vsk, ct_bytes, &mut fp, &mut u32s, &mut u8s).map_err(|_| ())
+    let vsk = expand_sk_baremetal(P, &sk.to_bytes(), &mut esk, &mut fp).map_err(|_| ())?;
+    decaps_baremetal(P, &esk, &vsk, ct_bytes, &mut fp, &mut u8s).map_err(|_| ())
 }
 
 #[inline(never)]

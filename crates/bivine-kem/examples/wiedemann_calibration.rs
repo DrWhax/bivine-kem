@@ -1,12 +1,12 @@
 //! Multi-Threaded Sparse Wiedemann Solver & Tier-1 / Tier-2 Challenge Ladder Calibration.
 //!
-//! Empirically solves & calibrates Support-Minors over F_251 using real CSR sparse matrix-vector
+//! Empirically solves & calibrates Support-Minors over GF(2^8) using real CSR sparse matrix-vector
 //! products (`SpMV`) + Berlekamp–Massey (`Sparse Wiedemann`, O(nnz * M)) instead of O(M^3) dense GE:
 //!   1. **Tier 1 (`BiVine-Chal-31`, 30.6 bits PQ: o=10, n=30, K=20, rE=6, n'=11):**
 //!      Constructs the exact 9,900 x 9,702 sparse Support-Minors b=1 matrix (only ~1.45M
 //!      nonzeros = 5.8 MB in CSR vs. 96 MB dense!), runs real multi-threaded Sparse Wiedemann
 //!      from `(pk, ct)` alone, recovers the EXACT 256-bit shared secret `ss`, and verifies it
-//!      against the published challenge commitment `97c98da5...` in `challenges/manifest.txt`!
+//!      against the published challenge commitment `9d6df23c...` in `challenges/manifest.txt`!
 //!   2. **Tier 2 (`BiVine-Chal-37`, 37.0 bits PQ: o=12, n=36, K=24, rE=8, n'=14):**
 //!      Constructs the exact 72,072 x 75,075 (with 1 variable fixed -> 72,072 x 72,072 square!)
 //!      sparse Support-Minors b=1 matrix (~15.6M nonzeros = 62 MB CSR vs. 5.2 GB dense!),
@@ -22,11 +22,36 @@ use std::time::Instant;
 use bivine_kem::field::Fp;
 use bivine_kem::kem::{encaps_deterministic, expand_public_blocks, keygen_deterministic};
 use bivine_kem::params::Params;
+use bivine_kem::simd::{axpy, dot_fp};
 use bivine_kem::xof::{shake256_32, shake256_96};
 
-const Q: u32 = 251;
+/// Full 256 x 256 GF(2^8) product table, `tab[(a << 8) | b] = a * b` (64 KB), built once
+/// from `Fp` multiplication. A data-dependent lookup: fine for this public-data attack code,
+/// never for secret data.
+fn gf_mul_table() -> &'static [u8] {
+    static TAB: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    TAB.get_or_init(|| {
+        let mut t = vec![0u8; 1 << 16];
+        for a in 0..=255u8 {
+            for b in 0..=255u8 {
+                t[((a as usize) << 8) | b as usize] = (Fp::new(a) * Fp::new(b)).value();
+            }
+        }
+        t
+    })
+}
 
-/// Compact CSR sparse matrix over F_251 (4 bytes/nonzero: 24-bit col + 8-bit val!).
+/// Uniform nonzero byte (rejection of 0 on the top byte of `next()`).
+fn nonzero_u8(next: &mut impl FnMut() -> u64) -> u8 {
+    loop {
+        let b = (next() >> 56) as u8;
+        if b != 0 {
+            return b;
+        }
+    }
+}
+
+/// Compact CSR sparse matrix over GF(2^8) (4 bytes/nonzero: 24-bit col + 8-bit val!).
 struct CsrMatrix {
     nrows: usize,
     ncols: usize,
@@ -41,47 +66,40 @@ impl CsrMatrix {
         self.entries.len()
     }
 
-    /// Parallel SpMV `out = D * A * x (mod 251)` across `nthreads` CPU cores.
+    /// Parallel SpMV `out = D * A * x` over GF(2^8) across `nthreads` CPU cores: XOR-accumulated
+    /// products from the 64 KB table, then the diagonal scaling.
     fn spmv_parallel(&self, x: &[u8], out: &mut [u8], nthreads: usize) {
         let nrows = self.nrows;
         let row_ptr = &self.row_ptr;
         let entries = &self.entries;
         let diag = &self.diag;
+        let tab = gf_mul_table();
+
+        let row = |r: usize| -> u8 {
+            let mut acc = 0u8;
+            for &e in &entries[row_ptr[r]..row_ptr[r + 1]] {
+                let col = (e >> 8) as usize;
+                acc ^= tab[(((e & 0xFF) as usize) << 8) | x[col] as usize];
+            }
+            tab[((diag[r] as usize) << 8) | acc as usize]
+        };
 
         if nthreads > 1 && nrows >= 1024 {
             let chunk = nrows.div_ceil(nthreads);
+            let row = &row;
             thread::scope(|s| {
                 for (t_idx, out_chunk) in out.chunks_mut(chunk).enumerate() {
                     let r_start = t_idx * chunk;
-                    let r_end = r_start + out_chunk.len();
                     s.spawn(move || {
-                        for r in r_start..r_end {
-                            let mut acc = 0u32;
-                            let start = row_ptr[r];
-                            let end = row_ptr[r + 1];
-                            for &e in &entries[start..end] {
-                                let col = (e >> 8) as usize;
-                                let val = e & 0xFF;
-                                acc += val * (x[col] as u32);
-                            }
-                            let red = Fp::from_u32(acc).value() as u32;
-                            out_chunk[r - r_start] = Fp::from_u32(red * (diag[r] as u32)).value();
+                        for (j, o) in out_chunk.iter_mut().enumerate() {
+                            *o = row(r_start + j);
                         }
                     });
                 }
             });
         } else {
-            for r in 0..nrows {
-                let mut acc = 0u32;
-                let start = row_ptr[r];
-                let end = row_ptr[r + 1];
-                for &e in &entries[start..end] {
-                    let col = (e >> 8) as usize;
-                    let val = e & 0xFF;
-                    acc += val * (x[col] as u32);
-                }
-                let red = Fp::from_u32(acc).value() as u32;
-                out[r] = Fp::from_u32(red * (diag[r] as u32)).value();
+            for (r, o) in out[..nrows].iter_mut().enumerate() {
+                *o = row(r);
             }
         }
     }
@@ -156,6 +174,9 @@ fn build_sm_b1_csr(
         })
         .collect();
 
+    // The Laplace signs (-1)^p in `sub_maps` are all +1 in characteristic 2 (negation is the
+    // identity); they are kept for the general form.
+
     // Deterministic PRNG for row selection & diagonal scaling D
     let mut rng = seed ^ 0x9E37_79B9_7F4A_7C15u64;
     let mut next_u64 = || -> u64 {
@@ -203,7 +224,7 @@ fn build_sm_b1_csr(
             entries.push(((c as u32) << 8) | (v.value() as u32));
         }
         row_ptr.push(entries.len());
-        diag.push(((next_u64() % 250) + 1) as u8);
+        diag.push(nonzero_u8(&mut next_u64));
     }
     // If total_rows == ncols - 1, pad 1 zero row so matrix is square ncols x ncols
     while row_ptr.len() <= ncols {
@@ -224,7 +245,7 @@ fn build_sm_b1_csr(
     )
 }
 
-/// Exact Berlekamp–Massey over F_251 returning minimal connection poly `C(z)`.
+/// Exact Berlekamp–Massey over GF(2^8) returning minimal connection poly `C(z)`.
 fn berlekamp_massey(seq: &[u8]) -> Vec<u8> {
     let mut c = vec![1u8];
     let mut b = vec![1u8];
@@ -233,11 +254,10 @@ fn berlekamp_massey(seq: &[u8]) -> Vec<u8> {
     let mut b_val = Fp::ONE;
 
     for n in 0..seq.len() {
-        let mut d = seq[n] as u32;
+        let mut d_fp = Fp::new(seq[n]);
         for i in 1..=l {
-            d += (c[i] as u32) * (seq[n - i] as u32);
+            d_fp += Fp::new(c[i]) * Fp::new(seq[n - i]);
         }
-        let d_fp = Fp::from_u32(d);
         if d_fp == Fp::ZERO {
             m += 1;
         } else {
@@ -247,8 +267,8 @@ fn berlekamp_massey(seq: &[u8]) -> Vec<u8> {
                 c.resize(b.len() + m, 0);
             }
             for i in 0..b.len() {
-                let cur = Fp::new_checked(c[i + m]);
-                let sub = coef * Fp::new_checked(b[i]);
+                let cur = Fp::new(c[i + m]);
+                let sub = coef * Fp::new(b[i]);
                 c[i + m] = (cur - sub).value();
             }
             if 2 * l <= n {
@@ -296,13 +316,13 @@ fn hex_encode(bytes: &[u8]) -> String {
 
 /// Reusable multi-threaded Sparse Wiedemann kernel finder on a square singular `CsrMatrix`.
 /// Retries fresh random `(u, w)` projections if `u`/`w` happens to annihilate the 0-eigenvalue
-/// (prob ~2/251 over F_251). Returns `(kernel_vec, deg, krylov_s, bm_s, eval_s)`.
+/// (prob ~2/256 over GF(2^8)). Returns `(kernel_vec, deg, krylov_s, bm_s, eval_s)`.
 fn solve_csr_wiedemann(csr: &CsrMatrix, nthreads: usize, seed: u64) -> (Vec<u8>, usize, f64, f64, f64) {
     let m = csr.ncols;
     let mut rng = seed ^ 0xCAFE_BABE_1234_5678u64;
     let mut next_u8 = || -> u8 {
         rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1);
-        ((rng >> 32) % (Q as u64)) as u8
+        (rng >> 32) as u8 // every byte is a uniform element
     };
 
     for attempt in 0..8 {
@@ -314,11 +334,7 @@ fn solve_csr_wiedemann(csr: &CsrMatrix, nthreads: usize, seed: u64) -> (Vec<u8>,
         let mut next = vec![0u8; m];
         let t_krylov = Instant::now();
         for k in 0..(2 * m) {
-            let mut dot = 0u64;
-            for i in 0..m {
-                dot += (u[i] as u64) * (cur[i] as u64);
-            }
-            seq[k] = Fp::from_u64(dot).value();
+            seq[k] = dot_fp(Fp::slice_from_bytes(&u), Fp::slice_from_bytes(&cur)).value();
             if k + 1 < 2 * m {
                 csr.spmv_parallel(&cur, &mut next, nthreads);
                 core::mem::swap(&mut cur, &mut next);
@@ -342,12 +358,9 @@ fn solve_csr_wiedemann(csr: &CsrMatrix, nthreads: usize, seed: u64) -> (Vec<u8>,
         let mut ker = vec![0u8; m];
         cur.copy_from_slice(&w);
         for j in 1..=deg {
-            let pj = p_poly[j] as u32;
-            if pj != 0 {
-                for i in 0..m {
-                    let acc = (ker[i] as u32) + pj * (cur[i] as u32);
-                    ker[i] = Fp::from_u32(acc).value();
-                }
+            let pj = Fp::new(p_poly[j]);
+            if pj != Fp::ZERO {
+                axpy(Fp::slice_from_bytes_mut(&mut ker), pj, Fp::slice_from_bytes(&cur));
             }
             if j < deg {
                 csr.spmv_parallel(&cur, &mut next, nthreads);
@@ -362,7 +375,7 @@ fn solve_csr_wiedemann(csr: &CsrMatrix, nthreads: usize, seed: u64) -> (Vec<u8>,
     unreachable!()
 }
 
-/// Build the square `M_2 x M_2` sparse Support-Minors **degree-2 (`b = 2`)** CSR matrix over F_251,
+/// Build the square `M_2 x M_2` sparse Support-Minors **degree-2 (`b = 2`)** CSR matrix over GF(2^8),
 /// where `M_2 = C(K + 2, 2) * C(n', r_e)` (homogeneous variables `y_0 = 1` for `C`, `y_{k+1} = r_k`).
 fn build_sm_b2_csr(
     params: Params,
@@ -461,8 +474,8 @@ fn build_sm_b2_csr(
         // Mix 2 distinct raw rows (wrap around if total_rows < 2*ncols) so syzygy nullity is eliminated
         let r1 = row_ids[r % total_rows];
         let r2 = row_ids[(r + ncols) % total_rows];
-        let s1 = Fp::new_checked(((next_u64() % 250) + 1) as u8);
-        let s2 = Fp::new_checked(((next_u64() % 250) + 1) as u8);
+        let s1 = Fp::new(nonzero_u8(&mut next_u64));
+        let s2 = Fp::new(nonzero_u8(&mut next_u64));
         add_raw_row(r1, s1, &mut row_buf);
         add_raw_row(r2, s2, &mut row_buf);
         row_buf.sort_unstable_by_key(|&(c, _)| c);
@@ -481,7 +494,7 @@ fn build_sm_b2_csr(
             }
         }
         row_ptr.push(entries.len());
-        diag.push(((next_u64() % 250) + 1) as u8);
+        diag.push(nonzero_u8(&mut next_u64));
     }
 
     (
@@ -612,7 +625,7 @@ fn build_sm_b2_revlex_csr(
             }
         }
         row_ptr.push(entries.len());
-        diag.push(((next_u64() % 250) + 1) as u8);
+        diag.push(nonzero_u8(&mut next_u64));
     }
     while row_ptr.len() <= ncols {
         row_ptr.push(entries.len());
@@ -631,7 +644,7 @@ fn build_sm_b2_revlex_csr(
     )
 }
 
-/// Compute right nullspace of an `m x n` matrix over F_251 (returns basis vectors of len `n`).
+/// Compute right nullspace of an `m x n` matrix over GF(2^8) (returns basis vectors of len `n`).
 fn right_nullspace_fp(rows: &[Vec<Fp>], n: usize) -> Vec<Vec<Fp>> {
     let m = rows.len();
     let mut a: Vec<Vec<Fp>> = rows.to_vec();
@@ -652,7 +665,7 @@ fn right_nullspace_fp(rows: &[Vec<Fp>], n: usize) -> Vec<Vec<Fp>> {
         a.swap(r, p);
         let inv = a[r][col].inv();
         for c in col..n {
-            a[r][c] = a[r][c] * inv;
+            a[r][c] *= inv;
         }
         for i in 0..m {
             if i != r && a[i][col] != Fp::ZERO {
@@ -711,16 +724,7 @@ fn build_sm_b1_annihilator_colex_csr(
     let n_ann = da - 1; // columns 0..n_ann-1 will have E[0, c] == 0 AND M_k[0, c] == 0!
 
     // Dot product of C[0, :] with each annihilator vector
-    let c0_ba: Vec<Fp> = ba
-        .iter()
-        .map(|b| {
-            let mut acc = 0u32;
-            for j in 0..n {
-                acc += (c_mat[j].value() as u32) * (b[j].value() as u32);
-            }
-            Fp::from_u32(acc)
-        })
-        .collect();
+    let c0_ba: Vec<Fp> = ba.iter().map(|b| dot_fp(&c_mat[0..n], b)).collect();
     let piv_c = (0..da).find(|&j| c0_ba[j] != Fp::ZERO).expect("zero C[0]*Ba");
     let inv_pc = c0_ba[piv_c].inv();
     let b_piv: Vec<Fp> = ba[piv_c].iter().map(|&x| x * inv_pc).collect();
@@ -749,11 +753,7 @@ fn build_sm_b1_annihilator_colex_csr(
         let mut out = vec![Fp::ZERO; n * n_prime];
         for r in 0..n {
             for c in 0..n_prime {
-                let mut acc = 0u32;
-                for j in 0..n {
-                    acc += (mat[r * n + j].value() as u32) * (b_cols[c][j].value() as u32);
-                }
-                out[r * n_prime + c] = Fp::from_u32(acc);
+                out[r * n_prime + c] = dot_fp(&mat[r * n..(r + 1) * n], &b_cols[c]);
             }
         }
         out
@@ -866,7 +866,7 @@ fn build_sm_b1_annihilator_colex_csr(
             entries.push(((c as u32) << 8) | (v.value() as u32));
         }
         row_ptr.push(entries.len());
-        diag.push(((next_u64() % 250) + 1) as u8);
+        diag.push(nonzero_u8(&mut next_u64));
         taken += 1;
     }
     assert!(
@@ -896,7 +896,7 @@ fn main() {
     let nthreads = thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
     println!("================================================================================");
     println!("BiVine-Challenge Multi-Threaded Sparse Wiedemann Solver & Tier-2 Calibration");
-    println!("Detected {nthreads} CPU threads (F_251, packed 32-bit CSR SpMV)");
+    println!("Detected {nthreads} CPU threads (GF(2^8), packed 32-bit CSR SpMV)");
     println!("================================================================================\n");
 
     // ------------------------------------------------------------------------
@@ -926,9 +926,9 @@ fn main() {
 
     // Extract secret vector r_0..r_{K-1} and recover exact 256-bit shared secret ss!
     let piv_m = (0..num_c31).find(|&m_id| ker[m_id] != 0).expect("zero minor block");
-    let inv_c0 = Fp::new_checked(ker[piv_m]).inv();
+    let inv_c0 = Fp::new(ker[piv_m]).inv();
     let r_rec: Vec<u8> = (0..chal31.k)
-        .map(|idx| (Fp::new_checked(ker[(idx + 1) * num_c31 + piv_m]) * inv_c0).value())
+        .map(|idx| (Fp::new(ker[(idx + 1) * num_c31 + piv_m]) * inv_c0).value())
         .collect();
     let ss_rec = bivine_kem::domain::shake256_32(
         bivine_kem::domain::SS,
@@ -942,7 +942,7 @@ fn main() {
     assert_eq!(ss_rec, ss31_true, "Tier-1 Sparse Wiedemann shared-secret mismatch!");
     assert_eq!(
         hex_encode(&commit),
-        "81b6bcb4e7ea7979a1d5aa4ac936cf80215f98403b1e609f39f7fe94e3722c46",
+        "9d6df23c487e670e9cff88860c27f6935fc670594e6281bea6567ca844a2642d",
         "Tier-1 commitment does not match challenges/manifest.txt!"
     );
 
@@ -985,9 +985,9 @@ fn main() {
     let ac_total_s = t_s31ac.elapsed().as_secs_f64();
 
     let piv_ac = (0..num_c31_ac).find(|&m_id| ker_ac[m_id] != 0).expect("zero ac minor block");
-    let inv_ac = Fp::new_checked(ker_ac[piv_ac]).inv();
+    let inv_ac = Fp::new(ker_ac[piv_ac]).inv();
     let r_ac_rec: Vec<u8> = (0..chal31.k)
-        .map(|idx| (Fp::new_checked(ker_ac[(idx + 1) * num_c31_ac + piv_ac]) * inv_ac).value())
+        .map(|idx| (Fp::new(ker_ac[(idx + 1) * num_c31_ac + piv_ac]) * inv_ac).value())
         .collect();
     let ss_ac_rec = bivine_kem::domain::shake256_32(
         bivine_kem::domain::SS,
@@ -1001,7 +1001,7 @@ fn main() {
     assert_eq!(ss_ac_rec, ss31_true, "Tier-1 Annihilator+Colex shared-secret mismatch!");
     assert_eq!(
         hex_encode(&commit_ac),
-        "81b6bcb4e7ea7979a1d5aa4ac936cf80215f98403b1e609f39f7fe94e3722c46"
+        "9d6df23c487e670e9cff88860c27f6935fc670594e6281bea6567ca844a2642d"
     );
     let emp_ops_31ac =
         (3.0 * m31_ac as f64) * (csr31_ac.nnz() as f64) + (deg_ac as f64) * (deg_ac as f64);
@@ -1045,9 +1045,9 @@ fn main() {
 
     // Extract r from homogeneous (0, 0) vs (0, k+1) blocks: pair_idx(0, 0) = 0, pair_idx(0, k+1) = k+1!
     let piv_b2 = (0..num_c_b2).find(|&m_id| ker_b2[m_id] != 0).expect("zero b=2 (0,0) block");
-    let inv_c0_b2 = Fp::new_checked(ker_b2[piv_b2]).inv();
+    let inv_c0_b2 = Fp::new(ker_b2[piv_b2]).inv();
     let r_b2_rec: Vec<u8> = (0..b2_p.k)
-        .map(|idx| (Fp::new_checked(ker_b2[(idx + 1) * num_c_b2 + piv_b2]) * inv_c0_b2).value())
+        .map(|idx| (Fp::new(ker_b2[(idx + 1) * num_c_b2 + piv_b2]) * inv_c0_b2).value())
         .collect();
     let ss_b2_rec = bivine_kem::domain::shake256_32(
         bivine_kem::domain::SS,
@@ -1092,9 +1092,9 @@ fn main() {
     let rev_total_s = t_srev.elapsed().as_secs_f64();
 
     let piv_rev = (0..num_c_rev).find(|&m_id| ker_rev[m_id] != 0).expect("zero revlex (0,0) block");
-    let inv_c0_rev = Fp::new_checked(ker_rev[piv_rev]).inv();
+    let inv_c0_rev = Fp::new(ker_rev[piv_rev]).inv();
     let r_rev_rec: Vec<u8> = (0..b2_p.k)
-        .map(|idx| (Fp::new_checked(ker_rev[(idx + 1) * num_c_rev + piv_rev]) * inv_c0_rev).value())
+        .map(|idx| (Fp::new(ker_rev[(idx + 1) * num_c_rev + piv_rev]) * inv_c0_rev).value())
         .collect();
     let ss_rev_rec = bivine_kem::domain::shake256_32(
         bivine_kem::domain::SS,
@@ -1135,7 +1135,7 @@ fn main() {
     let b37_ms = t_b37.elapsed().as_secs_f64() * 1000.0;
     let m37 = csr37_14.ncols;
     let sample_iters = 200usize;
-    let mut x37: Vec<u8> = (0..m37).map(|i| (i % 251) as u8).collect();
+    let mut x37: Vec<u8> = (0..m37).map(|i| (i % 256) as u8).collect();
     let mut y37 = vec![0u8; m37];
     let t_spmv = Instant::now();
     for _ in 0..sample_iters {
@@ -1171,7 +1171,7 @@ fn main() {
     let b37_15_ms = t_b37_15.elapsed().as_secs_f64() * 1000.0;
     let m37_15 = csr37_15.ncols;
     let iters_15 = 80usize;
-    let mut x15: Vec<u8> = (0..m37_15).map(|i| (i % 251) as u8).collect();
+    let mut x15: Vec<u8> = (0..m37_15).map(|i| (i % 256) as u8).collect();
     let mut y15 = vec![0u8; m37_15];
     let t_spmv15 = Instant::now();
     for _ in 0..iters_15 {
@@ -1202,9 +1202,9 @@ fn main() {
         let t_t2 = Instant::now();
         let (ker2, _, k2s, bm2s, ev2s) = solve_csr_wiedemann(&csr37_15, nthreads, 0x3799);
         let piv2 = (0..num_c37_15).find(|&m_id| ker2[m_id] != 0).expect("zero Tier-2 minor block");
-        let inv2 = Fp::new_checked(ker2[piv2]).inv();
+        let inv2 = Fp::new(ker2[piv2]).inv();
         let r2_rec: Vec<u8> = (0..chal37.k)
-            .map(|idx| (Fp::new_checked(ker2[(idx + 1) * num_c37_15 + piv2]) * inv2).value())
+            .map(|idx| (Fp::new(ker2[(idx + 1) * num_c37_15 + piv2]) * inv2).value())
             .collect();
         let ss2_rec = bivine_kem::domain::shake256_32(
             bivine_kem::domain::SS,

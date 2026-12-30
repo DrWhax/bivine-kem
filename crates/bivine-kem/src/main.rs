@@ -67,11 +67,9 @@ fn bench_params(params: Params, iters: usize) {
     // Bare-metal (no_std, no allocation, one core) expanded key and scratch.
     let mut bm_esk = vec![0u8; params.expanded_sk_bytes()];
     let mut bm_kg_fp = vec![Fp::ZERO; baremetal::keygen_scratch_fp_len(params)];
-    let mut bm_kg_u32 = vec![0u32; baremetal::keygen_scratch_u32_len(params)];
-    let bm_vsk = baremetal::expand_sk_baremetal(params, sk.to_bytes().as_slice(), &mut bm_esk, &mut bm_kg_fp, &mut bm_kg_u32)
+    let bm_vsk = baremetal::expand_sk_baremetal(params, sk.to_bytes().as_slice(), &mut bm_esk, &mut bm_kg_fp)
         .expect("bare-metal key expansion");
     let mut bm_fp = vec![Fp::ZERO; baremetal::decaps_scratch_fp_len(params)];
-    let mut bm_u32 = vec![0u32; baremetal::decaps_scratch_u32_len(params)];
     let mut bm_u8 = vec![0u8; baremetal::decaps_scratch_u8_len(params)];
 
     let mut enc_total = 0.0;
@@ -110,7 +108,7 @@ fn bench_params(params: Params, iters: usize) {
 
         let ct_bytes = ct.to_bytes();
         let tb = Instant::now();
-        let ss_bm = baremetal::decaps_baremetal(params, &bm_esk, &bm_vsk, &ct_bytes, &mut bm_fp, &mut bm_u32, &mut bm_u8)
+        let ss_bm = baremetal::decaps_baremetal(params, &bm_esk, &bm_vsk, &ct_bytes, &mut bm_fp, &mut bm_u8)
             .expect("bare-metal decaps");
         bm_dec_total += tb.elapsed().as_secs_f64() * 1000.0;
         assert_eq!(ss_enc, ss_bm, "Bare-metal decaps mismatch on iter {i}!");
@@ -393,7 +391,7 @@ fn main() {
         "Portable Scalar + Fused 2-Pass Decaps"
     };
     println!("================================================================================================================================");
-    println!("BiVine-KEM & BiVine-PKE Benchmark (Pure Rust, F_251, Zero Structure, QROM FO^{{perp/}}, {arch})");
+    println!("BiVine-KEM & BiVine-PKE Benchmark (Pure Rust, GF(2^8), Zero Structure, QROM FO^{{perp/}}, {arch})");
     println!("================================================================================================================================");
     bench_params(Params::TOY, 20);
     bench_params(Params::BIVINE_128, 10);
