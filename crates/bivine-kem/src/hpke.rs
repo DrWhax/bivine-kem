@@ -324,6 +324,7 @@ impl SenderContext {
         aad: &[u8],
         buffer: &mut [u8],
     ) -> Result<[u8; N_T], HpkeError> {
+        let _dit = crate::ct::DitGuard::new();
         self.0.check_seq()?;
         let nonce = self.0.compute_nonce();
         let aead = ChaCha20Poly1305::new(&self.0.key);
@@ -379,6 +380,7 @@ impl RecipientContext {
         buffer: &mut [u8],
         tag: &[u8; N_T],
     ) -> Result<(), HpkeError> {
+        let _dit = crate::ct::DitGuard::new();
         self.0.check_seq()?;
         let nonce = self.0.compute_nonce();
         let aead = ChaCha20Poly1305::new(&self.0.key);
@@ -489,6 +491,7 @@ pub fn seal_base_deterministic(
     pt: &[u8],
     m: &[u8; ENCAPS_SEED_BYTES],
 ) -> Result<(KemCiphertext, Vec<u8>), HpkeError> {
+    let _dit = crate::ct::DitGuard::new();
     let (enc, mut ctx) = setup_base_s_deterministic(pk, info, m);
     let ct = ctx.seal(aad, pt)?;
     Ok((enc, ct))
@@ -516,6 +519,7 @@ pub fn open_base(
     aad: &[u8],
     ct: &[u8],
 ) -> Result<ZeroizingBytes, HpkeError> {
+    let _dit = crate::ct::DitGuard::new();
     setup_base_r(enc, sk, info).open(aad, ct)
 }
 
@@ -529,6 +533,7 @@ pub fn open_base_masked_dfa(
     ct: &[u8],
     fresh_entropy: &[u8; 32],
 ) -> Result<ZeroizingBytes, HpkeError> {
+    let _dit = crate::ct::DitGuard::new();
     setup_base_r_masked_dfa(enc, msk, info, fresh_entropy)?.open(aad, ct)
 }
 

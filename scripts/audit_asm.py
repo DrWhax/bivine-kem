@@ -22,7 +22,8 @@ public, and runs the rules' negative self-test for the same target.
 
 The KEM modes also check that no masked gadget taking a share triple by value (`[Fp; 3]`,
 `[u8; 3]`) is called out of line: the ABI would pass the three shares in one register. On
-Cortex-M3 this check runs on a second build with `alloc`, since the masked code needs it.
+Cortex-M3 a second build with `alloc` (the KEM, HPKE and masked decapsulation need it) gets the
+multiply/divide check, rules A-E and this check.
 
 `--f256-kernels` audits the GF(2^8) kernels of analysis/f256_evaluation.md instead (condition 1):
 the backends of bench/f256_kernels (every function reachable from the five secret-handling
@@ -238,6 +239,20 @@ def audit_cortex_m3(crate_dir: str, target: str):
         with open(max(asm_files, key=os.path.getsize), "r", encoding="utf-8", errors="replace") as f:
             lines = f.readlines()
 
+    checked, fns_with_insns = m3_multiply_check(lines, target)
+    if not any("decaps_baremetal" in f for f in fns_with_insns):
+        print("FAIL: decaps_baremetal not found in emitted assembly (audit scope lost)", file=sys.stderr)
+        sys.exit(1)
+    print(f"[{target}] CORTEX-M3 ASM AUDIT PASSED (no udiv/sdiv/umlal/smlal; "
+          f"all {checked} umull are public checked_mul overflow checks)!")
+    ct_rules(lines, "thumb", target, KEM_ALLOW)
+    ct_self_test(target)
+    print(f"[{target}] CONSTANT-TIME RULES PASSED (A-E, with the exceptions listed above)")
+    audit_cortex_m3_alloc(crate_dir, target)
+
+
+def m3_multiply_check(lines, label):
+    """Fail on udiv/sdiv/umlal/smlal and on any long multiply that is not an overflow check."""
     insns = []  # (function, op, operands, text)
     cur_fn = "<unknown>"
     for line in lines:
@@ -266,7 +281,7 @@ def audit_cortex_m3(crate_dir: str, target: str):
             else:
                 bad.append((fn, text, "long multiply not used as an overflow check"))
 
-    print(f"[{target}] {len(fns_with_insns)} functions, {len(insns):,} instructions | "
+    print(f"[{label}] {len(fns_with_insns)} functions, {len(insns):,} instructions | "
           f"udiv/sdiv/umlal/smlal + data long-multiplies = {len(bad)} | "
           f"checked_mul overflow checks = {checked}")
     if bad:
@@ -274,16 +289,13 @@ def audit_cortex_m3(crate_dir: str, target: str):
         for fn, text, why in bad[:25]:
             print(f"  {fn}: {text}  ({why})", file=sys.stderr)
         sys.exit(1)
-    if not any("decaps_baremetal" in f for f in fns_with_insns):
-        print("FAIL: decaps_baremetal not found in emitted assembly (audit scope lost)", file=sys.stderr)
-        sys.exit(1)
-    print(f"[{target}] CORTEX-M3 ASM AUDIT PASSED (no udiv/sdiv/umlal/smlal; "
-          f"all {checked} umull are public checked_mul overflow checks)!")
-    ct_rules(lines, "thumb", target, KEM_ALLOW)
-    ct_self_test(target)
-    print(f"[{target}] CONSTANT-TIME RULES PASSED (A-E, with the exceptions listed above)")
-    # The masked decapsulation needs `alloc`, so the pure no_std build above has none of it. A
-    # second build with `alloc` gets only the share-triple check (rules A-E are not applied to it).
+    return checked, fns_with_insns
+
+
+def audit_cortex_m3_alloc(crate_dir: str, target: str):
+    """The masked decapsulation, the KEM and HPKE need `alloc`, so the pure no_std build has none
+    of them. A second build with `alloc` gets the same multiply/divide check, rules A-E and the
+    share-triple check."""
     with tempfile.TemporaryDirectory(prefix="bivine_asm_audit_m3a_") as tmp_target:
         env = os.environ.copy()
         env["CARGO_TARGET_DIR"] = tmp_target
@@ -301,7 +313,12 @@ def audit_cortex_m3(crate_dir: str, target: str):
         if not any("decaps_masked_dfa_inner" in l for l in alines):
             print("FAIL: decaps_masked_dfa_inner not found in the alloc build (audit scope lost)", file=sys.stderr)
             sys.exit(1)
-        share_triple_calls(alines, f"{target} +alloc")
+        label = f"{target} +alloc"
+        checked, _ = m3_multiply_check(alines, label)
+        print(f"[{label}] CORTEX-M3 MULTIPLY/DIVIDE CHECK PASSED (all {checked} umull are overflow checks)")
+        ct_rules(alines, "thumb", label, KEM_ALLOW)
+        print(f"[{label}] CONSTANT-TIME RULES PASSED (A-E, with the exceptions listed above)")
+        share_triple_calls(alines, label)
 
 
 def emit_asm(crate_dir, cargo_args, cross):

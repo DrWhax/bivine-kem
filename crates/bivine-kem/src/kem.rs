@@ -327,7 +327,10 @@ impl ExpandedPublicKey {
                     while start < params.k {
                         let end = core::cmp::min(start + chunk, params.k);
                         let f = &expand_range;
-                        handles.push(s.spawn(move || f(start, end)));
+                        handles.push(s.spawn(move || {
+                            let _dit = crate::ct::DitGuard::new();
+                            f(start, end)
+                        }));
                         start = end;
                     }
                     for h in handles {
@@ -468,9 +471,9 @@ pub fn expand_public_blocks_x4(
 }
 
 /// Expand `(L_idx, P_idx, Q_idx)` for `idx = order[i]` (or `idx = i` when `order` is `None`),
-/// `i` in `start..end`, four lanes at a time, and call `f(idx, L, P, Q)` for each in order.
-/// The index order is public (or, in the masked path, a secret permutation that only selects
-/// which public matrix is expanded next).
+/// `i` in `start..end`, four lanes at a time, and call `f(i, L, P, Q)` for each in order: the
+/// callback gets the position `i`, never the index. With a secret `order` (the masked path) the
+/// index only selects which public matrix SHAKE expands next; no memory is read at it.
 fn for_each_block(
     params: Params,
     pk_seed: &[u8; 32],
@@ -489,14 +492,14 @@ fn for_each_block(
         let ks = [at(i), at(i + 1), at(i + 2), at(i + 3)];
         expand_public_blocks_x4(params, pk_seed, ks, &mut l_b, &mut p_b, &mut q_b);
         for lane in 0..4 {
-            f(ks[lane], &l_b[lane], &p_b[lane], &q_b[lane]);
+            f(i + lane, &l_b[lane], &p_b[lane], &q_b[lane]);
         }
         i += 4;
     }
     while i < end {
         let k_i = at(i);
         expand_public_blocks(params, pk_seed, k_i, &mut l_b[0], &mut p_b[0], &mut q_b[0]);
-        f(k_i, &l_b[0], &p_b[0], &q_b[0]);
+        f(i, &l_b[0], &p_b[0], &q_b[0]);
         i += 1;
     }
 }
@@ -509,6 +512,7 @@ fn for_each_block(
 /// 1-hash Grover and multi-user preimage attacks against `pk_seed`). Secret material
 /// `(s_rej, S_L, S_R)` is derived from `SHAKE256("BiVine-KEYGEN" || id || pk_seed || sk_seed)`.
 pub fn keygen_deterministic(params: Params, seed: &[u8; KEYGEN_SEED_BYTES]) -> (PublicKey, SecretKey) {
+    let _dit = crate::ct::DitGuard::new();
     assert!(params.validate(), "invalid BiVine-KEM parameter set");
     let v = params.v();
     let o = params.o;
@@ -597,7 +601,10 @@ pub fn keygen_deterministic(params: Params, seed: &[u8; KEYGEN_SEED_BYTES]) -> (
                 for r_chunk in r_blocks.chunks_mut(chunk_elems) {
                     let count = core::cmp::min(chunk_forms, params.k - start);
                     let st = start;
-                    s.spawn(move || pr(st, count, r_chunk));
+                    s.spawn(move || {
+                        let _dit = crate::ct::DitGuard::new();
+                        pr(st, count, r_chunk)
+                    });
                     start += count;
                 }
             });
@@ -780,7 +787,10 @@ fn for_each_chunk<T: Send>(k: usize, work: impl Fn(usize, usize) -> T + Sync, mu
                 let mut start = 0;
                 while start < k {
                     let end = core::cmp::min(start + chunk, k);
-                    handles.push(s.spawn(move || f(start, end)));
+                    handles.push(s.spawn(move || {
+                            let _dit = crate::ct::DitGuard::new();
+                            f(start, end)
+                        }));
                     start = end;
                 }
                 for h in handles {
@@ -876,12 +886,15 @@ impl PublicPasses for ExpandedPasses<'_> {
 pub(crate) fn compute_six_linear_combinations_shuffled(
     pk: &PublicKey,
     perm: &[usize],
+    r_blocks_proc: &[Fp],
     r1: [&[Fp]; 3],
     r2: [&[Fp]; 3],
 ) -> ([Matrix; 3], [Matrix; 3]) {
     let params = pk.params;
     let n = params.n;
+    let oo = params.o * params.o;
     assert_eq!(perm.len(), params.k);
+    assert_eq!(r_blocks_proc.len(), params.k * oo);
     for s in 0..3 {
         assert_eq!(r1[s].len(), params.k);
         assert_eq!(r2[s].len(), params.k);
@@ -890,10 +903,10 @@ pub(crate) fn compute_six_linear_combinations_shuffled(
     let accum_range = |start: usize, end: usize| -> ([Vec<Fp>; 3], [Vec<Fp>; 3]) {
         let mut a1: [Vec<Fp>; 3] = core::array::from_fn(|_| vec![Fp::ZERO; n * n]);
         let mut a2: [Vec<Fp>; 3] = core::array::from_fn(|_| vec![Fp::ZERO; n * n]);
-        for_each_block(params, &pk.pk_seed, Some(perm), start, end, |k_i, l, p, q| {
-            let r_blk = pk.r_block_slice(k_i);
+        for_each_block(params, &pk.pk_seed, Some(perm), start, end, |pos, l, p, q| {
+            let r_blk = &r_blocks_proc[pos * oo..(pos + 1) * oo];
             for s in 0..3 {
-                decaps_core::accumulate_blocks(params, l, p, q, r_blk, r1[s][k_i], r2[s][k_i], &mut a1[s], &mut a2[s]);
+                decaps_core::accumulate_blocks(params, l, p, q, r_blk, r1[s][pos], r2[s][pos], &mut a1[s], &mut a2[s]);
                 crate::ct::opaque(&a1[s]);
                 crate::ct::opaque(&a2[s]);
             }
@@ -921,6 +934,7 @@ pub(crate) fn compute_six_linear_combinations_shuffled(
 /// Deterministic Encapsulation from a 96-byte (768-bit) random seed `m` (derives `r` in `GF(2^8)^K`,
 /// derives `E = U*V^T` directly from `r`, outputs pure single-matrix `ct = C`).
 pub fn encaps_deterministic(pk: &PublicKey, m: &[u8; ENCAPS_SEED_BYTES]) -> (Ciphertext, SharedSecret) {
+    let _dit = crate::ct::DitGuard::new();
     let params = pk.params;
     assert!(params.validate(), "invalid BiVine-KEM parameter set");
     assert_eq!(
@@ -1024,6 +1038,7 @@ pub fn encaps_expanded(epk: &ExpandedPublicKey) -> Result<(Ciphertext, SharedSec
 
 /// Run the shared decapsulation core (`decaps_core`) with heap scratch.
 fn decaps_with<P: PublicPasses>(sk: &SecretKey, ct: &Ciphertext, passes: &P) -> SharedSecret {
+    let _dit = crate::ct::DitGuard::new();
     let params = sk.params;
     let n = params.n;
     let mut c_bytes = ct.c.to_bytes();

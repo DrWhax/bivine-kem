@@ -224,6 +224,7 @@ pub fn keygen_baremetal(
     sk_out: &mut [u8],
     scratch_fp: &mut [Fp],
 ) -> Result<(), BareMetalError> {
+    let _dit = crate::ct::DitGuard::new();
     if !params.validate() {
         return Err(BareMetalError::InvalidParams);
     }
@@ -252,6 +253,7 @@ pub fn expand_sk_baremetal(
     esk_out: &mut [u8],
     scratch_fp: &mut [Fp],
 ) -> Result<ValidatedSecretKey, BareMetalError> {
+    let _dit = crate::ct::DitGuard::new();
     if !params.validate() {
         return Err(BareMetalError::InvalidParams);
     }
@@ -290,6 +292,7 @@ pub fn encaps_baremetal(
     ct_out: &mut [u8],
     scratch_fp: &mut [Fp],
 ) -> Result<SharedSecret, BareMetalError> {
+    let _dit = crate::ct::DitGuard::new();
     if !params.validate() {
         return Err(BareMetalError::InvalidParams);
     }
@@ -377,6 +380,7 @@ pub fn decaps_baremetal(
     scratch_fp: &mut [Fp],
     scratch_u8: &mut [u8],
 ) -> Result<SharedSecret, BareMetalError> {
+    let _dit = crate::ct::DitGuard::new();
     decaps_baremetal_inner(params, esk_bytes, vsk, ct_bytes, scratch_fp, scratch_u8, BmFaults::default())
 }
 

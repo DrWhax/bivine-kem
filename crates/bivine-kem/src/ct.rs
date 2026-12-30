@@ -173,6 +173,98 @@ pub fn opaque<T: Opaque>(x: T) -> T {
     x.opaque()
 }
 
+
+/// Data-independent timing (Arm `PSTATE.DIT`, FEAT_DIT) for the lifetime of the guard.
+///
+/// With DIT set, the architecture guarantees that the timing of the data-processing instructions
+/// it lists does not depend on their operand values; on Apple M3 and later it also turns off the
+/// data memory-dependent prefetcher (the GoFetch channel). The guard sets the bit and restores
+/// the previous value when dropped, so guards nest. DIT is per thread, so worker threads take
+/// their own guard.
+///
+/// The bit is set when the target has `dit` at compile time (every Apple aarch64 target) or, with
+/// `std`, when run-time feature detection finds it. Elsewhere the guard does nothing (x86 has an
+/// equivalent mode, DOITM, but only the kernel can set it).
+#[must_use = "DIT is cleared again when the guard is dropped"]
+pub struct DitGuard {
+    #[cfg(target_arch = "aarch64")]
+    prev: Option<u64>,
+}
+
+impl DitGuard {
+    /// Set `PSTATE.DIT` (if available) until the guard is dropped.
+    #[inline]
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        #[cfg(target_arch = "aarch64")]
+        {
+            if dit_available() {
+                let prev: u64;
+                // SAFETY: FEAT_DIT is present (checked above) and DIT is writable at EL0. The
+                // register is accessed by its encoding (S3_3_C4_C2_5), which every assembler
+                // accepts. The write is not `nomem`, so it is also a compiler barrier: secret
+                // memory operations cannot be moved above it.
+                unsafe {
+                    core::arch::asm!("mrs {0}, s3_3_c4_c2_5", out(reg) prev, options(nomem, nostack, preserves_flags));
+                    core::arch::asm!("msr s3_3_c4_c2_5, {0}", in(reg) 1u64 << 24, options(nostack, preserves_flags));
+                }
+                return Self { prev: Some(prev) };
+            }
+            Self { prev: None }
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            Self {}
+        }
+    }
+}
+
+impl Drop for DitGuard {
+    #[inline]
+    fn drop(&mut self) {
+        #[cfg(target_arch = "aarch64")]
+        if let Some(prev) = self.prev {
+            // SAFETY: as in `new`; restores the value read there.
+            unsafe { core::arch::asm!("msr s3_3_c4_c2_5, {0}", in(reg) prev, options(nostack, preserves_flags)) };
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+fn dit_available() -> bool {
+    #[cfg(target_feature = "dit")]
+    {
+        true
+    }
+    #[cfg(all(not(target_feature = "dit"), feature = "std"))]
+    {
+        std::arch::is_aarch64_feature_detected!("dit")
+    }
+    #[cfg(all(not(target_feature = "dit"), not(feature = "std")))]
+    {
+        false
+    }
+}
+
+/// Whether `PSTATE.DIT` is set on this thread (`None` where it cannot be read).
+pub fn dit_enabled() -> Option<bool> {
+    #[cfg(target_arch = "aarch64")]
+    {
+        if dit_available() {
+            let v: u64;
+            // SAFETY: as in `DitGuard::new`.
+            unsafe { core::arch::asm!("mrs {0}, s3_3_c4_c2_5", out(reg) v, options(nomem, nostack, preserves_flags)) };
+            return Some(v & (1 << 24) != 0);
+        }
+        None
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -192,5 +284,26 @@ mod tests {
         let a = [1u8, 2, 3];
         assert_eq!(opaque(&a[..]), &a[..]);
         assert_eq!(opaque([9u8; 4]), [9u8; 4]);
+    }
+
+    #[test]
+    fn dit_guard_sets_and_restores() {
+        let before = dit_enabled();
+        {
+            let _outer = DitGuard::new();
+            if before.is_some() {
+                assert_eq!(dit_enabled(), Some(true));
+            }
+            {
+                let _inner = DitGuard::new();
+                assert_eq!(dit_enabled(), before.map(|_| true));
+            }
+            // The inner guard restores the outer guard's state.
+            assert_eq!(dit_enabled(), before.map(|_| true));
+        }
+        assert_eq!(dit_enabled(), before);
+        // Every Apple aarch64 target has FEAT_DIT at compile time.
+        #[cfg(all(target_arch = "aarch64", target_vendor = "apple"))]
+        assert!(before.is_some());
     }
 }

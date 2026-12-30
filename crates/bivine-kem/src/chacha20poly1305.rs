@@ -159,34 +159,67 @@ const MASK26: u32 = 0x03ff_ffff;
 
 /// 32×32→64-bit product of two Poly1305 limbs, whose operands depend on the secret key `r`.
 ///
-/// On 64-bit targets this is a native multiply. On 32-bit targets a `u64` product compiles to
+/// On 64-bit targets with a hardware multiply this is a native multiply. On 32-bit targets a `u64` product compiles to
 /// `UMULL`/`UMLAL`, which terminate early on Cortex-M3 and so take a data-dependent number of
 /// cycles; there the product is built from four 16×16→32 `MUL`s (single-cycle on that core)
 /// and additions. The halves pass through [`crate::ct::opaque`] so LLVM cannot fuse them back
 /// into a long multiply. `scripts/audit_asm.py --target thumbv7m-none-eabi` checks this.
 #[inline(always)]
 fn mul32x32(a: u32, b: u32) -> u64 {
-    #[cfg(target_pointer_width = "64")]
+    #[cfg(all(
+        target_pointer_width = "64",
+        not(all(target_arch = "riscv64", not(target_feature = "m")))
+    ))]
     {
         u64::from(a) * u64::from(b)
     }
-    #[cfg(not(target_pointer_width = "64"))]
+    #[cfg(not(all(
+        target_pointer_width = "64",
+        not(all(target_arch = "riscv64", not(target_feature = "m")))
+    )))]
     {
         mul32x32_split(a, b)
     }
 }
 
-/// The 32-bit path of [`mul32x32`], compiled on every target so host tests cover it.
-#[cfg_attr(target_pointer_width = "64", allow(dead_code))]
+/// The 32-bit path of [`mul32x32`] (also used on riscv64 without M), compiled on every target
+/// so host tests cover it.
+#[cfg_attr(
+    all(target_pointer_width = "64", not(all(target_arch = "riscv64", not(target_feature = "m")))),
+    allow(dead_code)
+)]
 #[inline(always)]
 fn mul32x32_split(a: u32, b: u32) -> u64 {
     use crate::ct::opaque;
     let (a0, a1) = (opaque(a & 0xffff), opaque(a >> 16));
     let (b0, b1) = (opaque(b & 0xffff), opaque(b >> 16));
-    let lo = a0 * b0;
-    let hi = a1 * b1;
-    let mid = u64::from(a0 * b1) + u64::from(a1 * b0);
+    let lo = mul16x16(a0, b0);
+    let hi = mul16x16(a1, b1);
+    let mid = u64::from(mul16x16(a0, b1)) + u64::from(mul16x16(a1, b0));
     u64::from(lo) + (mid << 16) + (u64::from(hi) << 32)
+}
+
+/// 16×16→32-bit product. A hardware `MUL` where one exists. On RISC-V without the M extension
+/// a `u32` product is a call to `__mulsi3`, a shift-and-add loop whose length depends on the
+/// operands, so there the product is a fixed 16-step masked shift-and-add instead (the masks pass
+/// through `black_box` so LLVM cannot turn them back into a branch or a multiply).
+#[cfg(not(all(any(target_arch = "riscv32", target_arch = "riscv64"), not(target_feature = "m"))))]
+#[inline(always)]
+fn mul16x16(a: u32, b: u32) -> u32 {
+    a * b
+}
+
+#[cfg(all(any(target_arch = "riscv32", target_arch = "riscv64"), not(target_feature = "m")))]
+#[inline(always)]
+fn mul16x16(a: u32, b: u32) -> u32 {
+    let mut r = 0u32;
+    let mut i = 0;
+    while i < 16 {
+        let mask = core::hint::black_box(0u32.wrapping_sub((b >> i) & 1));
+        r = r.wrapping_add((a << i) & mask);
+        i += 1;
+    }
+    r
 }
 
 impl Poly1305 {
@@ -440,6 +473,7 @@ impl ChaCha20Poly1305 {
         aad: &[u8],
         buffer: &mut [u8],
     ) -> Result<[u8; TAG_LEN], AeadError> {
+        let _dit = crate::ct::DitGuard::new();
         if buffer.len() as u64 > MAX_PLAINTEXT_LEN {
             return Err(AeadError::MessageTooLong);
         }
@@ -459,6 +493,7 @@ impl ChaCha20Poly1305 {
         buffer: &mut [u8],
         tag: &[u8; TAG_LEN],
     ) -> Result<(), AeadError> {
+        let _dit = crate::ct::DitGuard::new();
         if buffer.len() as u64 > MAX_PLAINTEXT_LEN {
             return Err(AeadError::InvalidTag);
         }
