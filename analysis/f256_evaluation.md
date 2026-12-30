@@ -340,12 +340,16 @@ These predate the port, except where noted, and are not fixed.
 
 ### 9.5 Performance (measured)
 
-`bench/compare.py --baseline HEAD --runs 4` on the M5 Pro, interleaving the last F₂₅₁ commit with the GF(2⁸) tree, default features (best of four, milliseconds):
+`bench/compare.py --baseline 50939a7 --runs 4` on the M5 Pro, interleaving the last F₂₅₁ commit with the GF(2⁸) code, default features (best of four, milliseconds):
 
 | Set | KeyGen | Encaps | Decaps | Masked decaps | Bare-metal decaps |
 |---|---:|---:|---:|---:|---:|
-| `BiVine-KEM-128` | 2.64 → 2.28 | 1.41 → 0.95 | 4.01 → 1.87 | 89.4 → 32.8 | 10.4 → 6.07 |
-| `BiVine-KEM-192` | 7.08 → 5.95 | 3.41 → 2.18 | 9.46 → 4.45 | 215.9 → 75.7 | 31.6 → 18.6 |
-| `BiVine-KEM-256` | 16.2 → 12.7 | 7.19 → 4.52 | 18.9 → 8.45 | 434.6 → 147.9 | 73.6 → 43.3 |
+| `BiVine-KEM-128` | 2.65 → 1.80 | 1.36 → 0.91 | 3.89 → 1.90 | 90.0 → 33.1 | 10.5 → 6.13 |
+| `BiVine-KEM-192` | 7.31 → 4.84 | 3.54 → 2.23 | 9.62 → 4.58 | 217.7 → 76.7 | 32.1 → 18.7 |
+| `BiVine-KEM-256` | 15.5 → 10.2 | 7.18 → 4.78 | 18.5 → 8.90 | 437.9 → 149.7 | 74.9 → 43.8 |
 
-Decaps is 53–55% faster, masked decaps 63–66% (2.7–2.9×, against the estimate of about 1.7× in Section 4; the estimate did not count faster field arithmetic in the masked RREF, which probably explains the difference, argued), encaps 33–37% and keygen 14–22%. The load average was 4 to 7, so differences of a few percent are noise.
+Decaps is 51–52% faster, masked decaps 63–66% (2.7–2.9×, against the estimate of about 1.7× in Section 4; the estimate did not count faster field arithmetic in the masked RREF, which probably explains the difference, argued), encaps 33–37% and keygen 32–34%. The load average was 4 to 17, so differences of a few percent are noise.
+
+Keygen needed one fix after the port. It built and wiped a multiplier table for every scalar of S_Lᵀ L + Q when multiplying by S_R (K·o·v tables, 546k at L1, each used on one row of o bytes), and on the x86 CI runner GF(2⁸) keygen came out slower than F₂₅₁. S_R is the same for every form, so its tables are now built once, as for S_L. `BiVine-Toy` keygen is still about twice as slow as over F₂₅₁ (0.06 → 0.13 ms): its rows (o = 10) are shorter than one vector and take the scalar path. The bare-metal keygen and the trapdoor check of the masked key loader (`verify_trapdoor_consistency_unmasked`) still build one table per scalar; neither is benchmarked.
+
+On x86 the CI benchmark ([run 52660576252](https://github.com/DrWhax/bivine-kem/actions/runs/52660576252), Intel Xeon 6973P-C, AVX2 and GFNI) gives L1 keygen 5.76 ms, encaps 1.93 ms, decaps 3.97 ms and masked decaps 67.9 ms. The last F₂₅₁ run landed on a different CPU (AMD EPYC 9V45), so these are not an A/B; the controlled x86 comparison is Section 4.5 of [condition4.md](../bench/f256_kernels/condition4.md).

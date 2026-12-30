@@ -15,7 +15,7 @@ This work studies the open problems of the note. We do not add algebraic structu
 
 1. **Analysis of the secret subspace assumption.** We compare the symmetric, alternating and bipartite ($O_L^T M_i O_R = 0$) variants. We give two attacks: a Schur-complement attack on single-product bilinear operators, and a bilinear dual attack on noisy tensor codes. We show that the bipartite variant removes $d = 1$ reconciliation and Pfaffian MinRank, and that it squares the dimension of the exterior and Schur–Macaulay contraction systems.
 2. **Post-quantum version of Note 000067.** The theorem holds against uniform QPT, $\mathsf{QPT/poly}$ and $\mathsf{QPT/qpoly}$ adversaries. We extend it to perfectly correct multi-bit encryption with an IND-CCA2 Fujisaki–Okamoto transform in the quantum random oracle model (QROM). The public key size drops from $\lambda^{18}$ to $\lambda^{6+\varepsilon}$ entries, and the mosaic threshold drops from $2^{10^{22}}$ to $2^{2.6 \times 10^{13}}$.
-3. **`BiVine-KEM` and `BiVine-PKE`.** The KEM works over $\mathbb{F}_{256} = \mathrm{GF}(2^8)$ with a bipartite secret subspace. A ciphertext is one matrix $C = \sum_i r_i M_i + E$, where $E$ has low rank. Decryption recovers $r$ from the right kernel and from the left kernel of $O_L^T C O_R$. Either kernel is sufficient, so the decryption failure rate (DFR) is at most $2^{-208.0}$, $2^{-272.0}$ and $2^{-336.0}$ for NIST levels 1, 3 and 5. Parameters follow one design rule: $\mathrm{DFR} \le 2^{-(\lambda + 64)}$, and the cheapest known attack at least $\lambda + 10$ bits. At level 1, the public key is 266.7 KB, the ciphertext 23.8 KB and the secret key a 97-byte seed. On a 15-core Apple M5 Pro, key generation takes 2.28 ms, encapsulation 0.95 ms and decapsulation 1.87 ms. The Rust implementation has no dependencies. It includes a `no_std` API without allocation, one decapsulation core shared by all unmasked entry points, a decapsulation with 3-share masking and fault countermeasures, and `BiVine-PKE` as HPKE (RFC 9180).
+3. **`BiVine-KEM` and `BiVine-PKE`.** The KEM works over $\mathbb{F}_{256} = \mathrm{GF}(2^8)$ with a bipartite secret subspace. A ciphertext is one matrix $C = \sum_i r_i M_i + E$, where $E$ has low rank. Decryption recovers $r$ from the right kernel and from the left kernel of $O_L^T C O_R$. Either kernel is sufficient, so the decryption failure rate (DFR) is at most $2^{-208.0}$, $2^{-272.0}$ and $2^{-336.0}$ for NIST levels 1, 3 and 5. Parameters follow one design rule: $\mathrm{DFR} \le 2^{-(\lambda + 64)}$, and the cheapest known attack at least $\lambda + 10$ bits. At level 1, the public key is 266.7 KB, the ciphertext 23.8 KB and the secret key a 97-byte seed. On a 15-core Apple M5 Pro, key generation takes 1.80 ms, encapsulation 0.91 ms and decapsulation 1.90 ms. The Rust implementation has no dependencies. It includes a `no_std` API without allocation, one decapsulation core shared by all unmasked entry points, a decapsulation with 3-share masking and fault countermeasures, and `BiVine-PKE` as HPKE (RFC 9180).
 4. **Machine-checked proofs.** A Lean 4 formalization proves 109 theorems in 18 modules, with no `sorry` and no custom axioms. A companion crate defines 46 Rust functions in Lean and checks them at compile time: 21 primitives and 14 whole-function refinements, including the constant-time Gauss–Jordan routines and the fault-checked FO decision of the decapsulation core, plus 11 functions over $\mathbb{F}_{2^8}$ for the evaluation of a binary field.
 5. **Limitations.** We discuss the limits of oil-and-vinegar assumptions compared with lattices and codes.
 
@@ -393,7 +393,7 @@ The same exhaustive campaign runs on the core through all three entry points, wi
 
 ### 5.2 Benchmarks
 
-We measured with `cargo run --release` in `crates/bivine-kem`, using Rust 1.101 and the default features, on an Apple M5 Pro, 15-core (ARM64, NEON, hardware SHA3). With the `parallel` feature, key generation, encapsulation and decapsulation use several threads. Each value is the best of four runs of `bench/compare.py`, interleaved with the last $\mathbb{F}_{251}$ version, at a load average of about 4 to 7; differences of a few percent between runs are noise. "Stream" expands the public matrices from the seed during each call. "Pre-exp." uses a pre-expanded key. Table 8 gives the same benchmark on x86-64.
+We measured with `cargo run --release` in `crates/bivine-kem`, using Rust 1.101 and the default features, on an Apple M5 Pro, 15-core (ARM64, NEON, hardware SHA3). With the `parallel` feature, key generation, encapsulation and decapsulation use several threads. Each value is the best of four runs of `bench/compare.py`, interleaved with the last $\mathbb{F}_{251}$ version, at a load average of about 4 to 17; differences of a few percent between runs are noise. "Stream" expands the public matrices from the seed during each call. "Pre-exp." uses a pre-expanded key. Table 8 gives the same benchmark on x86-64.
 
 **Table 6.** Sizes.
 
@@ -408,21 +408,21 @@ We measured with `cargo run --release` in `crates/bivine-kem`, using Rust 1.101 
 
 | Parameter set | KeyGen | Encaps | Decaps | Masked decaps | Bare-metal decaps |
 |---|---:|---:|---:|---:|---:|
-| `BiVine-Toy` | 0.12 | 0.03 / 0.01 | 0.14 / 0.04 | 2.06 / 1.88 | 0.16 |
-| `BiVine-KEM-128` | 2.28 | 0.95 / 0.21 | 1.87 / 1.50 | 32.8 / 33.9 | 6.07 |
-| `BiVine-KEM-192` | 5.95 | 2.18 / 0.54 | 4.45 / 4.04 | 75.7 / 79.7 | 18.6 |
-| `BiVine-KEM-256` | 12.70 | 4.52 / 1.04 | 8.45 / 8.96 | 147.9 / 155.7 | 43.3 |
+| `BiVine-Toy` | 0.13 | 0.03 / 0.01 | 0.14 / 0.05 | 2.07 / 1.91 | 0.16 |
+| `BiVine-KEM-128` | 1.80 | 0.91 / 0.21 | 1.90 / 1.52 | 33.1 / 34.2 | 6.13 |
+| `BiVine-KEM-192` | 4.84 | 2.23 / 0.55 | 4.58 / 4.15 | 76.7 / 80.3 | 18.7 |
+| `BiVine-KEM-256` | 10.20 | 4.78 / 1.03 | 8.90 / 9.21 | 149.7 / 158.1 | 43.8 |
 
-Bare-metal decapsulation runs on one core with the `no_std` API. Best of four runs interleaved with the last $\mathbb{F}_{251}$ version (`bench/compare.py --baseline`), which is 14–22% slower in keygen, 33–37% in encaps, 53–55% in decaps and 63–66% in masked decaps at levels 1–5.
+Bare-metal decapsulation runs on one core with the `no_std` API. Best of four runs interleaved with the last $\mathbb{F}_{251}$ version (`bench/compare.py --baseline`), over which GF(2⁸) is 32–34% faster in keygen, 33–37% in encaps, 51–52% in decaps and 63–66% in masked decaps at levels 1–5. `BiVine-Toy` keygen is slower than over $\mathbb{F}_{251}$ (0.06 ms): its rows ($o = 10$) are shorter than one vector and take the scalar path.
 
-**Table 8.** x86-64: GitHub Actions runner, AMD EPYC 9V45 (4 vCPUs of a shared VM; AVX2). Times in milliseconds (stream / pre-exp.), best of four runs. The figures are indicative: the VM is shared and the runner type varies between runs.
+**Table 8.** x86-64: GitHub Actions runner, Intel Xeon 6973P-C (4 vCPUs of a shared VM; AVX2, GFNI). Times in milliseconds (stream / pre-exp.), best of four runs. The figures are indicative: the VM is shared, run-to-run spread was up to 22%, and the runner type varies between runs (the last $\mathbb{F}_{251}$ run used an AMD EPYC 9V45, so the two are not comparable; `bench/f256_kernels/condition4.md` has a controlled x86 comparison).
 
 | Parameter set | KeyGen | Encaps | Decaps | Masked decaps | Bare-metal decaps |
 |---|---:|---:|---:|---:|---:|
-| `BiVine-Toy` | 0.10 | 0.06 / 0.02 | 0.22 / 0.14 | 8.17 / 8.02 | 0.26 |
-| `BiVine-KEM-128` | 7.40 | 2.80 / 0.80 | 7.60 / 4.88 | 270.9 / 268.9 | 15.9 |
-| `BiVine-KEM-192` | 24.21 | 7.88 / 2.08 | 19.70 / 11.86 | 657.9 / 655.2 | 46.5 |
-| `BiVine-KEM-256` | 67.48 | 17.35 / 3.93 | 40.94 / 23.61 | 1,332.8 / 1,312.3 | 108.6 |
+| `BiVine-Toy` | 0.31 | 0.05 / 0.01 | 0.26 / 0.13 | 4.03 / 3.70 | 0.30 |
+| `BiVine-KEM-128` | 5.76 | 1.93 / 0.36 | 3.97 / 2.26 | 67.9 / 66.0 | 10.4 |
+| `BiVine-KEM-192` | 18.41 | 5.50 / 0.97 | 10.48 / 6.12 | 154.2 / 150.1 | 31.7 |
+| `BiVine-KEM-256` | 48.25 | 12.55 / 2.11 | 22.83 / 13.09 | 299.7 / 293.5 | 73.9 |
 
 On the same parameters and in interleaved runs, moving the plain decapsulation onto the shared core with the redundant FO decision cost between 1% and 22% (best of three); KeyGen and Encaps, which did not change, moved by up to 17% in the same runs, so part of that is noise. Masked decapsulation became 3–14% faster, because the share barriers are now inline instead of out-of-line calls.
 
