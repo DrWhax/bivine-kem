@@ -432,12 +432,16 @@ fn share_barrier_slice(s: &[Fp]) {
 /// intermediates cancels a mask even when refreshing a 1-share input `[x, 0, 0]`.
 #[inline]
 fn sec_refresh3_u64(a: [u64; 3], rng: &mut MaskRng) -> [u64; 3] {
+    #[cfg(test)]
+    let _probe = tests::probe::Scope::new("sec_refresh3_u64");
     let r01 = rng.next_u64();
     let r02 = rng.next_u64();
     let r12 = rng.next_u64();
     let y0 = share_barrier_u64(share_barrier_u64(a[0] ^ r01) ^ r02);
     let y1 = share_barrier_u64(share_barrier_u64(a[1] ^ r12) ^ r01);
     let y2 = share_barrier_u64(share_barrier_u64(a[2] ^ r02) ^ r12);
+    #[cfg(test)]
+    tests::probe::sec_refresh3_u64(a, [r01, r02, r12], [y0, y1, y2]);
     [y0, y1, y2]
 }
 
@@ -446,6 +450,8 @@ fn sec_refresh3_u64(a: [u64; 3], rng: &mut MaskRng) -> [u64; 3] {
 /// using 3 fresh independent random `u64` masks `(r01, r02, r12)` (`Lean Theorem 76`).
 #[inline]
 fn sec_and3_u64(a: [u64; 3], b: [u64; 3], rng: &mut MaskRng) -> [u64; 3] {
+    #[cfg(test)]
+    let _probe = tests::probe::Scope::new("sec_and3_u64");
     let r01 = rng.next_u64();
     let r02 = rng.next_u64();
     let r12 = rng.next_u64();
@@ -457,11 +463,17 @@ fn sec_and3_u64(a: [u64; 3], b: [u64; 3], rng: &mut MaskRng) -> [u64; 3] {
     let c0 = share_barrier_u64(share_barrier_u64((a[0] & b[0]) ^ r01) ^ r02);
     let c1 = share_barrier_u64(share_barrier_u64((a[1] & b[1]) ^ z01) ^ r12);
     let c2 = share_barrier_u64(share_barrier_u64((a[2] & b[2]) ^ z02) ^ z12);
+    #[cfg(test)]
+    tests::probe::sec_and3_u64(a, b, [r01, r02, r12], [z01, z02, z12], [c0, c1, c2]);
     [c0, c1, c2]
 }
 
 #[inline]
 fn sec_not3_u64(a: [u64; 3]) -> [u64; 3] {
+    #[cfg(test)]
+    let _probe = tests::probe::Scope::new("sec_not3_u64");
+    #[cfg(test)]
+    tests::probe::sec_not3_u64(a);
     [share_barrier_u64(!a[0]), share_barrier_u64(a[1]), share_barrier_u64(a[2])]
 }
 
@@ -477,6 +489,10 @@ fn sec_xor3_u64(a: [u64; 3], b: [u64; 3]) -> [u64; 3] {
 /// 2nd-order ($2$-SNI) 3-share Boolean OR on `u64` (`!((!a) & (!b))`).
 #[inline]
 fn sec_or3_u64(a: [u64; 3], b: [u64; 3], rng: &mut MaskRng) -> [u64; 3] {
+    #[cfg(test)]
+    let _probe = tests::probe::Scope::new("sec_or3_u64");
+    #[cfg(test)]
+    tests::probe::sec_or3_u64(a, b);
     sec_not3_u64(sec_and3_u64(sec_not3_u64(a), sec_not3_u64(b), rng))
 }
 
@@ -781,6 +797,8 @@ fn zero_and_poison3(
 
     // Fold 64 bits down to bit 0: OR-fold for any_nz/dup_nz, AND-fold for comp_zero
     for shift in [32u32, 16, 8, 4, 2, 1] {
+        #[cfg(test)]
+        let probe_hi_any = tests::probe::Scope::tagged("zero_and_poison3.fold", u64::from(shift));
         // The shifted copy is refreshed: without it, two ISW partial products of the OR/AND
         // gadget hold all three shares of one lane bit (a second-order leak of fo_ok).
         let hi_any = sec_refresh3_u64(
@@ -792,7 +810,11 @@ fn zero_and_poison3(
             rng,
         );
         any_nz = sec_or3_u64(any_nz, hi_any, rng);
+        #[cfg(test)]
+        drop(probe_hi_any);
 
+        #[cfg(test)]
+        let probe_hi_dup = tests::probe::Scope::tagged("zero_and_poison3.fold", u64::from(shift));
         // The shifted copy is refreshed: without it, two ISW partial products of the OR/AND
         // gadget hold all three shares of one lane bit (a second-order leak of fo_ok).
         let hi_dup = sec_refresh3_u64(
@@ -804,7 +826,11 @@ fn zero_and_poison3(
             rng,
         );
         dup_nz = sec_or3_u64(dup_nz, hi_dup, rng);
+        #[cfg(test)]
+        drop(probe_hi_dup);
 
+        #[cfg(test)]
+        let probe_hi_cmp = tests::probe::Scope::tagged("zero_and_poison3.fold", u64::from(shift));
         // The shifted copy is refreshed: without it, two ISW partial products of the OR/AND
         // gadget hold all three shares of one lane bit (a second-order leak of fo_ok).
         let hi_cmp = sec_refresh3_u64(
@@ -816,6 +842,8 @@ fn zero_and_poison3(
             rng,
         );
         comp_zero = sec_and3_u64(comp_zero, hi_cmp, rng);
+        #[cfg(test)]
+        drop(probe_hi_cmp);
     }
 
     // Keyed poison: poison ^= R & broadcast(nonzero_B). `R = R0 ^ R1 ^ R2` is fresh, uniform and
@@ -867,12 +895,16 @@ fn zero_and_poison3(
 /// pair of first-step intermediates cancels a mask even when lifting a 1-share input `[x, 0, 0]`.
 #[inline(always)] // never an out-of-line call: the ABI would pack the three share bytes into one register
 fn isw_refresh3_fp(a: [Fp; 3], rng: &mut MaskRng) -> [Fp; 3] {
+    #[cfg(test)]
+    let _probe = tests::probe::Scope::new("isw_refresh3_fp");
     let r01 = rng.next_fp();
     let r02 = rng.next_fp();
     let r12 = rng.next_fp();
     let y0 = share_barrier_fp(share_barrier_fp(a[0] + r01) + r02);
     let y1 = share_barrier_fp(share_barrier_fp(a[1] + r12) + r01);
     let y2 = share_barrier_fp(share_barrier_fp(a[2] + r02) + r12);
+    #[cfg(test)]
+    tests::probe::isw_refresh3_fp(a, [r01, r02, r12], [y0, y1, y2]);
     [y0, y1, y2]
 }
 
@@ -880,6 +912,8 @@ fn isw_refresh3_fp(a: [Fp; 3], rng: &mut MaskRng) -> [Fp; 3] {
 /// 3-mask refresh on `b` (safe even when `a` and `b` are correlated or identical!).
 #[inline(always)] // never an out-of-line call: the ABI would pack the three share bytes into one register
 fn isw_mul3_ref(a: [Fp; 3], b: [Fp; 3], rng: &mut MaskRng) -> [Fp; 3] {
+    #[cfg(test)]
+    let _probe = tests::probe::Scope::new("isw_mul3_ref");
     let br = isw_refresh3_fp(b, rng);
     let r01 = rng.next_fp();
     let r02 = rng.next_fp();
@@ -892,6 +926,8 @@ fn isw_mul3_ref(a: [Fp; 3], b: [Fp; 3], rng: &mut MaskRng) -> [Fp; 3] {
     let c0 = share_barrier_fp(share_barrier_fp(a[0] * br[0] + r01) + r02);
     let c1 = share_barrier_fp(share_barrier_fp(a[1] * br[1] + z01) + r12);
     let c2 = share_barrier_fp(share_barrier_fp(a[2] * br[2] + z02) + z12);
+    #[cfg(test)]
+    tests::probe::isw_mul3_ref(a, b, br, [r01, r02, r12], [z01, z02, z12], [c0, c1, c2]);
     [c0, c1, c2]
 }
 
@@ -899,6 +935,8 @@ fn isw_mul3_ref(a: [Fp; 3], b: [Fp; 3], rng: &mut MaskRng) -> [Fp; 3] {
 /// (`(a0 + a1 + a2)^2 = a0^2 + a1^2 + a2^2`), so it needs no masks and never combines shares.
 #[inline(always)] // never an out-of-line call: the ABI would pack the three share bytes into one register
 fn isw_pow2k3(a: [Fp; 3], e: u32) -> [Fp; 3] {
+    #[cfg(test)]
+    let _probe = tests::probe::Scope::new("isw_pow2k3");
     let mut out = a;
     for _ in 0..e {
         out = [
@@ -907,6 +945,8 @@ fn isw_pow2k3(a: [Fp; 3], e: u32) -> [Fp; 3] {
             share_barrier_fp(out[2] * out[2]),
         ];
     }
+    #[cfg(test)]
+    tests::probe::isw_pow2k3(a, e, out);
     out
 }
 
@@ -915,6 +955,8 @@ fn isw_pow2k3(a: [Fp; 3], e: u32) -> [Fp; 3] {
 /// refreshes its second operand, so correlated operands such as `x^2` and `x` are safe).
 #[inline(always)] // never an out-of-line call: the ABI would pack the three share bytes into one register
 fn isw_inv_and_nz3(x1: [Fp; 3], rng: &mut MaskRng) -> ([Fp; 3], [Fp; 3]) {
+    #[cfg(test)]
+    let _probe = tests::probe::Scope::new("isw_inv_and_nz3");
     let x2 = isw_pow2k3(x1, 1);
     let x3 = isw_mul3_ref(x2, x1, rng);
     let x12 = isw_pow2k3(x3, 2);
@@ -923,6 +965,8 @@ fn isw_inv_and_nz3(x1: [Fp; 3], rng: &mut MaskRng) -> ([Fp; 3], [Fp; 3]) {
     let x252 = isw_mul3_ref(x240, x12, rng);
     let x254 = isw_mul3_ref(x252, x2, rng);
     let x255 = isw_mul3_ref(x254, x1, rng);
+    #[cfg(test)]
+    tests::probe::isw_inv_and_nz3(x1, x254, x255);
     (x254, x255)
 }
 
@@ -4907,15 +4951,978 @@ mod tests {
         );
     }
 
-    /// Simulated 1st-Order Univariate AND 2nd-Order Bivariate Centered-Product Hamming-Weight TVLA
-    /// across BOTH outputs AND internal intermediate wires (`z01, z02, z12`, share bit-planes,
-    /// the masked inverse, and 3-share `isw_mul_proj_mat3`) for `isw_mul3_ref`, `sec_and3_u64`,
-    /// `bitslice_shares3_x64`, `isw_inv_and_nz3`, and Step-6B 3-share `Pi` projection (4,000 traces per class).
-    /// Verifies BOTH `|t_1st| < 4.5` AND `|t_2nd| < 4.5` across all measured wire tuples!
+    // ============================================================================================
+    // Probing-model leakage tests on recorded gadget wires
+    // ============================================================================================
+
+    /// Test-only wire recorder behind the `#[cfg(test)]` probe hooks of `isw_refresh3_fp`,
+    /// `isw_mul3_ref`, `isw_pow2k3`, `isw_inv_and_nz3`, `sec_refresh3_u64`, `sec_and3_u64`,
+    /// `sec_not3_u64`, `sec_or3_u64` and the OR/AND fold of `zero_and_poison3`. Outside
+    /// `cfg(test)` the hooks do not exist, so release code generation is unchanged.
+    ///
+    /// Each gadget call opens a [`Scope`] (nested gadget calls are nested scopes) and records its
+    /// wires once, just before it returns: input shares, masks, every partial product, every
+    /// partial sum in the order the gadget evaluates it, and output shares. The partial products
+    /// and sums are recomputed from the gadget's own operands and masks, and every record checks
+    /// that they add up to the outputs the gadget computed, so a probe cannot drift from its
+    /// gadget unnoticed. When a scope closes it appends one [`Frame`] (children before their
+    /// parent) at its nesting depth: a gadget invocation is its frame plus the deeper frames just
+    /// before it.
+    ///
+    /// Recording is per thread and off by default; a hook then costs two thread-local reads.
+    pub(super) mod probe {
+        extern crate std;
+
+        use alloc::vec::Vec;
+        use core::cell::{Cell, RefCell};
+
+        use crate::field::Fp;
+
+        /// What the recorder keeps.
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        pub(crate) enum Capture {
+            Off,
+            /// Every gadget call.
+            All,
+            /// Only the scopes of this kind and the gadget calls inside them.
+            Within(&'static str),
+        }
+
+        /// The wires of one gadget call: `Rec::vals[start..start + names.len()]`.
+        #[derive(Clone, Copy, Debug)]
+        pub(crate) struct Frame {
+            pub(crate) kind: &'static str,
+            /// Public parameter of the call (the shift of a fold step), 0 otherwise.
+            pub(crate) tag: u64,
+            pub(crate) depth: usize,
+            /// 8 for `Fp` wires, 64 for `u64` wires.
+            pub(crate) width: u32,
+            pub(crate) names: &'static [&'static str],
+            pub(crate) start: usize,
+        }
+
+        pub(crate) struct Rec {
+            pub(crate) frames: Vec<Frame>,
+            pub(crate) vals: Vec<u64>,
+            open: Vec<(Frame, bool)>,
+            within: usize,
+        }
+
+        std::thread_local! {
+            static CAPTURE: Cell<Capture> = const { Cell::new(Capture::Off) };
+            static REC: RefCell<Rec> = const {
+                RefCell::new(Rec { frames: Vec::new(), vals: Vec::new(), open: Vec::new(), within: 0 })
+            };
+        }
+
+        fn capture() -> Capture {
+            CAPTURE.with(Cell::get)
+        }
+
+        /// Clears the record and starts recording on this thread.
+        pub(crate) fn start(c: Capture) {
+            REC.with(|r| {
+                let mut r = r.borrow_mut();
+                r.frames.clear();
+                r.vals.clear();
+                r.open.clear();
+                r.within = 0;
+            });
+            CAPTURE.with(|x| x.set(c));
+        }
+
+        /// Stops recording; the record stays readable through [`read`].
+        pub(crate) fn stop() {
+            CAPTURE.with(|x| x.set(Capture::Off));
+        }
+
+        pub(crate) fn read<R>(f: impl FnOnce(&Rec) -> R) -> R {
+            REC.with(|r| f(&r.borrow()))
+        }
+
+        /// Guard of one gadget call.
+        pub(crate) struct Scope(bool);
+
+        impl Scope {
+            pub(crate) fn new(kind: &'static str) -> Self {
+                Self::tagged(kind, 0)
+            }
+
+            pub(crate) fn tagged(kind: &'static str, tag: u64) -> Self {
+                let c = capture();
+                if c == Capture::Off {
+                    return Scope(false);
+                }
+                REC.with(|r| {
+                    let mut r = r.borrow_mut();
+                    let inside = c == Capture::Within(kind);
+                    r.within += usize::from(inside);
+                    let (depth, start) = (r.open.len(), r.vals.len());
+                    r.open.push((Frame { kind, tag, depth, width: 0, names: &[], start }, inside));
+                });
+                Scope(true)
+            }
+        }
+
+        impl Drop for Scope {
+            fn drop(&mut self) {
+                if !self.0 {
+                    return;
+                }
+                let all = capture() == Capture::All;
+                REC.with(|r| {
+                    let mut r = r.borrow_mut();
+                    let (frame, inside) = r.open.pop().expect("probe: unbalanced scope");
+                    if all || r.within > 0 {
+                        r.frames.push(frame);
+                    }
+                    r.within -= usize::from(inside);
+                });
+            }
+        }
+
+        fn record(width: u32, names: &'static [&'static str], vals: &[u64]) {
+            assert_eq!(names.len(), vals.len());
+            let all = capture() == Capture::All;
+            REC.with(|r| {
+                let mut r = r.borrow_mut();
+                if !(all || r.within > 0) {
+                    return;
+                }
+                let start = r.vals.len();
+                r.vals.extend_from_slice(vals);
+                let top = &mut r.open.last_mut().expect("probe: wires recorded outside a scope").0;
+                assert!(top.names.is_empty(), "probe: {} recorded twice", top.kind);
+                (top.width, top.names, top.start) = (width, names, start);
+            });
+        }
+
+        fn active() -> bool {
+            capture() != Capture::Off
+        }
+
+        fn fp(x: Fp) -> u64 {
+            u64::from(x.value())
+        }
+
+        static REFRESH: [&str; 12] =
+            ["in0", "in1", "in2", "r01", "r02", "r12", "y0a", "y1a", "y2a", "out0", "out1", "out2"];
+        static ISW_MUL: [&str; 33] = [
+            "a0", "a1", "a2", "b0", "b1", "b2", "br0", "br1", "br2", "r01", "r02", "r12", "p00", "p01",
+            "p02", "p10", "p11", "p12", "p20", "p21", "p22", "z01a", "z02a", "z12a", "z01", "z02", "z12",
+            "c0a", "c1a", "c2a", "c0", "c1", "c2",
+        ];
+        static ISW_AND: [&str; 30] = [
+            "a0", "a1", "a2", "b0", "b1", "b2", "r01", "r02", "r12", "p00", "p01", "p02", "p10", "p11",
+            "p12", "p20", "p21", "p22", "z01a", "z02a", "z12a", "z01", "z02", "z12", "c0a", "c1a", "c2a",
+            "c0", "c1", "c2",
+        ];
+        static POW2K: [&str; 15] = [
+            "in0", "in1", "in2", "sq1.0", "sq1.1", "sq1.2", "sq2.0", "sq2.1", "sq2.2", "sq3.0", "sq3.1",
+            "sq3.2", "sq4.0", "sq4.1", "sq4.2",
+        ];
+        static INV: [&str; 9] = ["in0", "in1", "in2", "inv0", "inv1", "inv2", "nz0", "nz1", "nz2"];
+        static NOT: [&str; 4] = ["in0", "in1", "in2", "out0"];
+        static OR: [&str; 6] = ["a0", "a1", "a2", "b0", "b1", "b2"];
+
+        /// The 24 ISW wires after the operands: masks, the 9 partial products `a[i] * b[j]`, the
+        /// partial sums and the outputs, in the gadgets' evaluation order (shared by
+        /// `isw_mul3_ref` over GF(2^8) and `sec_and3_u64` over GF(2)^64).
+        #[allow(clippy::too_many_arguments)]
+        fn isw<T: Copy + PartialEq + core::fmt::Debug>(
+            a: [T; 3],
+            b: [T; 3],
+            r: [T; 3],
+            z: [T; 3],
+            c: [T; 3],
+            add: impl Fn(T, T) -> T,
+            mul: impl Fn(T, T) -> T,
+            gadget: &str,
+        ) -> [T; 24] {
+            let [r01, r02, r12] = r;
+            let p = |i: usize, j: usize| mul(a[i], b[j]);
+            let za = [add(r01, p(0, 1)), add(r02, p(0, 2)), add(r12, p(1, 2))];
+            let zz = [add(za[0], p(1, 0)), add(za[1], p(2, 0)), add(za[2], p(2, 1))];
+            assert_eq!(z, zz, "probe out of step with {gadget}");
+            let ca = [add(p(0, 0), r01), add(p(1, 1), z[0]), add(p(2, 2), z[1])];
+            let cc = [add(ca[0], r02), add(ca[1], r12), add(ca[2], z[2])];
+            assert_eq!(c, cc, "probe out of step with {gadget}");
+            [
+                r01, r02, r12, p(0, 0), p(0, 1), p(0, 2), p(1, 0), p(1, 1), p(1, 2), p(2, 0), p(2, 1),
+                p(2, 2), za[0], za[1], za[2], z[0], z[1], z[2], ca[0], ca[1], ca[2], c[0], c[1], c[2],
+            ]
+        }
+
+        pub(crate) fn isw_refresh3_fp(a: [Fp; 3], r: [Fp; 3], y: [Fp; 3]) {
+            if !active() {
+                return;
+            }
+            let [r01, r02, r12] = r;
+            let ya = [a[0] + r01, a[1] + r12, a[2] + r02];
+            assert_eq!(y, [ya[0] + r02, ya[1] + r01, ya[2] + r12], "probe out of step with isw_refresh3_fp");
+            let w = [a[0], a[1], a[2], r01, r02, r12, ya[0], ya[1], ya[2], y[0], y[1], y[2]];
+            record(8, &REFRESH, &w.map(fp));
+        }
+
+        pub(crate) fn isw_mul3_ref(a: [Fp; 3], b: [Fp; 3], br: [Fp; 3], r: [Fp; 3], z: [Fp; 3], c: [Fp; 3]) {
+            if !active() {
+                return;
+            }
+            let t = isw(a, br, r, z, c, |x, y| x + y, |x, y| x * y, "isw_mul3_ref");
+            let mut w = [0u64; 33];
+            for (k, x) in a.iter().chain(&b).chain(&br).chain(&t).enumerate() {
+                w[k] = fp(*x);
+            }
+            record(8, &ISW_MUL, &w);
+        }
+
+        pub(crate) fn isw_pow2k3(a: [Fp; 3], e: u32, out: [Fp; 3]) {
+            if !active() {
+                return;
+            }
+            let e = e as usize;
+            assert!(e <= 4, "probe: isw_pow2k3 names cover e <= 4");
+            let mut w = [0u64; 15];
+            let mut cur = a;
+            w[..3].copy_from_slice(&a.map(fp));
+            for k in 1..=e {
+                cur = cur.map(|s| s * s);
+                w[3 * k..3 * k + 3].copy_from_slice(&cur.map(fp));
+            }
+            assert_eq!(cur, out, "probe out of step with isw_pow2k3");
+            record(8, &POW2K[..3 + 3 * e], &w[..3 + 3 * e]);
+        }
+
+        pub(crate) fn isw_inv_and_nz3(x: [Fp; 3], inv: [Fp; 3], nz: [Fp; 3]) {
+            if !active() {
+                return;
+            }
+            let w = [x[0], x[1], x[2], inv[0], inv[1], inv[2], nz[0], nz[1], nz[2]];
+            record(8, &INV, &w.map(fp));
+        }
+
+        pub(crate) fn sec_refresh3_u64(a: [u64; 3], r: [u64; 3], y: [u64; 3]) {
+            if !active() {
+                return;
+            }
+            let [r01, r02, r12] = r;
+            let ya = [a[0] ^ r01, a[1] ^ r12, a[2] ^ r02];
+            assert_eq!(y, [ya[0] ^ r02, ya[1] ^ r01, ya[2] ^ r12], "probe out of step with sec_refresh3_u64");
+            record(64, &REFRESH, &[a[0], a[1], a[2], r01, r02, r12, ya[0], ya[1], ya[2], y[0], y[1], y[2]]);
+        }
+
+        pub(crate) fn sec_and3_u64(a: [u64; 3], b: [u64; 3], r: [u64; 3], z: [u64; 3], c: [u64; 3]) {
+            if !active() {
+                return;
+            }
+            let t = isw(a, b, r, z, c, |x, y| x ^ y, |x, y| x & y, "sec_and3_u64");
+            let mut w = [0u64; 30];
+            for (k, x) in a.iter().chain(&b).chain(&t).enumerate() {
+                w[k] = *x;
+            }
+            record(64, &ISW_AND, &w);
+        }
+
+        pub(crate) fn sec_not3_u64(a: [u64; 3]) {
+            if active() {
+                record(64, &NOT, &[a[0], a[1], a[2], !a[0]]);
+            }
+        }
+
+        pub(crate) fn sec_or3_u64(a: [u64; 3], b: [u64; 3]) {
+            if active() {
+                record(64, &OR, &[a[0], a[1], a[2], b[0], b[1], b[2]]);
+            }
+        }
+    }
+
+    // `std` and `format!`/`String` also when the crate itself is `no_std` (`--features alloc`).
+    extern crate std;
+    use alloc::format;
+    use alloc::string::String;
+    use probe::Capture;
+
+    /// Family-wise false-positive level of each leakage test: every statistic of one test is
+    /// compared with its chi-square bound at `LEAK_ALPHA / (number of statistics)` (Bonferroni).
+    const LEAK_ALPHA: f64 = 1e-6;
+
+    /// SplitMix64, for the tests' own choices (random projections), separate from `MaskRng`.
+    struct SplitMix(u64);
+
+    impl SplitMix {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+    }
+
+    /// Uniform 3-share sharing of `x`.
+    fn share3_fp(x: Fp, rng: &mut MaskRng) -> [Fp; 3] {
+        let m0 = rng.next_fp();
+        let m1 = rng.next_fp();
+        [m0, m1, x + m0 + m1]
+    }
+
+    fn share3_u64(x: u64, rng: &mut MaskRng) -> [u64; 3] {
+        let m0 = rng.next_u64();
+        let m1 = rng.next_u64();
+        [m0, m1, x ^ m0 ^ m1]
+    }
+
+    #[derive(Clone, Copy)]
+    struct Wire {
+        frame: usize,
+        name: &'static str,
+        width: u32,
+        /// Column in `Probed::bytes` (width 8) or `Probed::words` (width 64).
+        col: usize,
+    }
+
+    /// The wires recorded over `2 n` runs of one masked computation. Runs alternate between secret
+    /// class 0 and class 1; a column holds class 0 at `0..n` and class 1 at `n..2n`. The gadget
+    /// sequence is data-independent, so every run records the same frames.
+    struct Probed {
+        n: usize,
+        /// Frames of the first run; `start` is the index of the frame's first wire in `wires`.
+        frames: Vec<probe::Frame>,
+        wires: Vec<Wire>,
+        bytes: Vec<Vec<u8>>,
+        words: Vec<Vec<u64>>,
+    }
+
+    impl Probed {
+        fn collect(capture: Capture, n: usize, mut run: impl FnMut(usize)) -> Self {
+            let mut p = Probed { n, frames: Vec::new(), wires: Vec::new(), bytes: Vec::new(), words: Vec::new() };
+            for t in 0..2 * n {
+                let class = t & 1;
+                let row = class * n + t / 2;
+                probe::start(capture);
+                run(class);
+                probe::stop();
+                probe::read(|rec| {
+                    if t == 0 {
+                        for (fi, f) in rec.frames.iter().enumerate() {
+                            p.frames.push(probe::Frame { start: p.wires.len(), ..*f });
+                            for &name in f.names {
+                                let col = if f.width == 8 { p.bytes.len() } else { p.words.len() };
+                                p.wires.push(Wire { frame: fi, name, width: f.width, col });
+                                if f.width == 8 {
+                                    p.bytes.push(vec![0u8; 2 * n]);
+                                } else {
+                                    p.words.push(vec![0u64; 2 * n]);
+                                }
+                            }
+                        }
+                    }
+                    assert_eq!(rec.frames.len(), p.frames.len(), "data-dependent gadget sequence");
+                    for (f, g) in rec.frames.iter().zip(&p.frames) {
+                        assert!(
+                            f.kind == g.kind && f.tag == g.tag && f.depth == g.depth && f.names.len() == g.names.len(),
+                            "data-dependent gadget sequence"
+                        );
+                        for k in 0..f.names.len() {
+                            let w = p.wires[g.start + k];
+                            let v = rec.vals[f.start + k];
+                            if w.width == 8 {
+                                p.bytes[w.col][row] = v as u8;
+                            } else {
+                                p.words[w.col][row] = v;
+                            }
+                        }
+                    }
+                });
+            }
+            p
+        }
+
+        fn label(&self, w: usize) -> String {
+            let wire = &self.wires[w];
+            let f = &self.frames[wire.frame];
+            if f.tag != 0 {
+                format!("{}(shift {})#{}.{}", f.kind, f.tag, wire.frame, wire.name)
+            } else {
+                format!("{}#{}.{}", f.kind, wire.frame, wire.name)
+            }
+        }
+
+        /// The wires of the gadget invocation whose frame is `fi`: that frame and the deeper
+        /// frames just before it.
+        fn invocation(&self, fi: usize) -> Vec<usize> {
+            let d = self.frames[fi].depth;
+            let mut first = fi;
+            while first > 0 && self.frames[first - 1].depth > d {
+                first -= 1;
+            }
+            let start = self.frames[first].start;
+            let end = self.frames[fi].start + self.frames[fi].names.len();
+            (start..end).collect()
+        }
+
+        /// `wires` without repeats: a wire whose column equals an earlier one (an operand that is
+        /// also the output of the previous gadget) is dropped.
+        fn distinct(&self, wires: &[usize]) -> Vec<usize> {
+            let mut keep: Vec<usize> = Vec::new();
+            for &w in wires {
+                let wire = self.wires[w];
+                let dup = keep.iter().any(|&k| {
+                    let kw = self.wires[k];
+                    kw.width == wire.width
+                        && if wire.width == 8 {
+                            self.bytes[kw.col] == self.bytes[wire.col]
+                        } else {
+                            self.words[kw.col] == self.words[wire.col]
+                        }
+                });
+                if !dup {
+                    keep.push(w);
+                }
+            }
+            keep
+        }
+    }
+
+    /// A `Probed` made of given columns (positive controls): wire `k` is `cols[k]`, class 0 at
+    /// `0..n` and class 1 at `n..2n`.
+    fn synthetic(n: usize, width: u32, bytes: Vec<Vec<u8>>, words: Vec<Vec<u64>>) -> Probed {
+        static NAMES: [&str; 2] = ["u", "v"];
+        let frames = vec![probe::Frame { kind: "control", tag: 0, depth: 0, width, names: &NAMES, start: 0 }];
+        let wires = (0..2).map(|k| Wire { frame: 0, name: NAMES[k], width, col: k }).collect();
+        Probed { n, frames, wires, bytes, words }
+    }
+
+    /// One homogeneity statistic: Pearson chi-square of a histogram of class 0 against the same
+    /// histogram of class 1 (equal sample sizes), on wires `a` and `b` (`a == b`: first order).
+    struct Stat {
+        x2: f64,
+        df: usize,
+        a: usize,
+        b: usize,
+        what: String,
+    }
+
+    /// `sum (a_i - b_i)^2 / (a_i + b_i)` over the non-empty bins: Pearson's statistic for two
+    /// samples of equal size, asymptotically chi-square with (non-empty bins - 1) degrees of
+    /// freedom when both come from the same distribution.
+    fn pearson2(ha: &[u32], hb: &[u32]) -> (f64, usize) {
+        let (mut x2, mut bins) = (0.0f64, 0usize);
+        for (&a, &b) in ha.iter().zip(hb) {
+            if a + b > 0 {
+                let d = f64::from(a) - f64::from(b);
+                x2 += d * d / f64::from(a + b);
+                bins += 1;
+            }
+        }
+        (x2, bins.saturating_sub(1))
+    }
+
+    /// An upper bound on the `p` upper quantile of chi-square(`df`), from the Chernoff bound
+    /// `P[X >= u df] <= exp(-(df/2)(u - 1 - ln u))` for `u > 1`. It lies above the exact quantile
+    /// (for p near 1e-11 by about 15% at df = 15 and 1-2% at df = 4095), so the tests err towards
+    /// passing a secure gadget, never towards flagging one.
+    fn chi2_bound(df: usize, p: f64) -> f64 {
+        if df == 0 {
+            return 0.0;
+        }
+        let k = df as f64;
+        let target = -2.0 * p.ln() / k;
+        let g = |u: f64| u - 1.0 - u.ln();
+        let (mut lo, mut hi) = (1.0f64, 2.0f64);
+        while g(hi) < target {
+            hi *= 2.0;
+        }
+        for _ in 0..200 {
+            let mid = 0.5 * (lo + hi);
+            if g(mid) < target {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        hi * k
+    }
+
+    /// Bonferroni check of `stats` at family-wise level `LEAK_ALPHA`: every statistic must stay
+    /// under its chi-square bound. Prints the worst one; on failure, panics with the five worst.
+    fn assert_no_leak(test: &str, p: &Probed, stats: &[Stat]) {
+        assert!(!stats.is_empty(), "{test}: nothing measured");
+        let p_each = LEAK_ALPHA / stats.len() as f64;
+        let mut rows: Vec<(f64, &Stat, f64)> = stats
+            .iter()
+            .map(|s| {
+                let bound = chi2_bound(s.df, p_each);
+                let ratio = if s.df == 0 { 0.0 } else { s.x2 / bound };
+                (ratio, s, bound)
+            })
+            .collect();
+        rows.sort_by(|x, y| y.0.total_cmp(&x.0));
+        let show = |(ratio, s, bound): &(f64, &Stat, f64)| {
+            let wires = if s.a == s.b {
+                p.label(s.a)
+            } else {
+                format!("{} x {}", p.label(s.a), p.label(s.b))
+            };
+            format!("X2 = {:.1} (df {}) vs bound {:.1} [ratio {:.3}] on {} {}", s.x2, s.df, bound, ratio, wires, s.what)
+        };
+        std::println!("{test}: {} statistics, {} runs per class; worst: {}", stats.len(), p.n, show(&rows[0]));
+        if rows[0].0 >= 1.0 {
+            let worst: Vec<String> = rows.iter().take(5).map(show).collect();
+            panic!(
+                "{test}: wire distribution depends on the secret ({} of {} statistics over the bound):\n  {}",
+                rows.iter().filter(|r| r.0 >= 1.0).count(),
+                stats.len(),
+                worst.join("\n  ")
+            );
+        }
+    }
+
+    /// First order: the histogram of each wire, class 0 against class 1. Byte wires: all 256
+    /// values. `u64` wires: each of the 8 byte lanes (256 values each).
+    fn first_order(p: &Probed, wires: &[usize], out: &mut Vec<Stat>) {
+        let n = p.n;
+        for &w in wires {
+            let wire = p.wires[w];
+            let lanes = if wire.width == 8 { 1 } else { 8 };
+            for lane in 0..lanes {
+                let mut h = [[0u32; 256]; 2];
+                for t in 0..2 * n {
+                    let v = if wire.width == 8 {
+                        p.bytes[wire.col][t]
+                    } else {
+                        (p.words[wire.col][t] >> (8 * lane)) as u8
+                    };
+                    h[usize::from(t >= n)][usize::from(v)] += 1;
+                }
+                let (x2, df) = pearson2(&h[0], &h[1]);
+                let what = if lanes == 1 { String::new() } else { format!("[byte {lane}]") };
+                out.push(Stat { x2, df, a: w, b: w, what });
+            }
+        }
+    }
+
+    /// Runs `job` over `items` split across the available cores (`parallel` feature), or on this
+    /// thread, and concatenates the results in order.
+    fn par_map<I: Sync, O: Send>(items: &[I], job: impl Fn(&[I]) -> Vec<O> + Sync) -> Vec<O> {
+        if !cfg!(feature = "parallel") {
+            return job(items);
+        }
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(16);
+        let chunk = items.len().div_ceil(threads).max(1);
+        let job = &job;
+        std::thread::scope(|s| {
+            let handles: Vec<_> = items.chunks(chunk).map(|c| s.spawn(move || job(c))).collect();
+            handles.into_iter().flat_map(|h| h.join().unwrap()).collect()
+        })
+    }
+
+    /// Bits of the 6-bit projections used for second-order tests on byte wires (4096-bin joints).
+    const PROJ_BITS: u32 = 6;
+
+    /// A random full-rank GF(2)-linear map GF(2)^8 -> GF(2)^6, as a 256-entry table.
+    fn random_projection(g: &mut SplitMix) -> [u8; 256] {
+        let rows: [u8; PROJ_BITS as usize] = loop {
+            let rows: [u8; PROJ_BITS as usize] = core::array::from_fn(|_| g.next() as u8);
+            // Rank over GF(2) by elimination on the leading bit.
+            let mut basis: Vec<u8> = Vec::new();
+            for &r in &rows {
+                let mut v = r;
+                for &b in &basis {
+                    v = v.min(v ^ b);
+                }
+                if v != 0 {
+                    basis.push(v);
+                    basis.sort_unstable_by(|x, y| y.cmp(x));
+                }
+            }
+            if basis.len() == PROJ_BITS as usize {
+                break rows;
+            }
+        };
+        core::array::from_fn(|v| {
+            let mut o = 0u8;
+            for (k, &r) in rows.iter().enumerate() {
+                o |= (((r & v as u8).count_ones() & 1) as u8) << k;
+            }
+            o
+        })
+    }
+
+    /// Second order on byte wires: for every pair of distinct `wires`, the joint histogram of
+    /// their 6-bit projections (4096 bins), class 0 against class 1. Each wire gets its own random
+    /// full-rank projection (from `seed`). A 6-bit projection keeps 63 x 63 of the 255 x 255 mixed
+    /// Walsh characters of the pair; any two 6-dimensional subspaces of GF(2)^8 meet in at least
+    /// 4 dimensions, so a linear relation `u + v = f(secret)` is always seen, and the leakage of
+    /// products, which spreads over all characters, keeps about 6% of its chi-square divergence
+    /// (the full 65,536-bin joint would need far more runs per class to have valid counts).
+    fn second_order_bytes(p: &Probed, wires: &[usize], seed: u64, what: &str, out: &mut Vec<Stat>) {
+        let n = p.n;
+        let mut g = SplitMix(seed);
+        let proj: Vec<Vec<u8>> = wires
+            .iter()
+            .map(|&w| {
+                assert_eq!(p.wires[w].width, 8);
+                let tab = random_projection(&mut g);
+                p.bytes[p.wires[w].col].iter().map(|&v| tab[usize::from(v)]).collect()
+            })
+            .collect();
+        let pairs: Vec<(usize, usize)> =
+            (0..wires.len()).flat_map(|i| (i + 1..wires.len()).map(move |j| (i, j))).collect();
+        let stats = par_map(&pairs, |chunk| {
+            let mut h = vec![0u32; 2 << (2 * PROJ_BITS)];
+            chunk
+                .iter()
+                .map(|&(i, j)| {
+                    h.fill(0);
+                    let (u, v) = (&proj[i], &proj[j]);
+                    let (h0, h1) = h.split_at_mut(1 << (2 * PROJ_BITS));
+                    for t in 0..n {
+                        h0[((usize::from(u[t]) << PROJ_BITS) | usize::from(v[t])) & 4095] += 1;
+                    }
+                    for t in n..2 * n {
+                        h1[((usize::from(u[t]) << PROJ_BITS) | usize::from(v[t])) & 4095] += 1;
+                    }
+                    pearson2(h0, h1)
+                })
+                .collect()
+        });
+        for (&(i, j), (x2, df)) in pairs.iter().zip(stats) {
+            out.push(Stat { x2, df, a: wires[i], b: wires[j], what: format!("[{what}]") });
+        }
+    }
+
+    /// Positions `m` used for the bit tuples `(m, m - s)` of a fold step with shift `s`: runs of
+    /// `s` positions starting at `s + 3 s k`. The wires of a step at bit `m` depend on the
+    /// accumulator bits `m` and `m + s` and on mask bits at `m`, so the tuple at `(m, m - s)` uses
+    /// accumulator bits `m - s, m, m + s` only; with these runs no two tuples share a bit, and the
+    /// tuples of one run are independent samples (the accumulator's sharing is fresh per bit).
+    fn tuple_positions(s: u32) -> u64 {
+        let mut mask = 0u64;
+        let mut base = s;
+        while base < 64 {
+            for m in base..(base + s).min(64) {
+                mask |= 1 << m;
+            }
+            base += 3 * s;
+        }
+        mask
+    }
+
+    /// Second order on `u64` wires of the bitwise gadgets, for every pair of `wires` (a wire with
+    /// itself included: bit pairs within one word). Shift `s > 0`: the 4-bit tuple
+    /// `(u[m], u[m - s], v[m], v[m - s])` at the positions of `tuple_positions(s)`, the bits the
+    /// fold step with shift `s` combines (16 bins). `s == 0`: the 2-bit tuple `(u[m], v[m])` at
+    /// all 64 positions (4 bins). Counts are pooled over positions and runs.
+    fn second_order_words(p: &Probed, wires: &[usize], s: u32, what: &str, out: &mut Vec<Stat>) {
+        let n = p.n;
+        let pairs: Vec<(usize, usize)> =
+            (0..wires.len()).flat_map(|i| (i..wires.len()).map(move |j| (i, j))).collect();
+        let mk = if s == 0 { u64::MAX } else { tuple_positions(s) };
+        let stats = par_map(&pairs, |chunk| {
+            chunk
+                .iter()
+                .map(|&(i, j)| {
+                    let (cu, cv) = (&p.words[p.wires[wires[i]].col], &p.words[p.wires[wires[j]].col]);
+                    let mut h = [[0u32; 16]; 2];
+                    for t in 0..2 * n {
+                        let (u, v) = (cu[t], cv[t]);
+                        let hc = &mut h[usize::from(t >= n)];
+                        let (lo_u, lo_v) = if s == 0 { (u64::MAX, u64::MAX) } else { (u << s, v << s) };
+                        let ab = [!u & !lo_u & mk, !u & lo_u & mk, u & !lo_u & mk, u & lo_u & mk];
+                        let cd = [!v & !lo_v, !v & lo_v, v & !lo_v, v & lo_v];
+                        for x in 0..4 {
+                            for y in 0..4 {
+                                hc[4 * x + y] += (ab[x] & cd[y]).count_ones();
+                            }
+                        }
+                    }
+                    pearson2(&h[0], &h[1])
+                })
+                .collect()
+        });
+        for (&(i, j), (x2, df)) in pairs.iter().zip(stats) {
+            out.push(Stat { x2, df, a: wires[i], b: wires[j], what: format!("[{what}, s = {s}]") });
+        }
+    }
+
+    /// Records one `isw_inv_and_nz3` call per run on a fresh uniform sharing of `x[class]`.
+    fn probe_inv_chain(x: [u8; 2], n: usize, rng: &mut MaskRng) -> Probed {
+        Probed::collect(Capture::All, n, |class| {
+            let sh = share3_fp(Fp::new(x[class]), rng);
+            let _ = isw_inv_and_nz3(sh, rng);
+        })
+    }
+
+    /// Records the OR/AND fold of one `zero_and_poison3` call per run: class 0 has `D == 0`,
+    /// class 1 a fixed `D` with every one of its 64 elements nonzero (so the fold's input is the
+    /// all-zero or the all-one word: the secret is whether `D == 0`, i.e. fo_ok). Every run uses
+    /// a fresh uniform sharing of `D`.
+    fn probe_fold(n: usize, rng: &mut MaskRng) -> Probed {
+        let len = 64;
+        let d: Vec<Fp> = (0..len).map(|i| Fp::new(1 + ((i * 37) % 255) as u8)).collect();
+        let mut sh = [vec![Fp::ZERO; len], vec![Fp::ZERO; len], vec![Fp::ZERO; len]];
+        Probed::collect(Capture::Within("zero_and_poison3.fold"), n, |class| {
+            for i in 0..len {
+                let x = if class == 0 { Fp::ZERO } else { d[i] };
+                let s3 = share3_fp(x, rng);
+                for s in 0..3 {
+                    sh[s][i] = s3[s];
+                }
+            }
+            let zc = zero_and_poison3(&sh[0], &sh[1], &sh[2], len, 0, rng);
+            assert_eq!(zc.is_zero[0] ^ zc.is_zero[1] ^ zc.is_zero[2], (class == 0) as u8);
+        })
+    }
+
+    /// (a) First order, every recorded wire of every probed gadget (inputs, masks, each partial
+    /// product and partial sum, outputs), fixed-vs-fixed secrets: `isw_refresh3_fp`,
+    /// `isw_mul3_ref` (independent operands and one operand used twice), `isw_pow2k3`, the whole
+    /// `isw_inv_and_nz3` chain (x^254 and x^255), `sec_refresh3_u64`, `sec_and3_u64`,
+    /// `sec_or3_u64` (with its `sec_not3_u64`s), and the OR/AND fold of `zero_and_poison3`
+    /// (secret: `D == 0`). Inputs are fresh uniform sharings. Statistic: Pearson chi-square of the
+    /// wire's 256-bin histogram (each byte lane of a `u64` wire), Bonferroni at 1e-6 overall with
+    /// the Chernoff bound of `chi2_bound`.
+    #[test]
+    fn test_probe_first_order_every_wire() {
+        let mut rng = MaskRng::new(0, &[0xA1u8; 32]);
+        let n = 1 << 15;
+        // (run, X2, df, wire): one Bonferroni family over every wire of every run.
+        let mut rows: Vec<(String, f64, usize, String)> = Vec::new();
+        let mut chain_frames = Vec::new();
+        let mut add = |what: String, p: Probed| {
+            let wires = p.distinct(&(0..p.wires.len()).collect::<Vec<_>>());
+            let mut stats = Vec::new();
+            first_order(&p, &wires, &mut stats);
+            for s in stats {
+                rows.push((what.clone(), s.x2, s.df, format!("{} {}", p.label(s.a), s.what)));
+            }
+            if what.starts_with("isw_inv_and_nz3") {
+                chain_frames = p.frames.iter().map(|f| f.kind).collect::<Vec<_>>();
+            }
+        };
+
+        for x in [[0x00u8, 0x01], [0x53, 0xCA]] {
+            let vs = format!("{:#04x} vs {:#04x}", x[0], x[1]);
+            add(format!("isw_refresh3_fp, x = {vs}"), Probed::collect(Capture::All, n, |c| {
+                let a = share3_fp(Fp::new(x[c]), &mut rng);
+                let _ = isw_refresh3_fp(a, &mut rng);
+            }));
+            add(format!("isw_mul3_ref(x, 1/x), x = {vs}"), Probed::collect(Capture::All, n, |c| {
+                let a = share3_fp(Fp::new(x[c]), &mut rng);
+                let b = share3_fp(Fp::new(x[c]).inv(), &mut rng);
+                let _ = isw_mul3_ref(a, b, &mut rng);
+            }));
+            add(format!("isw_mul3_ref(a, a), a = {vs}"), Probed::collect(Capture::All, n, |c| {
+                let a = share3_fp(Fp::new(x[c]), &mut rng);
+                let _ = isw_mul3_ref(a, a, &mut rng);
+            }));
+            add(format!("isw_pow2k3(x, 4), x = {vs}"), Probed::collect(Capture::All, n, |c| {
+                let a = share3_fp(Fp::new(x[c]), &mut rng);
+                let _ = isw_pow2k3(a, 4);
+            }));
+            add(format!("isw_inv_and_nz3, x = {vs}"), probe_inv_chain(x, n, &mut rng));
+        }
+        let nw = n / 2;
+        for (xa, xb) in [(0u64, u64::MAX), (0x0123_4567_89AB_CDEF, 0xF0E1_D2C3_B4A5_9687)] {
+            let (ya, yb) = (xb.rotate_left(17), xa.rotate_left(29));
+            add(format!("sec_refresh3_u64, {xa:#x} vs {xb:#x}"), Probed::collect(Capture::All, nw, |c| {
+                let a = share3_u64([xa, xb][c], &mut rng);
+                let _ = sec_refresh3_u64(a, &mut rng);
+            }));
+            add(format!("sec_and3_u64, ({xa:#x}, {ya:#x}) vs ({xb:#x}, {yb:#x})"), Probed::collect(Capture::All, nw, |c| {
+                let a = share3_u64([xa, xb][c], &mut rng);
+                let b = share3_u64([ya, yb][c], &mut rng);
+                let _ = sec_and3_u64(a, b, &mut rng);
+            }));
+            add(format!("sec_or3_u64, ({xa:#x}, {ya:#x}) vs ({xb:#x}, {yb:#x})"), Probed::collect(Capture::All, nw, |c| {
+                let a = share3_u64([xa, xb][c], &mut rng);
+                let b = share3_u64([ya, yb][c], &mut rng);
+                let _ = sec_or3_u64(a, b, &mut rng);
+            }));
+        }
+        add("zero_and_poison3 fold, D == 0 vs D != 0".into(), probe_fold(1 << 13, &mut rng));
+
+        let p_each = LEAK_ALPHA / rows.len() as f64;
+        let ratio = |x2: f64, df: usize| if df == 0 { 0.0 } else { x2 / chi2_bound(df, p_each) };
+        let mut runs: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+        runs.dedup();
+        let mut fails = Vec::new();
+        for run in runs {
+            let mine = rows.iter().filter(|r| r.0 == run);
+            let (r, x2, df, wire) = mine.map(|r| (ratio(r.1, r.2), r.1, r.2, &r.3)).max_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+            let line = format!(
+                "{run}: {} statistics, worst X2 = {x2:.1} (df {df}) vs bound {:.1} [ratio {r:.3}] on {wire}",
+                rows.iter().filter(|r| r.0 == run).count(),
+                chi2_bound(df, p_each)
+            );
+            std::println!("first order: {line}");
+            if r >= 1.0 {
+                fails.push(line);
+            }
+        }
+        std::println!("first order: {} statistics, Bonferroni at {LEAK_ALPHA:e}", rows.len());
+        assert!(fails.is_empty(), "first-order leakage:\n  {}", fails.join("\n  "));
+
+        // The hooks saw every gadget of the chain (checked after the leakage, so a mutant that
+        // skips gadgets is reported by its leakage first).
+        let count = |kind: &str| chain_frames.iter().filter(|&&k| k == kind).count();
+        assert_eq!(
+            (count("isw_mul3_ref"), count("isw_refresh3_fp"), count("isw_pow2k3"), count("isw_inv_and_nz3")),
+            (5, 5, 3, 1)
+        );
+    }
+
+    /// (b) Second order on the inversion chain: `isw_inv_and_nz3` called on fresh uniform
+    /// sharings, so every gadget sees the correlated operands of the real chain (`x^2` and `x`,
+    /// `x^12` and `x^3`, `x^240` and `x^12`, `x^252` and `x^2`, `x^254` and `x`). The whole call
+    /// is one gadget invocation, so every pair of its distinct wires is tested (its input shares,
+    /// every wire of every `isw_mul3_ref`, of the refresh inside it, of every `isw_pow2k3`, and
+    /// the outputs x^254 and x^255); this contains every pair within each single gadget
+    /// invocation. Plus `isw_mul3_ref(a, a)` (one sharing used as both operands). Statistic:
+    /// Pearson chi-square of the 4096-bin joint of the two wires' 6-bit projections (see
+    /// `second_order_bytes`), fixed-vs-fixed secrets, 2^16 runs per class, Bonferroni at 1e-6.
+    #[test]
+    fn test_probe_second_order_inversion_chain() {
+        let mut rng = MaskRng::new(0, &[0xB2u8; 32]);
+        let n = 1 << 16;
+
+        // Positive control, same statistic and run count: two partial products of an ISW
+        // product of x^2 and x without the refresh of x (the x * L(x) pitfall of M2), a0 * x1 and
+        // a0 * x2 with a = x^2 share-wise, must be flagged, or the test has lost its power.
+        let mut cols = [vec![0u8; 2 * n], vec![0u8; 2 * n]];
+        for t in 0..2 * n {
+            let (class, row) = (t & 1, (t & 1) * n + t / 2);
+            let x = share3_fp(Fp::new([0x00u8, 0x01][class]), &mut rng);
+            let a0 = x[0] * x[0];
+            cols[0][row] = (a0 * x[1]).value();
+            cols[1][row] = (a0 * x[2]).value();
+        }
+        let ctl = synthetic(n, 8, cols.to_vec(), Vec::new());
+        let mut ctl_stats = Vec::new();
+        second_order_bytes(&ctl, &[0, 1], 1, "control: unrefreshed x^2 * x", &mut ctl_stats);
+        let bound = chi2_bound(ctl_stats[0].df, LEAK_ALPHA / 100_000.0);
+        std::println!("positive control: X2 = {:.1} (df {}) vs bound {bound:.1}", ctl_stats[0].x2, ctl_stats[0].df);
+        assert!(ctl_stats[0].x2 > bound, "the second-order statistic lost its power");
+
+        // Two secret pairs, one Bonferroni family. Both record the same frames, so the wire
+        // indices of either label the statistics of both.
+        let mut stats = Vec::new();
+        let mut last: Option<Probed> = None;
+        for (k, x) in [[0x00u8, 0x01], [0x53, 0xCA]].into_iter().enumerate() {
+            let p = probe_inv_chain(x, n, &mut rng);
+            if let Some(q) = &last {
+                assert!(p.frames.iter().zip(&q.frames).all(|(f, g)| f.kind == g.kind && f.start == g.start));
+            }
+            let top = p.frames.len() - 1;
+            let wires = p.distinct(&p.invocation(top));
+            let what = format!("isw_inv_and_nz3, x = {:#04x} vs {:#04x}", x[0], x[1]);
+            second_order_bytes(&p, &wires, 0x5eed_0000 + k as u64, &what, &mut stats);
+            last = Some(p);
+        }
+        let p = last.unwrap();
+        assert_no_leak("second order, inversion chain", &p, &stats);
+
+        let mut stats_aa = Vec::new();
+        let paa = Probed::collect(Capture::All, n, |c| {
+            let a = share3_fp(Fp::new([0x00u8, 0x8D][c]), &mut rng);
+            let _ = isw_mul3_ref(a, a, &mut rng);
+        });
+        let wires = paa.distinct(&paa.invocation(paa.frames.len() - 1));
+        second_order_bytes(&paa, &wires, 0x5eed_00aa, "isw_mul3_ref(a, a), a = 0x00 vs 0x8d", &mut stats_aa);
+        assert_no_leak("second order, isw_mul3_ref(a, a)", &paa, &stats_aa);
+
+        // Every gadget of the chain was recorded and grouped (checked after the leakage check).
+        let mul_groups: Vec<usize> = (0..p.frames.len()).filter(|&f| p.frames[f].kind == "isw_mul3_ref").collect();
+        assert_eq!(mul_groups.len(), 5);
+        for f in mul_groups {
+            assert_eq!(p.invocation(f).len(), 12 + 33, "an isw_mul3_ref invocation is its refresh and itself");
+        }
+    }
+
+    /// (c) Second order on the OR/AND fold of `zero_and_poison3`, secret = whether `D == 0`
+    /// (`probe_fold`). Each fold step of each accumulator (refresh of the shifted copy, then the
+    /// OR or AND gadget with its NOTs) is one invocation; for every pair of its distinct `u64`
+    /// wires, the 4-bit tuple at the bit positions `m` and `m - s` the step combines (see
+    /// `second_order_words`), 16 bins, pooled over positions and 2^13 runs per class. Before it,
+    /// `sec_refresh3_u64`, `sec_and3_u64` and `sec_or3_u64` alone on independent fresh sharings
+    /// (bitwise gadgets: tuple `(u[m], v[m])` over all 64 positions). Bonferroni at 1e-6.
+    #[test]
+    fn test_probe_second_order_zero_check_fold() {
+        let mut rng = MaskRng::new(0, &[0xC3u8; 32]);
+        let n = 1 << 13;
+
+        // Positive control, same statistic and run count: the fold step before the fix (shifted
+        // copy not refreshed, M3). The partial products a1 & b0 and a2 & b0 of its OR gadget
+        // (a = NOT3(acc), b = NOT3(acc >> 32)) give away bit m of the accumulator whenever bit
+        // m - 32 of a1 & b0 is set.
+        let mut cols = [vec![0u64; 2 * n], vec![0u64; 2 * n]];
+        for t in 0..2 * n {
+            let (class, row) = (t & 1, (t & 1) * n + t / 2);
+            let x = share3_u64([0, u64::MAX][class], &mut rng);
+            let b0 = !(x[0] >> 32);
+            cols[0][row] = x[1] & b0;
+            cols[1][row] = x[2] & b0;
+        }
+        let ctl = synthetic(n, 64, Vec::new(), cols.to_vec());
+        let mut ctl_stats = Vec::new();
+        second_order_words(&ctl, &[0, 1], 32, "control: unrefreshed fold step", &mut ctl_stats);
+        let c = &ctl_stats[1]; // pairs (0, 0), (0, 1), (1, 1)
+        let bound = chi2_bound(c.df, LEAK_ALPHA / 100_000.0);
+        std::println!("positive control: X2 = {:.1} (df {}) vs bound {bound:.1}", c.x2, c.df);
+        assert!(c.x2 > bound, "the fold statistic lost its power");
+
+        // The bitwise gadgets alone, for inputs (x, y) = (0, 1) vs (1, 0) and (0, 0) vs (1, 1)
+        // (every bit of the word).
+        for ((xa, ya), (xb, yb)) in [((0u64, u64::MAX), (u64::MAX, 0u64)), ((0, 0), (u64::MAX, u64::MAX))] {
+            let gadgets: [(&str, Probed); 3] = [
+                ("sec_refresh3_u64", Probed::collect(Capture::All, n, |c| {
+                    let _ = sec_refresh3_u64(share3_u64([xa, xb][c], &mut rng), &mut rng);
+                })),
+                ("sec_and3_u64", Probed::collect(Capture::All, n, |c| {
+                    let (a, b) = (share3_u64([xa, xb][c], &mut rng), share3_u64([ya, yb][c], &mut rng));
+                    let _ = sec_and3_u64(a, b, &mut rng);
+                })),
+                ("sec_or3_u64", Probed::collect(Capture::All, n, |c| {
+                    let (a, b) = (share3_u64([xa, xb][c], &mut rng), share3_u64([ya, yb][c], &mut rng));
+                    let _ = sec_or3_u64(a, b, &mut rng);
+                })),
+            ];
+            for (name, p) in &gadgets {
+                let wires = p.distinct(&(0..p.wires.len()).collect::<Vec<_>>());
+                let mut stats = Vec::new();
+                second_order_words(p, &wires, 0, name, &mut stats);
+                let what = format!("second order, {name} alone, ({}, {}) vs ({}, {})", xa & 1, ya & 1, xb & 1, yb & 1);
+                assert_no_leak(&what, p, &stats);
+            }
+        }
+
+        // The fold.
+        let p = probe_fold(n, &mut rng);
+        let steps: Vec<usize> = (0..p.frames.len()).filter(|&f| p.frames[f].kind == "zero_and_poison3.fold").collect();
+        let mut stats = Vec::new();
+        for &f in &steps {
+            let wires = p.distinct(&p.invocation(f));
+            let s = p.frames[f].tag as u32;
+            second_order_words(&p, &wires, s, "fold step", &mut stats);
+        }
+        assert_no_leak("second order, zero_and_poison3 fold", &p, &stats);
+        assert_eq!(steps.len(), 18, "6 shifts x 3 accumulators");
+    }
+
+    /// Hamming-weight TVLA in the usual power model (fixed vs random secret, Welch t, |t| < 4.5),
+    /// on the wires the probe hooks record (inputs, masks, every partial product and partial sum,
+    /// outputs) in `isw_mul3_ref`, `sec_and3_u64` and the whole `isw_inv_and_nz3` chain (both
+    /// outputs x^254 and x^255): first order on each wire, second order on the centred product of
+    /// each pair of wires within one gadget frame. 4,000 runs per class.
+    ///
+    /// This only looks at Hamming weights, and a frame is one gadget call (pairs across nested
+    /// calls are left to `test_probe_second_order_inversion_chain`); the `test_probe_*` tests
+    /// compare whole value distributions and subsume it.
     #[test]
     fn test_eal6_first_and_second_order_bivariate_hw_tvla() {
         let mut rng = MaskRng::new(0, &[0x99u8; 32]);
-        let n_traces = 4000usize;
+        let n = 4000usize;
 
         let welch_t = |xs: &[f64], ys: &[f64]| -> f64 {
             let n = xs.len() as f64;
@@ -4927,116 +5934,67 @@ mod tests {
             if se == 0.0 { 0.0 } else { (mx - my).abs() / se }
         };
 
-        // 5 gadgets x 3 wires (outputs + internal cross-terms). On the heap: 12 x 96 KB overflows
-        // the 1 MiB main-thread stack of wasm32 test builds.
-        let mut mul_fix = vec![[0.0f64; 4000]; 3];
-        let mut mul_rnd = vec![[0.0f64; 4000]; 3];
-        let mut mul_int_fix = vec![[0.0f64; 4000]; 3];
-        let mut mul_int_rnd = vec![[0.0f64; 4000]; 3];
-        let mut and_fix = vec![[0.0f64; 4000]; 3];
-        let mut and_rnd = vec![[0.0f64; 4000]; 3];
-        let mut a2b_fix = vec![[0.0f64; 4000]; 3];
-        let mut a2b_rnd = vec![[0.0f64; 4000]; 3];
-        let mut inv_fix = vec![[0.0f64; 4000]; 3];
-        let mut inv_rnd = vec![[0.0f64; 4000]; 3];
-        let mut proj_fix = vec![[0.0f64; 4000]; 3];
-        let mut proj_rnd = vec![[0.0f64; 4000]; 3];
+        let mut secret_rng = MaskRng::new(0, &[0x98u8; 32]);
+        let runs: [(&str, Probed); 3] = [
+            ("isw_mul3_ref", Probed::collect(Capture::All, n, |c| {
+                let (x, y) = if c == 0 { (Fp::new(0x5A), Fp::new(0xA5)) } else { (secret_rng.next_fp(), secret_rng.next_fp()) };
+                let (a, b) = (share3_fp(x, &mut rng), share3_fp(y, &mut rng));
+                let _ = isw_mul3_ref(a, b, &mut rng);
+            })),
+            ("sec_and3_u64", Probed::collect(Capture::All, n, |c| {
+                let (x, y) = if c == 0 {
+                    (0xDEAD_BEEF_CAFE_BABEu64, 0x0123_4567_89AB_CDEFu64)
+                } else {
+                    (secret_rng.next_u64(), secret_rng.next_u64())
+                };
+                let (a, b) = (share3_u64(x, &mut rng), share3_u64(y, &mut rng));
+                let _ = sec_and3_u64(a, b, &mut rng);
+            })),
+            ("isw_inv_and_nz3", Probed::collect(Capture::All, n, |c| {
+                let x = if c == 0 { Fp::new(0x5A) } else { secret_rng.next_fp() };
+                let _ = isw_inv_and_nz3(share3_fp(x, &mut rng), &mut rng);
+            })),
+        ];
 
-        let mk_mat1 = |v: Fp| Matrix::from_vec(1, 1, vec![v]);
-
-        for t in 0..n_traces {
-            // --- Fixed secret class ---
-            let af = isw_refresh3_fp([Fp::new(0x5A), Fp::ZERO, Fp::ZERO], &mut rng);
-            let bf = isw_refresh3_fp([Fp::new(0xA5), Fp::ZERO, Fp::ZERO], &mut rng);
-            let cf = isw_mul3_ref(af, bf, &mut rng);
-            // Probe internal ISW cross-terms (z01, z02, z12) directly on fresh masks
-            let r01 = rng.next_fp();
-            let r02 = rng.next_fp();
-            let r12 = rng.next_fp();
-            let z_int_f = [
-                r01 + af[0] * bf[1] + af[1] * bf[0],
-                r02 + af[0] * bf[2] + af[2] * bf[0],
-                r12 + af[1] * bf[2] + af[2] * bf[1],
-            ];
-            let uf = sec_refresh3_u64([0xDEAD_BEEF_CAFE_BABEu64, 0, 0], &mut rng);
-            let vf = sec_refresh3_u64([0x0123_4567_89AB_CDEFu64, 0, 0], &mut rng);
-            let wf = sec_and3_u64(uf, vf, &mut rng);
-            let a2b_f = bitslice_shares3_x64(&[af[0]], &[af[1]], &[af[2]], &mut rng);
-            let (bf_out, _) = isw_inv_and_nz3(af, &mut rng);
-            let pi_f = [mk_mat1(rng.next_fp()), mk_mat1(rng.next_fp()), mk_mat1(rng.next_fp())];
-            let am_f = [mk_mat1(af[0]), mk_mat1(af[1]), mk_mat1(af[2])];
-            let pm_f = isw_mul_proj_mat3(&pi_f, &am_f, &mut rng);
-
-            for s in 0..3 {
-                mul_fix[s][t] = cf[s].value().count_ones() as f64;
-                mul_int_fix[s][t] = z_int_f[s].value().count_ones() as f64;
-                and_fix[s][t] = wf[s].count_ones() as f64;
-                a2b_fix[s][t] = (0..8).map(|b| (a2b_f[b][s] & 1) as u32).sum::<u32>() as f64;
-                inv_fix[s][t] = bf_out[s].value().count_ones() as f64;
-                proj_fix[s][t] = pm_f[s].data[0].value().count_ones() as f64;
+        let (mut max_t1, mut max_t2) = ((0.0f64, String::new()), (0.0f64, String::new()));
+        let mut count = (0usize, 0usize);
+        for (name, p) in &runs {
+            let hw: Vec<Vec<f64>> = p
+                .wires
+                .iter()
+                .map(|w| {
+                    if w.width == 8 {
+                        p.bytes[w.col].iter().map(|v| f64::from(v.count_ones())).collect()
+                    } else {
+                        p.words[w.col].iter().map(|v| f64::from(v.count_ones())).collect()
+                    }
+                })
+                .collect();
+            for (w, h) in hw.iter().enumerate() {
+                let t1 = welch_t(&h[..n], &h[n..]);
+                count.0 += 1;
+                if t1 > max_t1.0 {
+                    max_t1 = (t1, format!("{name}: {}", p.label(w)));
+                }
             }
-
-            // --- Random secret class ---
-            let ar = isw_refresh3_fp([rng.next_fp(), Fp::ZERO, Fp::ZERO], &mut rng);
-            let br = isw_refresh3_fp([rng.next_fp(), Fp::ZERO, Fp::ZERO], &mut rng);
-            let cr = isw_mul3_ref(ar, br, &mut rng);
-            let rr01 = rng.next_fp();
-            let rr02 = rng.next_fp();
-            let rr12 = rng.next_fp();
-            let z_int_r = [
-                rr01 + ar[0] * br[1] + ar[1] * br[0],
-                rr02 + ar[0] * br[2] + ar[2] * br[0],
-                rr12 + ar[1] * br[2] + ar[2] * br[1],
-            ];
-            let ur = sec_refresh3_u64([rng.next_u64(), 0, 0], &mut rng);
-            let vr = sec_refresh3_u64([rng.next_u64(), 0, 0], &mut rng);
-            let wr = sec_and3_u64(ur, vr, &mut rng);
-            let a2b_r = bitslice_shares3_x64(&[ar[0]], &[ar[1]], &[ar[2]], &mut rng);
-            let (br_out, _) = isw_inv_and_nz3(ar, &mut rng);
-            let pi_r_m = [mk_mat1(rng.next_fp()), mk_mat1(rng.next_fp()), mk_mat1(rng.next_fp())];
-            let am_r = [mk_mat1(ar[0]), mk_mat1(ar[1]), mk_mat1(ar[2])];
-            let pm_r = isw_mul_proj_mat3(&pi_r_m, &am_r, &mut rng);
-
-            for s in 0..3 {
-                mul_rnd[s][t] = cr[s].value().count_ones() as f64;
-                mul_int_rnd[s][t] = z_int_r[s].value().count_ones() as f64;
-                and_rnd[s][t] = wr[s].count_ones() as f64;
-                a2b_rnd[s][t] = (0..8).map(|b| (a2b_r[b][s] & 1) as u32).sum::<u32>() as f64;
-                inv_rnd[s][t] = br_out[s].value().count_ones() as f64;
-                proj_rnd[s][t] = pm_r[s].data[0].value().count_ones() as f64;
+            for f in &p.frames {
+                let ws: Vec<usize> = (f.start..f.start + f.names.len()).collect();
+                let mean: Vec<f64> = ws.iter().map(|&w| hw[w].iter().sum::<f64>() / (2 * n) as f64).collect();
+                for i in 0..ws.len() {
+                    for j in i + 1..ws.len() {
+                        let cp: Vec<f64> = (0..2 * n).map(|t| (hw[ws[i]][t] - mean[i]) * (hw[ws[j]][t] - mean[j])).collect();
+                        let t2 = welch_t(&cp[..n], &cp[n..]);
+                        count.1 += 1;
+                        if t2 > max_t2.0 {
+                            max_t2 = (t2, format!("{name}: {} x {}", p.label(ws[i]), p.label(ws[j])));
+                        }
+                    }
+                }
             }
         }
-
-        // Check ALL 1st-order univariate t-stats AND ALL 2nd-order bivariate pairs (0,1), (0,2), (1,2)!
-        let mut max_t1 = 0.0f64;
-        let mut max_t2 = 0.0f64;
-        for (fix, rnd) in [
-            (&mul_fix, &mul_rnd),
-            (&mul_int_fix, &mul_int_rnd),
-            (&and_fix, &and_rnd),
-            (&a2b_fix, &a2b_rnd),
-            (&inv_fix, &inv_rnd),
-            (&proj_fix, &proj_rnd),
-        ] {
-            for s in 0..3 {
-                let t1 = welch_t(&fix[s], &rnd[s]);
-                if t1 > max_t1 { max_t1 = t1; }
-            }
-            let mean_all: [f64; 3] = core::array::from_fn(|s| {
-                (fix[s].iter().sum::<f64>() + rnd[s].iter().sum::<f64>()) / (2.0 * n_traces as f64)
-            });
-            for &(i, j) in &[(0usize, 1usize), (0, 2), (1, 2)] {
-                let pf: Vec<f64> = (0..n_traces)
-                    .map(|t| (fix[i][t] - mean_all[i]) * (fix[j][t] - mean_all[j]))
-                    .collect();
-                let pr: Vec<f64> = (0..n_traces)
-                    .map(|t| (rnd[i][t] - mean_all[i]) * (rnd[j][t] - mean_all[j]))
-                    .collect();
-                let t2 = welch_t(&pf, &pr);
-                if t2 > max_t2 { max_t2 = t2; }
-            }
-        }
-        assert!(max_t1 < 4.5, "1st-order TVLA failed: max |t_1st| = {max_t1:.2}");
-        assert!(max_t2 < 4.5, "2nd-order bivariate TVLA failed: max |t_2nd| = {max_t2:.2}");
+        std::println!("HW TVLA: {} first-order and {} second-order t-tests; max |t_1st| = {:.2} ({}), max |t_2nd| = {:.2} ({})",
+            count.0, count.1, max_t1.0, max_t1.1, max_t2.0, max_t2.1);
+        assert!(max_t1.0 < 4.5, "1st-order HW TVLA failed: max |t_1st| = {:.2} on {}", max_t1.0, max_t1.1);
+        assert!(max_t2.0 < 4.5, "2nd-order bivariate HW TVLA failed: max |t_2nd| = {:.2} on {}", max_t2.0, max_t2.1);
     }
 }
