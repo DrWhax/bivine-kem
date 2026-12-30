@@ -103,7 +103,7 @@ Every XOF input starts with a **header**:
 H(tag) = LE8(len(tag)) || tag || id(1B)
 ```
 
-`tag` is ASCII, at most 40 bytes long, and starts with `"BiVine3/"`. `id` is the parameter-set id. The listed fields follow the header directly. Because the header starts with its own length, no header is a prefix of another one, so two XOF inputs with different tags or different `id` values never coincide, whatever follows the header. For example, `H("BiVine3/R")` for `id = 0x05` is the 11 bytes `09 42 69 56 69 6E 65 33 2F 52 05`.
+`tag` is ASCII, at most 40 bytes long, and starts with `"BiVine3/"`. `id` is the parameter-set id. The listed fields follow the header directly. Because the header starts with its own length, no header is a prefix of another one, so two XOF inputs with different tags or different `id` values never coincide, whatever follows the header. For example, `H("BiVine3/R")` for `id = 0x05` is the 11 bytes `09 42 69 56 69 6E 65 33 2F 52 05`. Version 3.1 keeps the `"BiVine3/"` tags of 3.0 on purpose, although the two are wire-incompatible: 3.0 is a research version with no deployments, and mixing the versions fails rather than succeeding silently: the two samplers expand the same seeds into different matrices, so a v3.0 ciphertext decapsulates to the rejection key under v3.1.
 
 ### 3.1 KEM and PKE
 
