@@ -873,34 +873,34 @@ impl PublicPasses for ExpandedPasses<'_> {
     }
 }
 
-/// Fused single-pass shuffled computation of SIX linear combinations `sum_i r_s[i] * M_i`
-/// (3 XOR shares x 2 FO sides) in Fisher-Yates shuffled order `perm[0..K]` using 4-way SHAKE128
-/// (`expand_public_blocks_x4`) and the `simd` kernels, keeping all 3 share accumulators strictly
-/// barrier-separated for 2nd-order DPA + horizontal-template hiding (`AVA_VAN.5`).
+/// Fused single-pass shuffled computation of the `2 D` linear combinations `sum_i r_s[i] * M_i`
+/// (`D` XOR shares x 2 FO sides) in the secret processing order `perm[0..K]`, with 4-way SHAKE128
+/// (`expand_public_blocks_x4`) and the `simd` kernels. Every share has its own accumulators,
+/// updated one share at a time with a barrier in between.
 #[allow(clippy::type_complexity)]
-pub(crate) fn compute_six_linear_combinations_shuffled(
+pub(crate) fn compute_six_linear_combinations_shuffled<const D: usize>(
     pk: &PublicKey,
     perm: &[usize],
     r_blocks_proc: &[Fp],
-    r1: [&[Fp]; 3],
-    r2: [&[Fp]; 3],
-) -> ([Matrix; 3], [Matrix; 3]) {
+    r1: [&[Fp]; D],
+    r2: [&[Fp]; D],
+) -> ([Matrix; D], [Matrix; D]) {
     let params = pk.params;
     let n = params.n;
     let oo = params.o * params.o;
     assert_eq!(perm.len(), params.k);
     assert_eq!(r_blocks_proc.len(), params.k * oo);
-    for s in 0..3 {
+    for s in 0..D {
         assert_eq!(r1[s].len(), params.k);
         assert_eq!(r2[s].len(), params.k);
     }
 
-    let accum_range = |start: usize, end: usize| -> ([Vec<Fp>; 3], [Vec<Fp>; 3]) {
-        let mut a1: [Vec<Fp>; 3] = core::array::from_fn(|_| vec![Fp::ZERO; n * n]);
-        let mut a2: [Vec<Fp>; 3] = core::array::from_fn(|_| vec![Fp::ZERO; n * n]);
+    let accum_range = |start: usize, end: usize| -> ([Vec<Fp>; D], [Vec<Fp>; D]) {
+        let mut a1: [Vec<Fp>; D] = core::array::from_fn(|_| vec![Fp::ZERO; n * n]);
+        let mut a2: [Vec<Fp>; D] = core::array::from_fn(|_| vec![Fp::ZERO; n * n]);
         for_each_block(params, &pk.pk_seed, Some(perm), start, end, |pos, l, p, q| {
             let r_blk = &r_blocks_proc[pos * oo..(pos + 1) * oo];
-            for s in 0..3 {
+            for s in 0..D {
                 decaps_core::accumulate_blocks(params, l, p, q, r_blk, r1[s][pos], r2[s][pos], &mut a1[s], &mut a2[s]);
                 crate::ct::opaque(&a1[s]);
                 crate::ct::opaque(&a2[s]);
@@ -909,10 +909,10 @@ pub(crate) fn compute_six_linear_combinations_shuffled(
         (a1, a2)
     };
 
-    let mut t1: [Vec<Fp>; 3] = core::array::from_fn(|_| vec![Fp::ZERO; n * n]);
-    let mut t2: [Vec<Fp>; 3] = core::array::from_fn(|_| vec![Fp::ZERO; n * n]);
+    let mut t1: [Vec<Fp>; D] = core::array::from_fn(|_| vec![Fp::ZERO; n * n]);
+    let mut t2: [Vec<Fp>; D] = core::array::from_fn(|_| vec![Fp::ZERO; n * n]);
     for_each_chunk(params.k, accum_range, |(mut p1, mut p2)| {
-        for s in 0..3 {
+        for s in 0..D {
             simd::add_into(&mut t1[s], &p1[s]);
             simd::add_into(&mut t2[s], &p2[s]);
             crate::ct::opaque(&t1[s]);

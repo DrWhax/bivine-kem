@@ -55,7 +55,7 @@ TARGET_MNEMONICS = {
 }
 
 # Standalone helpers on the masked decision / key-integrity path.
-MASKED_HELPERS = ("verify_share_mac_masked", "sec_mux3_bytes", "sec_mux3_32", "sec_and3_u64", "sec_or3_u64")
+MASKED_HELPERS = ("verify_share_mac_masked", "sec_mux_bytes", "sec_mux_32", "sec_and_u64", "sec_or_u64")
 # Runtime plumbing with no checks or selections of its own.
 EXCLUDE = ("drop_glue", "thread", "backtrace", "try_from_fn")
 

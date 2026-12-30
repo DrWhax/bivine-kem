@@ -7,10 +7,11 @@
 //! and real decapsulation data: keys, ciphertexts, the Step-1 projection, both kernels, both
 //! column-major systems, the FO decision and the whole of `decaps_core`.
 //!
-//! `bivine-kem` keeps a few of the modelled gadgets private (`masked::isw_mul3_ref`,
-//! `masked::isw_inv_and_nz3`, `masked::sec_mux3_32`, the keyed poison). For those the test
-//! builds a mirror of the Rust code from the public field operations and the public
-//! `baremetal` gadgets, and compares the model with the mirror.
+//! `bivine-kem` keeps a few of the modelled gadgets private (`masked::isw_mul_ref`,
+//! `masked::isw_inv_and_nz`, `masked::sec_mux_32`, the keyed poison; the models cover their
+//! 3-share instances, `D = 3`). For those the test builds a mirror of the Rust code from the
+//! public field operations and the public `baremetal` gadgets, and compares the model with the
+//! mirror.
 
 use bivine_inlean::{
     ct_decaps_masked3_select_ss_verified, ct_eq_slice_verified, ct_nonzero_mask_verified,
@@ -149,7 +150,7 @@ fn test_row_elim_and_dot_slices() {
 // Masking gadgets (`gf256.rs`, `lib.rs`, `decaps_refinement.rs`)
 // ============================================================================
 
-/// The ISW share computation of `masked::isw_mul3_ref` on `a` and an already refreshed `b`.
+/// The ISW share computation of `masked::isw_mul_ref` on `a` and an already refreshed `b`.
 fn isw_core3(a: [Fp; 3], b: [Fp; 3], r01: Fp, r02: Fp, r12: Fp) -> [Fp; 3] {
     let z01 = r01 + a[0] * b[1] + a[1] * b[0];
     let z02 = r02 + a[0] * b[2] + a[2] * b[0];
@@ -157,7 +158,7 @@ fn isw_core3(a: [Fp; 3], b: [Fp; 3], r01: Fp, r02: Fp, r12: Fp) -> [Fp; 3] {
     [a[0] * b[0] + r01 + r02, a[1] * b[1] + z01 + r12, a[2] * b[2] + z02 + z12]
 }
 
-/// Mirror of `masked::isw_mul3_ref`: refresh `b` with the first three mask draws, then the ISW
+/// Mirror of `masked::isw_mul_ref`: refresh `b` with the first three mask draws, then the ISW
 /// product with the next three.
 fn isw_mul3_mirror(a: [Fp; 3], b: [Fp; 3], r: &[u8]) -> [Fp; 3] {
     let br = isw_refresh3_fp_nostd(b, f(r[0]), f(r[1]), f(r[2]));
@@ -168,7 +169,7 @@ fn sq3(a: [Fp; 3]) -> [Fp; 3] {
     [a[0] * a[0], a[1] * a[1], a[2] * a[2]]
 }
 
-/// Mirror of `masked::isw_inv_and_nz3` with the 30 mask draws taken from `r` in order.
+/// Mirror of `masked::isw_inv_and_nz` with the 30 mask draws taken from `r` in order.
 fn isw_inv_and_nz3_mirror(x1: [Fp; 3], r: &[u8]) -> ([Fp; 3], [Fp; 3]) {
     let x2 = sq3(x1);
     let x3 = isw_mul3_mirror(x2, x1, &r[0..6]);
@@ -213,7 +214,7 @@ fn test_masking_gadgets() {
         let w: [u64; 9] = core::array::from_fn(|_| rng.next_u64());
         let (c0, (c1, c2)) = sec_and3_u64_verified(w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8]);
         assert_eq!([c0, c1, c2], sec_and3_u64_nostd([w[0], w[1], w[2]], [w[3], w[4], w[5]], w[6], w[7], w[8]));
-        // Keyed poison of `masked::zero_and_poison3`: `poison_s ^= key_s` share by share.
+        // Keyed poison of `masked::zero_and_poison`: `poison_s ^= key_s` share by share.
         let (p0, (p1, p2)) = keyed_poison3_verified(w[0], w[1], w[2], w[3], w[4], w[5]);
         assert_eq!([p0, p1, p2], [w[0] ^ w[3], w[1] ^ w[4], w[2] ^ w[5]]);
     }
@@ -231,7 +232,7 @@ fn test_masking_gadgets() {
     }
 }
 
-/// Mirror of `masked::sec_mux3_32`, recombined: per 8-byte word, `out = b ^ sec_and3(sel, a ^ b)`
+/// Mirror of `masked::sec_mux_32`, recombined: per 8-byte word, `out = b ^ sec_and3(sel, a ^ b)`
 /// share by share with the masks `r01, r02, r12`; returns the XOR of the three output shares.
 fn sec_mux3_mirror(a: [&[u8]; 3], b: [&[u8]; 3], sel: [u8; 3], r: [&[u8]; 3]) -> Vec<u8> {
     let word = |s: &[u8], w: usize| u64::from_le_bytes(s[w * 8..w * 8 + 8].try_into().unwrap());

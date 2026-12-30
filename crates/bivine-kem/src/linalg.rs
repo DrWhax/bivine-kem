@@ -425,28 +425,33 @@ impl Matrix {
         (x0, x1, full_rank_mask)
     }
 
-    /// 100% branchless, constant-time overdetermined linear solver for `A * x = b0 + b1 + b2`
-    /// (`m x k`, `m >= k`) preserving full 3-share (2nd-order) separation across `(b0, b1, b2)`
-    /// without ever recombining any pair of RHS shares or performing a redundant-row consistency check.
-    ///
-    /// Returns `([x0, x1, x2], full_rank_mask)` where `x0 + x1 + x2 == x` whenever consistent.
+    /// Constant-time overdetermined linear solver for `A * x = b0 + b1 + b2` (`m x k`, `m >= k`):
+    /// [`Self::ct_solve_masked_rhs_shares`] with three shares.
     pub fn ct_solve_masked_rhs_3share(
         a_in: &Matrix,
         b0_in: &[Fp],
         b1_in: &[Fp],
         b2_in: &[Fp],
     ) -> ([Vec<Fp>; 3], u8) {
+        Self::ct_solve_masked_rhs_shares(a_in, [b0_in, b1_in, b2_in])
+    }
+
+    /// Branchless, constant-time overdetermined linear solver for `A * x = b[0] + ... + b[D-1]`
+    /// (`m x k`, `m >= k`, `A` public) that keeps the right-hand side in its `D` shares: every
+    /// row operation is applied to one share array at a time, and no step combines two shares.
+    /// There is no redundant-row consistency check.
+    ///
+    /// Returns `(x, full_rank_mask)` where `x[0] + ... + x[D-1] == x` whenever consistent.
+    pub fn ct_solve_masked_rhs_shares<const D: usize>(a_in: &Matrix, b_in: [&[Fp]; D]) -> ([Vec<Fp>; D], u8) {
         let m = a_in.rows;
         let k = a_in.cols;
-        assert_eq!(m, b0_in.len());
-        assert_eq!(m, b1_in.len());
-        assert_eq!(m, b2_in.len());
+        for b in &b_in {
+            assert_eq!(m, b.len());
+        }
         assert!(m >= k);
 
         let mut a = a_in.clone();
-        let mut b0 = b0_in.to_vec();
-        let mut b1 = b1_in.to_vec();
-        let mut b2 = b2_in.to_vec();
+        let mut b: [Vec<Fp>; D] = b_in.map(|x| x.to_vec());
         let mut full_rank_mask: u8 = 0xFF;
         let mut piv_buf = vec![Fp::ZERO; k];
 
@@ -457,18 +462,12 @@ impl Matrix {
                 let swap_m = (!found_mask) & nz;
                 a.ct_cswap_rows(c, i, swap_m);
                 if c != i {
-                    let b0_c = b0[c];
-                    let b0_i = b0[i];
-                    b0[c] = crate::ct::opaque(Fp::ct_select(b0_i, b0_c, swap_m));
-                    b0[i] = crate::ct::opaque(Fp::ct_select(b0_c, b0_i, swap_m));
-                    let b1_c = b1[c];
-                    let b1_i = b1[i];
-                    b1[c] = crate::ct::opaque(Fp::ct_select(b1_i, b1_c, swap_m));
-                    b1[i] = crate::ct::opaque(Fp::ct_select(b1_c, b1_i, swap_m));
-                    let b2_c = b2[c];
-                    let b2_i = b2[i];
-                    b2[c] = crate::ct::opaque(Fp::ct_select(b2_i, b2_c, swap_m));
-                    b2[i] = crate::ct::opaque(Fp::ct_select(b2_c, b2_i, swap_m));
+                    for bs in b.iter_mut() {
+                        let b_c = bs[c];
+                        let b_i = bs[i];
+                        bs[c] = crate::ct::opaque(Fp::ct_select(b_i, b_c, swap_m));
+                        bs[i] = crate::ct::opaque(Fp::ct_select(b_c, b_i, swap_m));
+                    }
                 }
                 found_mask |= nz;
             }
@@ -480,33 +479,31 @@ impl Matrix {
                 piv_slice[j] *= inv;
             }
             piv_buf[c..k].copy_from_slice(&piv_slice[c..k]);
-            let p_b0 = crate::ct::opaque(b0[c] * inv);
-            b0[c] = p_b0;
-            let p_b1 = crate::ct::opaque(b1[c] * inv);
-            b1[c] = p_b1;
-            let p_b2 = crate::ct::opaque(b2[c] * inv);
-            b2[c] = p_b2;
+            let mut p_b = [Fp::ZERO; D];
+            for (s, bs) in b.iter_mut().enumerate() {
+                p_b[s] = crate::ct::opaque(bs[c] * inv);
+                bs[c] = p_b[s];
+            }
 
             for i in 0..m {
                 if i != c {
                     let factor = a.get(i, c);
                     ct_row_elim(&mut a.row_mut(i)[c..k], factor, &piv_buf[c..k]);
-                    b0[i] = crate::ct::opaque(b0[i] - factor * p_b0);
-                    b1[i] = crate::ct::opaque(b1[i] - factor * p_b1);
-                    b2[i] = crate::ct::opaque(b2[i] - factor * p_b2);
+                    for (s, bs) in b.iter_mut().enumerate() {
+                        bs[i] = crate::ct::opaque(bs[i] - factor * p_b[s]);
+                    }
                 }
             }
+            p_b = [Fp::ZERO; D];
+            crate::ct::opaque(&p_b);
         }
-
-        let x0 = b0[..k].to_vec();
-        let x1 = b1[..k].to_vec();
-        let x2 = b2[..k].to_vec();
+        let x: [Vec<Fp>; D] = core::array::from_fn(|s| b[s][..k].to_vec());
         a.zeroize();
-        zeroize_fp(&mut b0);
-        zeroize_fp(&mut b1);
-        zeroize_fp(&mut b2);
+        for bs in b.iter_mut() {
+            zeroize_fp(bs);
+        }
         zeroize_fp(&mut piv_buf);
-        ([x0, x1, x2], full_rank_mask)
+        (x, full_rank_mask)
     }
 
     /// 100% branchless, constant-time check that `self` (`m x k`, `m >= k`) has full column rank `k`.

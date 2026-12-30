@@ -159,7 +159,8 @@ impl Params {
 
     #[inline]
     pub const fn masked_sk_bytes(&self) -> usize {
-        // 3-share 2nd-order (2-SNI) MaskedSecretKey layout:
+        // 3-share MaskedSecretKey layout (other share counts:
+        // masked::masked_sk_bytes_with_shares):
         // 1B param id + 6*(v*o) (s_l0..2, s_r0..2) + 3*REJ_SEED_BYTES (s_rej0..2)
         // + 2*(4*v) (mac_a_l, mac_a_r) + 6*(4*o) (mac_t_l0..2, mac_t_r0..2)
         // + 32B (mac_a_commit) + 32B (s_rej_commit) + pk_bytes

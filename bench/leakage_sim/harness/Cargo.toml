@@ -1,0 +1,21 @@
+[package]
+name = "bivine-leakage-harness"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Cortex-M3 image of the masked gadgets for scripts/leakage_sim.py (Unicorn emulation)"
+
+[dependencies]
+bivine-kem = { path = "../../../crates/bivine-kem", default-features = false, features = ["leakage-harness"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+debug = false
+
+[profile.dev]
+panic = "abort"
+
+[workspace]

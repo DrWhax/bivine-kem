@@ -32,14 +32,14 @@ CRATE = Path("crates/bivine-kem")
 
 LINE = re.compile(r"^(?P<name>BiVine-\S+)\s*\|\s*o=\s*(?P<o>\d+)\s+n=\s*(?P<n>\d+)\s+K=\s*(?P<k>\d+)\s+rE=\s*(?P<re>\d+)")
 PAIR = re.compile(r"(Enc|Dec|Mask)=\s*([\d.]+)/\s*([\d.]+)ms")
-SINGLE = re.compile(r"(KG|BM|XOF)=\s*([\d.]+)ms")
+SINGLE = re.compile(r"(KG|M5|BM|XOF)=\s*([\d.]+)ms")
 SIZE = re.compile(r"PK=\s*([\d.]+)KB\s+CT=\s*([\d.]+)KB")
 
 COLUMNS = [  # (key, header)
     ("KG", "KeyGen"),
     ("Enc_s", "Encaps"), ("Enc_x", "Encaps (pre-exp.)"),
     ("Dec_s", "Decaps"), ("Dec_x", "Decaps (pre-exp.)"),
-    ("Mask_s", "Masked"), ("Mask_x", "Masked (pre-exp.)"),
+    ("Mask_s", "Masked"), ("Mask_x", "Masked (pre-exp.)"), ("M5", "Masked, 5 shares"),
     ("BM", "Bare metal"),
 ]
 

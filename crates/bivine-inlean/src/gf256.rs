@@ -19,12 +19,12 @@
 //! * [`gf_row_elim_verified`]: `simd::ct_row_elim` / `simd::axpy`, `dst[j] ^= f * piv[j]` over a
 //!   whole row (`piv[j]` read as 0 past its end).
 //! * [`gf_dot_slice_verified`]: `simd::dot_fp`, the whole-slice inner product `Σ a[i] * b[i]`.
-//! * [`gf_isw_mul3_verified`]: the share computation of `masked::isw_mul3_ref` (2nd-order,
+//! * [`gf_isw_mul3_verified`]: the share computation of `masked::isw_mul_ref` (2nd-order,
 //!   3-share ISW multiplication with XOR shares; the refresh of `b` is
 //!   [`gf_isw_refresh3_verified`]).
 //! * [`gf_isw_refresh3_verified`]: `baremetal::isw_refresh3_fp_nostd` /
-//!   `masked::isw_refresh3_fp`, the 3-mask 3-share refresh.
-//! * [`gf_isw_inv_and_nz3_verified`]: `masked::isw_inv_and_nz3`, the 3-share `x^254` and
+//!   `masked::isw_refresh_fp`, the 3-mask 3-share refresh.
+//! * [`gf_isw_inv_and_nz3_verified`]: `masked::isw_inv_and_nz`, the 3-share `x^254` and
 //!   `x^255` chain (share-wise squarings, five refreshed ISW multiplications).
 //! * [`gf_nonzero_from_u64_verified`]: `field::ct_nonzero_fp_from_u64`, the uniform nonzero
 //!   sampler `(x mod 255) + 1` (byte sum, two folds, constant-time map of 255 to 0).
@@ -752,7 +752,7 @@ theorem gfDotSlice_exact (a b : Array UInt8) :
 -- 3-share ISW gadgets over GF(2^8) (every `+` and `-` is XOR)
 -- ============================================================================
 /-- Second-order 3-share ISW multiplication: the share computation of
-    `bivine_kem::masked::isw_mul3_ref` on `a` and the refreshed `b`. -/
+    `bivine_kem::masked::isw_mul_ref` on `a` and the refreshed `b`. -/
 @[export gf_isw_mul3_verified]
 def gfIswMul3 (a0 a1 a2 b0 b1 b2 r01 r02 r12 : UInt8) : UInt8 × UInt8 × UInt8 :=
   let z01 := gfAdd (gfAdd r01 (gfMul a0 b1)) (gfMul a1 b0)
@@ -764,7 +764,7 @@ def gfIswMul3 (a0 a1 a2 b0 b1 b2 r01 r02 r12 : UInt8) : UInt8 × UInt8 × UInt8 
   (c0, c1, c2)
 
 /-- Barthe et al. 3-mask 3-share refresh `bivine_kem::baremetal::isw_refresh3_fp_nostd`
-    (= `masked::isw_refresh3_fp` with the masks drawn in the order `r01, r02, r12`). -/
+    (= `masked::isw_refresh_fp` with the masks drawn in the order `r01, r02, r12`). -/
 @[export gf_isw_refresh3_verified]
 def gfIswRefresh3 (a0 a1 a2 r01 r02 r12 : UInt8) : UInt8 × UInt8 × UInt8 :=
   (gfAdd (gfAdd a0 r01) r02, gfAdd (gfAdd a1 r12) r01, gfAdd (gfAdd a2 r02) r12)
@@ -792,9 +792,9 @@ theorem gfIswRefresh3_exact (a0 a1 a2 r01 r02 r12 : UInt8) :
     UInt8.xor_self, gf_u8_xor_cancel_left, UInt8.xor_zero, UInt8.zero_xor]
 
 -- ============================================================================
--- 3-share inverse and nonzero indicator (`bivine_kem::masked::isw_inv_and_nz3`)
+-- 3-share inverse and nonzero indicator (`bivine_kem::masked::isw_inv_and_nz`)
 -- ============================================================================
-/-- Share-wise squaring (`isw_pow2k3` with `e = 1`). -/
+/-- Share-wise squaring (`isw_pow2k` with `e = 1`). -/
 private def gfSq3 (x : UInt8 × UInt8 × UInt8) : UInt8 × UInt8 × UInt8 :=
   (gfMul x.1 x.1, gfMul x.2.1 x.2.1, gfMul x.2.2 x.2.2)
 
@@ -806,7 +806,7 @@ private def gfIswMul3Ref (a b : UInt8 × UInt8 × UInt8) (r : Array UInt8) (o : 
   gfIswMul3 a.1 a.2.1 a.2.2 br.1 br.2.1 br.2.2 (r.getD (o + 3) 0) (r.getD (o + 4) 0)
     (r.getD (o + 5) 0)
 
-/-- `bivine_kem::masked::isw_inv_and_nz3` on the shares `(x0, x1, x2)`, the 30 mask bytes in
+/-- `bivine_kem::masked::isw_inv_and_nz` on the shares `(x0, x1, x2)`, the 30 mask bytes in
     the order the mask RNG yields them: returns the shares of `x^254` and of `x^255`. -/
 @[export gf_isw_inv_and_nz3_verified]
 def gfIswInvNz3 (x0 x1 x2 : UInt8) (r : Array UInt8) :

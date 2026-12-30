@@ -76,10 +76,19 @@ from dataclasses import dataclass, field
 _LEGACY = re.compile(r"_?_ZN((?:\d+[^\d][^E]*?)+)E")
 
 
+_V0_CONST = re.compile(r"K(?:p|[a-z]n?[0-9a-f]*_)")
+
+
 def _demangle_v0(s: str) -> str:
     """Identifiers of a v0-mangled path (`_R...`), joined with `::` (crate hashes dropped)."""
     out, i = [], 0
     while i < len(s):
+        # A const generic argument (`K` + basic type + hex value + `_`, e.g. `Kj5_` for 5usize),
+        # or the placeholder `Kp`: skip it, or its value would be read as an identifier length.
+        m = _V0_CONST.match(s, i)
+        if m:
+            i = m.end()
+            continue
         if s[i].isdigit():
             j = i
             while j < len(s) and s[j].isdigit():

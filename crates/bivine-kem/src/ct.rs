@@ -185,7 +185,7 @@ pub fn opaque<T: Opaque>(x: T) -> T {
 ///
 /// - **aarch64:** the bit is set when the target has `dit` at compile time (every Apple aarch64
 ///   target) or, with `std`, when run-time feature detection finds it.
-/// - **x86-64:** on processors that enumerate USER_DOITM (CPUID.(EAX=7,ECX=1):ECX[10], Intel's
+/// - **x86-64:** on processors that enumerate USER_DOITM (`CPUID.(EAX=7,ECX=1):ECX[10]`, Intel's
 ///   USER_DOITM and SUP_DOITM specification, rev. 1.0, November 2026) the guard uses `RDDOITM`,
 ///   `SETDOITM` and `WRDOITM`, the user-mode instructions for `IA32_UARCH_MISC_CTL[DOITM_U]`. They
 ///   take effect only once the operating system sets `IA32_SPEC_CTRL[USER_DOITM_EN]` (they are
@@ -317,7 +317,7 @@ mod mode {
         on
     }
 
-    /// CPUID.(EAX=7,ECX=1):ECX[10].
+    /// `CPUID.(EAX=7,ECX=1):ECX[10]`.
     pub(super) fn enumerated() -> bool {
         use core::arch::x86_64::{__cpuid, __cpuid_count};
         // SAFETY: CPUID exists on every x86-64 processor; leaf 7 is read only if the maximum

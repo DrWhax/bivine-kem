@@ -69,8 +69,8 @@ KEM_ALLOW = {
         (r"\b(HpkeError|FaultError|BareMetalError)\b.*::fmt$", None,
          "Display/Debug of an error enum: jump or switch table on the discriminant of an error "
          "the API already returned to the caller"),
-        (r"masked::MaskedSecretKey::from_bytes$", "switch.table",
-         "4-entry switch table indexed by params.id, the public parameter-set id"),
+        (r"masked::MaskedSecretKeyN::(from_bytes|verify_trapdoor_consistency_masked)$", "switch.table",
+         "4-entry switch table indexed by params.id, the public parameter-set id (Freivalds rounds)"),
     ],
     "G": [
         (r".", "cmpxchg",
@@ -91,11 +91,21 @@ KEM_ALLOW = {
 }
 
 
-# Masked gadgets that take or return a share triple by value (`[Fp; 3]`, `[u8; 3]`): an
-# out-of-line call would pass the triple in one register (s0 | s1 << 8 | s2 << 16), so all three
-# shares of a secret meet in one value. They are #[inline(always)]; this check keeps it so.
-SHARE_GADGETS = re.compile(r"(isw_refresh3_fp|isw_mul3_ref|isw_pow2k3|isw_inv_and_nz3|isw_dot3_ref|share_bit3|"
-                           r"sec_mux3_bytes|sec_mux3_32)")
+# Masked gadgets that take or return the shares of a secret by value (`[Fp; D]`, `[u8; D]`): an
+# out-of-line call would pass them in one register (s0 | s1 << 8 | s2 << 16 ...), so all shares of
+# a secret meet in one value. They are #[inline(always)]; this check keeps it so.
+SHARE_GADGETS = re.compile(r"(isw_refresh_fp|isw_mul_ref|isw_pow2k|isw_inv_and_nz|isw_dot_ref|isw_combine|share_bit|"
+                           r"sec_mux_bytes|sec_mux_32|refresh_u8|neq_bit|lift_fp|one_minus|get_sh|masked_diff_u8)")
+
+
+def check_share_counts(lines, label):
+    """Fail unless the build contains the masked decapsulation for 3 and for 5 shares (generic
+    code is only compiled where it is instantiated; `masked::SHARE_COUNT_INSTANCES` pins D = 5)."""
+    for d in (3, 5):
+        if not any(f"decaps_masked_dfa_innerKj{d}_" in l for l in lines):
+            print(f"FAIL: [{label}] decaps_masked_dfa_inner for {d} shares not found (audit scope lost)", file=sys.stderr)
+            sys.exit(1)
+    print(f"[{label}] SHARE COUNTS PRESENT (masked decapsulation for 3 and 5 shares)")
 
 
 def share_triple_calls(lines, label):
@@ -204,6 +214,7 @@ def audit_target(repo_root: str, target: str | None, avx2: bool):
             print("FAIL: Expected SIMD vector instructions to be emitted, found 0!", file=sys.stderr)
             sys.exit(1)
         print(f"[{label}] ASM AUDIT PASSED (0 hardware divisions, {simd_ops:,} SIMD ops verified)!")
+    check_share_counts(lines, label)
     share_triple_calls(lines, label)
     ct_rules(lines, "x86" if is_x86 else "aarch64", label, KEM_ALLOW)
     ct_self_test(target or ct_audit.host_triple())
@@ -321,9 +332,7 @@ def audit_cortex_m3_alloc(crate_dir: str, target: str):
         asm_files = glob.glob(os.path.join(tmp_target, "**", "*.s"), recursive=True)
         with open(max(asm_files, key=os.path.getsize), "r", encoding="utf-8", errors="replace") as f:
             alines = f.readlines()
-        if not any("decaps_masked_dfa_inner" in l for l in alines):
-            print("FAIL: decaps_masked_dfa_inner not found in the alloc build (audit scope lost)", file=sys.stderr)
-            sys.exit(1)
+        check_share_counts(alines, f"{target} +alloc")
         label = f"{target} +alloc"
         checked, _ = m3_multiply_check(alines, label)
         print(f"[{label}] CORTEX-M3 MULTIPLY/DIVIDE CHECK PASSED (all {checked} umull are overflow checks)")

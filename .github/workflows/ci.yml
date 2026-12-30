@@ -114,6 +114,29 @@ jobs:
       - name: Constant-time audit of the Cortex-M3 GF(2^8) kernels
         run: python3 scripts/audit_asm.py --f256-kernels --target thumbv7m-none-eabi
 
+  leakage-sim:
+    name: Cortex-M3 transition-leakage simulation (3 and 5 shares)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: thumbv7m-none-eabi
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: bench/leakage_sim/harness
+      - name: Clippy the simulator build of the library
+        working-directory: crates/bivine-kem
+        run: cargo clippy --lib --no-default-features --features leakage-harness --target thumbv7m-none-eabi -- -D warnings
+      - name: Simulate (fails on any first-order leak, a second-order leak with 5 shares, or a missed control)
+        run: |
+          python3 -m pip install --quiet unicorn==2.1.4 capstone==5.0.7 numpy
+          python3 scripts/leakage_sim.py --quick --traces 2048
+
   wasm32:
     name: wasm32 (wasm32-wasip1 under wasmtime; 32-bit, single-threaded)
     runs-on: ubuntu-latest

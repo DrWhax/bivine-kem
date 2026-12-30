@@ -12,7 +12,7 @@ use bivine_kem::kem::{
     expand_public_blocks_x2, keygen_deterministic,
 };
 use bivine_kem::masked::{
-    ExpandedMaskedSecretKey, MaskedSecretKey, decaps_masked, decaps_masked_dfa,
+    ExpandedMaskedSecretKey, MaskedSecretKey, MaskedSecretKey5, decaps_masked, decaps_masked_dfa,
     decaps_masked_expanded, decaps_masked_expanded_dfa,
 };
 use bivine_kem::params::Params;
@@ -58,6 +58,7 @@ fn bench_params(params: Params, iters: usize) {
     let mut emsk = ExpandedMaskedSecretKey::from_masked_secret_key(
         MaskedSecretKey::from_secret_key(&sk, &init_mask),
     );
+    let mut msk5 = MaskedSecretKey5::from_secret_key(&sk, &init_mask);
 
     let t_exp = Instant::now();
     let epk = ExpandedPublicKey::from_pk(&pk);
@@ -78,6 +79,7 @@ fn bench_params(params: Params, iters: usize) {
     let mut exp_dec_total = 0.0;
     let mut mdec_total = 0.0;
     let mut exp_mdec_total = 0.0;
+    let mut mdec5_total = 0.0;
     let mut bm_dec_total = 0.0;
     for i in 0..iters {
         let m = shake256_96(b"bench-m", &[&(i as u32).to_le_bytes()]);
@@ -106,6 +108,11 @@ fn bench_params(params: Params, iters: usize) {
         let ss_exp_mdec = decaps_masked_expanded(&mut emsk, &ct, &ent);
         exp_mdec_total += tem.elapsed().as_secs_f64() * 1000.0;
 
+        let tm5 = Instant::now();
+        let ss_mdec5 = decaps_masked(&mut msk5, &ct, &ent);
+        mdec5_total += tm5.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(ss_enc, ss_mdec5, "5-share masked KEM roundtrip mismatch on iter {i}!");
+
         let ct_bytes = ct.to_bytes();
         let tb = Instant::now();
         let ss_bm = baremetal::decaps_baremetal(params, &bm_esk, &bm_vsk, &ct_bytes, &mut bm_fp, &mut bm_u8)
@@ -133,7 +140,7 @@ fn bench_params(params: Params, iters: usize) {
     assert!(decrypt(&sk, &pke_ct, aad).is_none(), "Tampered CT must fail!");
 
     println!(
-        "{:<13} | o={:2} n={:3} K={:3} rE={:2} | PK={:6.1}KB CT={:4.1}KB | KG={:5.2}ms | Enc={:4.2}/{:4.2}ms | Dec={:4.2}/{:4.2}ms | Mask={:5.2}/{:5.2}ms | BM={:5.2}ms | XOF={:4.2}ms",
+        "{:<13} | o={:2} n={:3} K={:3} rE={:2} | PK={:6.1}KB CT={:4.1}KB | KG={:5.2}ms | Enc={:4.2}/{:4.2}ms | Dec={:4.2}/{:4.2}ms | Mask={:5.2}/{:5.2}ms | M5={:5.2}ms | BM={:5.2}ms | XOF={:4.2}ms",
         params.name,
         params.o,
         params.n,
@@ -148,6 +155,7 @@ fn bench_params(params: Params, iters: usize) {
         exp_dec_total / iters as f64,
         mdec_total / iters as f64,
         exp_mdec_total / iters as f64,
+        mdec5_total / iters as f64,
         bm_dec_total / iters as f64,
         xof_1pass_ms,
     );

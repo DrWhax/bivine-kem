@@ -78,7 +78,7 @@ def paramsValidate (o n k r_e : UInt64) : Bool :=
   (o >= 1) && (n > o) && (k >= 1) && (r_e >= 1) && (r_e < o) && (o <= 1024) && (r_e + 3 <= o) && (n - o >= 4) && (k <= n - o) && (n <= 4096) && (k <= 254)
 
 /-- 2nd-order (3-share, 2-SNI) ISW Boolean AND on `UInt64`
-    matching `bivine_kem::baremetal::sec_and3_u64_nostd` (= `masked::sec_and3_u64` with the masks
+    matching `bivine_kem::baremetal::sec_and3_u64_nostd` (= `masked::sec_and_u64` with the masks
     drawn in the order `r01, r02, r12`). -/
 @[export sec_and3_u64_verified]
 def secAnd3U64 (a0 a1 a2 b0 b1 b2 r01 r02 r12 : UInt64) : UInt64 × UInt64 × UInt64 :=

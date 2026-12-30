@@ -14,6 +14,9 @@ default = ["std", "alloc", "parallel"]
 alloc = []
 std = ["alloc"]
 parallel = ["std"]
+# Entry points for scripts/leakage_sim.py (Cortex-M3 emulation). Replaces the mask RNG with a
+# simulator-filled buffer: never enable it in a real build (it does not compile with `std`).
+leakage-harness = ["alloc"]
 
 [[bin]]
 name = "bivine-kem"
