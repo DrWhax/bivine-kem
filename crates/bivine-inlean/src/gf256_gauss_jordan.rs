@@ -1,51 +1,113 @@
-//! Constant-time Gauss–Jordan over `GF(2^8)` (`inlean::lean!`): the `F_251` kernels of
-//! `gauss_jordan_refinement` re-instantiated for the binary field, with the refinement proofs
-//! carried over.
+//! Constant-time linear algebra, the Step-1 projection and the FO decision of
+//! `bivine_kem::decaps_core` over `GF(2^8)` (`inlean::lean!`), with refinement proofs and a
+//! decapsulation composition theorem.
 //!
-//! Two exported functions (46 verified functions in this crate in total):
+//! Six exported functions (27 verified functions in this crate in total):
 //!
-//! * [`gf_ct_right_nullspace_fixed_verified`]: the fixed-schedule RREF with one-hot pivot rows
-//!   and slot placement of up to `t` free-column kernel vectors of `Matrix::ct_right_nullspace_fixed`,
-//!   with `GF(2^8)` arithmetic (`gf256` kernels: branch-free multiplication, `a^254`
-//!   inversion, XOR for addition, subtraction and negation).
-//! * [`gf_ct_solve_unique_verified`]: masked row-swap pivot search, row normalization,
-//!   elimination and consistency check of `Matrix::ct_solve_unique` over `GF(2^8)`.
+//! * [`gf_ct_right_nullspace_fixed_verified`] mirrors `decaps_core::ct_right_nullspace`
+//!   (wrapped by `Matrix::ct_right_nullspace_fixed`): the fixed-schedule RREF with one-hot pivot
+//!   rows followed by slot placement of up to `t` free-column kernel vectors; the flag is
+//!   `slot_filled[0]` (`0` when `t = 0`).
+//! * [`gf_ct_solve_colmajor_verified`] mirrors `decaps_core::ct_solve_colmajor`: column-major
+//!   `[A | b]` with column stride `mp` and no row moves. Per column `c`: a one-hot pick of the
+//!   first row that has a nonzero entry and no label yet (the row gets label `c`), the pivot
+//!   column scaled to `pivot^-1` with `1` on the pivot row, the `axpy` elimination of columns
+//!   `c+1..=k`, and `full &= found`. Then the consistency check (every unlabelled row has a zero
+//!   right-hand side) and the read-out of `x[c]` from the row labelled `c`. Returns
+//!   `(x, full & consistent)`.
+//! * [`gf_ct_solve_unique_verified`] mirrors `decaps_core::ct_solve_unique` (wrapped by
+//!   `Matrix::ct_solve_unique`): the row-major `rows × cols` matrix and `b` are copied into the
+//!   column-major layout with stride `pad32(rows)` (zero padding rows), then
+//!   `ct_solve_colmajor`.
+//! * [`ct_project_y_verified`] mirrors Step 1 of `decaps_core::decaps_core`:
+//!   `T = S_L^T C_top + C_bot` (`o × n`), then `Y = T [S_R; I_o]` (`o × o`), with the same
+//!   `axpy` accumulation order.
+//! * [`fo_decide_verified`] mirrors `decaps_core::fo_decide` (Step 7): accept selector
+//!   `any_ok`, independent reject selector `nany` from the check-B copies, the duplicate and
+//!   loop-counter syndrome, `tok_bad`, and the two independently evaluated fault masks; the
+//!   `fo_b_post_flip`, `pre_b_flip` and `any_flip` test hooks are Boolean inputs.
+//! * [`fo_output_verified`] mirrors `decaps_core::fo_output` (Step 8): the dual output mux, the
+//!   mux comparison, the two-stage infective fallback to `ss_rej`, and the fault flag;
+//!   `sel_flip` is a Boolean input.
 //!
-//! There is no `GF(2^8)` `bivine-kem` to compare against, so `tests/gf256.rs` checks both
-//! functions against a branching reference Gauss–Jordan written in the test (same pivot rule)
-//! and checks `A w = 0`, `A x = b` and the flags independently.
+//! The field operations in these models are checked at the value level: `gjMul` (shift-and-add)
+//! and `gjInv` (an addition chain for `a^254`) are proved equal to the specification product
+//! `gfMulSpec` and its inverse. `gf256.rs` proves the bit-exact `clmul8` / `reduce15` / `inv`
+//! of `bivine_kem::field` equal to the same specification. `tests/equivalence.rs` checks all six
+//! functions bit-for-bit against `bivine_kem`.
 //!
-//! Proved in Lean (no `sorry`, only `propext`, `Classical.choice`, `Quot.sound`; no
-//! `native_decide` or `bv_decide`):
+//! Proved in Lean (checked whenever the block is compiled; no `sorry`, only the standard axioms
+//! `propext`, `Classical.choice`, `Quot.sound`; no `native_decide` or `bv_decide`):
 //!
-//! * `gfCtRightNullspaceFixed_kernel` / `gfCtRightNullspaceFixed_sound`: the `t` returned vectors
-//!   have `cols` entries and lie in the right kernel (`Σ_j a[i*cols+j] * w[j] = 0` in
-//!   `GF(2^8)`, `gjDot`, for every row); the flag is a mask and `0xFF` implies vector 0 has an
-//!   entry equal to 1.
-//! * `gfCtSolveUnique_sound` / `gfCtSolveUnique_correct`: `x` has `cols` entries, the flag is a
-//!   mask, and flag `0xFF` implies `Σ_j a[i*cols+j] * x[j] = b[i]` in `GF(2^8)` for every row.
-//! * `gfDecapsTail_returns_key` / `gfDecapsTail_correct`: the decapsulation composition of
-//!   `gauss_jordan_refinement` (kernel flags, both solves, `e_hat = C - Σ x_i M_i`, both FO
-//!   checks, `fo_decide`, `r_hat` selection, `fo_output`, hashes abstract) over `GF(2^8)`: an
-//!   honest `C = Σ r_i M_i + E(r)` and a kernel branch that yields the unique solution `r`
-//!   return `(ssOf r, false)`. The FO decision is byte/mask logic, so its theorems in
-//!   `gauss_jordan_refinement` hold for either field; it is copied into this block (without
-//!   `@[export]`) only because `lean!` blocks cannot share definitions.
+//! * `gfCtRightNullspaceFixed_kernel` / `gfCtRightNullspaceFixed_sound`: for a row-major
+//!   `rows × cols` input of size `rows * cols`, the result holds exactly `t` vectors. Each has
+//!   `cols` entries and lies in the right kernel (`Σ_j a[i*cols+j] * w[j] = 0` in `GF(2^8)`,
+//!   `gjDot`, for every row `i`), whatever the flag. The flag is `0x00`/`0xFF`, and `0xFF`
+//!   implies that vector 0 has an entry equal to 1.
+//! * `gfCtSolveColmajor_correct`: for `k ≤ 254` (the bound of `Params::validate`; the row
+//!   labels are bytes, `0xFF` meaning "free") and an array holding the `k + 1` columns
+//!   (`(k+1) * mp ≤ a.size`, as the Rust asserts), the following hold. `x` has `k` entries.
+//!   The flag is `0x00`/`0xFF`. **Soundness:** flag `0xFF` implies
+//!   `Σ_{j<k} a[j*mp+i] * x[j] = a[k*mp+i]` for every row `i < mp` (`cmDot`).
+//!   **Completeness:** the flag is `0xFF` iff the coefficient matrix has full column rank
+//!   (`CmFullRank`: only `y = 0` solves `A y = 0`) and the system is solvable
+//!   (`CmConsistent`). In that case `x` is the unique solution.
+//! * `gfCtSolveUnique_correct`: for `cols ≤ 254`, the same three statements for the row-major
+//!   system `a x = b` on rows `i < rows` (`gjDot`, `RowFullRank`, `RowConsistent`). The
+//!   padding rows that the column-major copy adds are zero and drop out.
+//! * `ctProjectY_exact`: `Y` has `o * o` entries and `Y[i, col] = projYSpec`, i.e.
+//!   `T[i, v+col] + Σ_{p<v} T[i, p] * S_R[p, col]` with
+//!   `T[i, j] = C[v+i, j] + Σ_{p<v} S_L^T[i, p] * C[p, j]`, in `GF(2^8)`.
 //!
-//! How the port works: the `F_251` proofs map bytes to `Fin 251` and reason there, using
-//! `grind` for the ring algebra. Here bytes map to a structure `GF` with a
-//! `Lean.Grind.CommRing` instance (characteristic 2) built from the `gf256` field laws, and the
-//! proof text from the field embedding on is the `F_251` text with `Fin 251` replaced by `GF`
-//! and the canonicity bound `< 251` by `< 256`, which every byte meets. The only field-specific
-//! edits are the primitives (no Barrett reduction, no SIMD lane model: every lane is
-//! `d ^ f * p`), the dot products (`gjDot`, `decLin` are XOR sums of `gfMulSpec` products), the
-//! consistency coefficient `-1 = 1` in the solver proof, and `e_hat = C ^ Σ x_i M_i`.
+//! FO decision (`foCombine` is `foDecide` followed by `foOutput`; `foCombineF` is the same
+//! dataflow with an arbitrary function applied to each of its 24 internal wires, to each of the
+//! 5 loop counters, and to the mux comparison result; with the identity everywhere it is
+//! `foCombine`). This is byte and mask logic, the same as in the `F_251` version:
 //!
-//! Not proved (as for `F_251`): completeness of the Gauss–Jordan routines, the kernel basis
-//! property, that the Step 2-3 systems are satisfied by `r`, the SHAKE256 expansions, and the
-//! Rust side of the refinement (covered by the differential tests).
+//! * `foCombine_eq_model`: `foCombineF` with the four test hooks as wire faults is `foCombine`.
+//! * `foCombine_correct`: no fault, mask-valued inputs (`0x00`/`0xFF`), duplicated copies equal,
+//!   counters `n`, `tok_bad = 0`. The output is `ss_ok` iff `(pre1 ∧ fo1) ∨ (pre2 ∧ fo2)`,
+//!   otherwise `ss_rej`, and the fault flag is clear.
+//! * `foCombineF_single_fault_rejects`: if the honest decision is reject
+//!   (`(pre1 & fo1) | (pre2 & fo2) = 0`, any byte values), then any single fault outputs
+//!   `ss_rej`, so `ss_ok` is never released. A fault here is any function on any one wire
+//!   (including either fault mask forced to 0), on a counter or on the mux comparison.
+//! * `foCombineF_offcone_faults_reject`: the same for any number of simultaneous faults outside
+//!   the selector cone (`pre1a pre2a fo1 fo2 ok1 ok2 any_ok sel`). The reject-path copies,
+//!   the counters and `tok_bad` are arbitrary.
+//! * `foCombineF_cone_and_mask_faults_reject`: one selector-cone fault plus one arbitrary fault
+//!   on any of the four fault masks still outputs `ss_rej`.
+//! * `foCombine_tokBad_rejects`, `foCombineF_tokBad_rejects`,
+//!   `foCombineF_tokBad_single_fault_rejects`: `tok_bad ≠ 0` yields `(ss_rej, true)` for all
+//!   inputs and hook settings, and stays `ss_rej` under any single fault.
+//! * `foCombine_hooks_detected`: on mask-valued honest inputs, each `CoreFaults` hook alone
+//!   yields `(ss_rej, true)`. The hooks are `fo_a_loop_abort` (as `fo1 := 0xFF, c1a := 0` with
+//!   `n ≠ 0`), `fo_b_post_flip`, `pre_b_flip`, `any_flip`, and `sel_flip` when
+//!   `ss_ok ≠ ss_rej`.
+//!
+//! Decapsulation composition (`gfDecapsTail`, hashes abstract): the two kernel flags, both
+//! `ct_solve_colmajor` solves, `e_hat = C ^ Σ x_i M_i`, the row-major and column-major FO
+//! checks against an abstract `E'(x)`, `foDecide`, the `r_hat` selection, and `foOutput` with
+//! an abstract `ss(x)`.
+//!
+//! * `decChecks_spec`, `decCheck_accepts_honest`, `decCheck_sound`: both FO checks run `n`
+//!   iterations and agree. They return `0xFF` iff `E'(x) = e_hat` entrywise, i.e. iff
+//!   `C = Σ x_i M_i + E'(x)`.
+//! * `decSolve_returns_r`: if the system has full column rank and `r` solves it,
+//!   `ct_solve_colmajor` returns `(r, 0xFF)`. This needs both halves of
+//!   `gfCtSolveColmajor_correct`.
+//! * `gfDecapsTail_returns_key`: suppose `C` is an honest encapsulation of `r`, and the
+//!   right-kernel branch determines `r` (nullspace flag set, system of full column rank, `r`
+//!   solves it). Or suppose the left-kernel branch does and `r` is the only randomness that
+//!   encapsulates to `C`. Then decapsulation returns `(ss(r), false)`.
+//!
+//! Not proved: that the nullspace flag is set whenever the kernel is nontrivial (it is an
+//! assumption of `gfDecapsTail_returns_key`), the kernel basis property, how Steps 2-3 build
+//! the systems and that `r` solves them with full column rank, the SHAKE256 expansions, and
+//! the Rust side of the refinement (the differential tests cover it).
 
 inlean::lean!(r#"
+
 -- ============================================================================
 -- Specification: GF(2^8) = F_2[x] / (x^8 + x^4 + x^3 + x + 1) (AES polynomial 0x11B), a byte
 -- holding the polynomial whose x^i coefficient is bit i. Product = carry-less product of the
@@ -258,110 +320,123 @@ def gfCtRightNullspaceFixed (a : Array UInt8) (rows cols t : UInt64) : Array (Ar
   (e.1, hasAny)
 
 -- ============================================================================
--- `Matrix::ct_solve_unique`
+
+
 -- ============================================================================
-private def gjCswapLoop (a : Array UInt8) (lo hi : Nat) (mask : UInt8) (j len : Nat) :
-    Array UInt8 :=
-  if _ : j < len then
-    let va := a.getD (lo + j) 0
-    let vb := a.getD (hi + j) 0
-    let a1 := a.setIfInBounds (lo + j) (gjSel vb va mask)
-    let a2 := a1.setIfInBounds (hi + j) (gjSel va vb mask)
-    gjCswapLoop a2 lo hi mask (j + 1) len
-  else
-    a
-termination_by len - j
-
-private def gjCswapRows (a : Array UInt8) (w r1 r2 : Nat) (mask : UInt8) : Array UInt8 :=
-  if r1 = r2 then a
-  else
-    let lo := if r1 < r2 then r1 else r2
-    let hi := if r1 < r2 then r2 else r1
-    gjCswapLoop a (lo * w) (hi * w) mask 0 w
-
-private def gjSolveSwapSearch (w m c : Nat) (i : Nat) (found : UInt8) (aug : Array UInt8) :
-    UInt8 × Array UInt8 :=
-  if _ : i < m then
-    let nz := gjNonzeroMask (aug.getD (i * w + c) 0)
-    let swapM := (~~~found) &&& nz
-    gjSolveSwapSearch w m c (i + 1) (found ||| nz) (gjCswapRows aug w c i swapM)
-  else
-    (found, aug)
-termination_by m - i
-
-private def gjSolveElimRows (w m c : Nat) (pivBuf : Array UInt8) (i : Nat) (aug : Array UInt8) :
-    Array UInt8 :=
-  if _ : i < m then
-    if i = c then
-      gjSolveElimRows w m c pivBuf (i + 1) aug
-    else
-      let factor := aug.getD (i * w + c) 0
-      let aug' := gjMapRange
-        (fun idx x => gjRowElimLane (idx - (i * w + c)) (w - c) x factor
-          (pivBuf.getD (c + (idx - (i * w + c))) 0))
-        aug (i * w + c) (i * w + w)
-      gjSolveElimRows w m c pivBuf (i + 1) aug'
-  else
-    aug
-termination_by m - i
-
-private def gjSolveCols (w m k : Nat) (c : Nat) (fullRank : UInt8) (pivBuf aug : Array UInt8) :
-    UInt8 × Array UInt8 :=
-  if _ : c < k then
-    let s := gjSolveSwapSearch w m c c 0 aug
-    let fullRank' := fullRank &&& s.1
-    let inv := gjInv (s.2.getD (c * w + c) 0)
-    let aug1 := gjMapRange (fun _ x => gjMul x inv) s.2 (c * w + c) (c * w + w)
-    let pivBuf' := gjMapRange (fun j _ => aug1.getD (c * w + j) 0) pivBuf c w
-    let aug2 := gjSolveElimRows w m c pivBuf' 0 aug1
-    gjSolveCols w m k (c + 1) fullRank' pivBuf' aug2
-  else
-    (fullRank, aug)
-termination_by k - c
-
-private def gjBuildAug (a b : Array UInt8) (m k : Nat) (i : Nat) (aug : Array UInt8) :
-    Array UInt8 :=
-  if _ : i < m then
-    let w := k + 1
-    let aug1 := gjMapRange (fun idx _ => a.getD (i * k + (idx - i * w)) 0) aug (i * w) (i * w + k)
-    let aug2 := aug1.setIfInBounds (i * w + k) (b.getD i 0)
-    gjBuildAug a b m k (i + 1) aug2
-  else
-    aug
-termination_by m - i
-
-private def gjConsistent (aug : Array UInt8) (w m k : Nat) (i : Nat) (acc : UInt8) : UInt8 :=
-  if _ : i < m then
-    gjConsistent aug w m k (i + 1) (acc &&& gjZeroMask (aug.getD (i * w + k) 0))
+-- `decaps_core::ct_solve_colmajor` (column-major, column stride `mp`, no row moves)
+-- ============================================================================
+/-- `OR_i (a[base + i] & msk i)` for `i0 ≤ i < mp`: `simd::and_or(col, pick)` (with
+    `msk i = pick[i]`) and `select_label` (with `msk i = 0xFF` iff `label[i] == c`). -/
+private def cmOrSel (a : Array UInt8) (base mp : Nat) (msk : Nat → UInt8) (i : Nat) (acc : UInt8) :
+    UInt8 :=
+  if _ : i < mp then
+    cmOrSel a base mp msk (i + 1) (acc ||| (a.getD (base + i) 0 &&& msk i))
   else
     acc
-termination_by m - i
+termination_by mp - i
 
-private def gjReadX (aug : Array UInt8) (w k : Nat) (i : Nat) (x : Array UInt8) : Array UInt8 :=
-  if _ : i < k then
-    gjReadX aug w k (i + 1) (x.push (aug.getD (i * w + k) 0))
+/-- `pick_first` (byte-level model of the SWAR word loop): row `i` is a candidate iff its
+    entry in column `c` is nonzero and its label is free (`0xFF`); `first = cand & !found`
+    is written to `pick[i]`, the label becomes `c` under `first`, and `found |= cand`. -/
+private def cmPick (a : Array UInt8) (mp c : Nat) (i : Nat) (found : UInt8)
+    (lab pick : Array UInt8) : UInt8 × Array UInt8 × Array UInt8 :=
+  if _ : i < mp then
+    let cand := gjNonzeroMask (a.getD (c * mp + i) 0) &&& gjZeroMask (lab.getD i 0 ^^^ 255)
+    let first := cand &&& ~~~found
+    let lab' := lab.setIfInBounds i ((lab.getD i 0 &&& ~~~first) ||| (UInt8.ofNat c &&& first))
+    let pick' := pick.setIfInBounds i first
+    cmPick a mp c (i + 1) (found ||| cand) lab' pick'
+  else
+    (found, lab, pick)
+termination_by mp - i
+
+/-- Columns `j = c+1 ..= k` (the last one is `b`): `coef = and_or(col_j, pick) * inv`, then
+    `axpy(col_j, coef, fcol)`, i.e. `col_j[i] ^= coef * fcol[i]` for `i < mp`. -/
+private def cmUpdCols (pick fcol : Array UInt8) (mp k : Nat) (inv : UInt8) (j : Nat)
+    (a : Array UInt8) : Array UInt8 :=
+  if _ : j < k + 1 then
+    let coef := gjMul (cmOrSel a (j * mp) mp (fun i => pick.getD i 0) 0 0) inv
+    let a' := gjMapRange (fun idx x => x ^^^ gjMul coef (fcol.getD (idx - j * mp) 0)) a
+      (j * mp) (j * mp + mp)
+    cmUpdCols pick fcol mp k inv (j + 1) a'
+  else
+    a
+termination_by k + 1 - j
+
+/-- The column loop of `ct_solve_colmajor`: pivot pick, `p = and_or(col_c, pick)`,
+    `inv = p^{-1}` (0 if no pivot), `fcol[i] = v ^ (pick[i] & (v ^ (p ^ 1)))` with `v = col_c[i]`,
+    then the updates of columns `c+1 ..= k`; `full &= found`. -/
+private def cmCols (mp k : Nat) (c : Nat) (full : UInt8) (a lab pick fcol : Array UInt8) :
+    UInt8 × Array UInt8 × Array UInt8 :=
+  if _ : c < k then
+    let s := cmPick a mp c 0 0 lab pick
+    let p := cmOrSel a (c * mp) mp (fun i => s.2.2.getD i 0) 0 0
+    let inv := gjInv p
+    let fix := p ^^^ 1
+    let fcol' := gjMapRange (fun i _ =>
+      a.getD (c * mp + i) 0 ^^^ (s.2.2.getD i 0 &&& (a.getD (c * mp + i) 0 ^^^ fix))) fcol 0 mp
+    let a' := cmUpdCols s.2.2 fcol' mp k inv (c + 1) a
+    cmCols mp k (c + 1) (full &&& s.1) a' s.2.1 s.2.2 fcol'
+  else
+    (full, a, lab)
+termination_by k - c
+
+/-- `free_rows_zero`: `0xFF` iff every row with a free label has a zero right-hand side. -/
+private def cmFreeZero (a lab : Array UInt8) (mp k : Nat) (i : Nat) (acc : UInt8) : UInt8 :=
+  if _ : i < mp then
+    cmFreeZero a lab mp k (i + 1)
+      (acc &&& ~~~(gjZeroMask (lab.getD i 0 ^^^ 255) &&& gjNonzeroMask (a.getD (k * mp + i) 0)))
+  else
+    acc
+termination_by mp - i
+
+/-- `x[c] = select_label(label, rhs, c)` for `c < k`. -/
+private def cmReadX (a lab : Array UInt8) (mp k : Nat) (c : Nat) (x : Array UInt8) : Array UInt8 :=
+  if _ : c < k then
+    cmReadX a lab mp k (c + 1)
+      (x.push (cmOrSel a (k * mp) mp (fun i => gjZeroMask (lab.getD i 0 ^^^ UInt8.ofNat c)) 0 0))
   else
     x
-termination_by k - i
+termination_by k - c
 
-/-- `Matrix::ct_solve_unique` over `GF(2^8)`. -/
+/-- `ct_solve_colmajor` on natural-number dimensions. -/
+private def cmSolve (a : Array UInt8) (mp k : Nat) : Array UInt8 × UInt8 :=
+  let r := cmCols mp k 0 255 a (Array.replicate mp 255) (Array.replicate mp 0) (Array.replicate mp 0)
+  (cmReadX r.2.1 r.2.2 mp k 0 #[], r.1 &&& cmFreeZero r.2.1 r.2.2 mp k 0 255)
+
+/-- `decaps_core::ct_solve_colmajor` over `GF(2^8)`: `a` holds the `k + 1` columns `A | b` of
+    the system, column `j` at `a[j*mp .. j*mp + mp]` (`m` is not read: the Rust function only
+    asserts `m <= mp`). Returns `x` (`k` entries) and the flag (`0xFF` iff full column rank and
+    consistent). -/
+@[export gf_ct_solve_colmajor_verified]
+def gfCtSolveColmajor (a : Array UInt8) (mp _m k : UInt64) : Array UInt8 × UInt8 :=
+  cmSolve a mp.toNat k.toNat
+
+/-- `decaps_core::pad32`: `m` rounded up to a multiple of 32. -/
+def cmPad32 (m : Nat) : Nat := (m + 31) / 32 * 32
+
+/-- The column-major copy of `ct_solve_unique`: stride `pad32(m)`, column `j < k` holds column `j`
+    of the row-major `m × k` matrix `a`, column `k` holds `b`, rows `m ..` are zero. -/
+def cmBuild (a b : Array UInt8) (m k : Nat) : Array UInt8 :=
+  Array.ofFn (n := (k + 1) * cmPad32 m) fun idx =>
+    if idx.1 % cmPad32 m < m then
+      (if idx.1 / cmPad32 m < k then a.getD (idx.1 % cmPad32 m * k + idx.1 / cmPad32 m) 0
+       else b.getD (idx.1 % cmPad32 m) 0)
+    else 0
+
+/-- `decaps_core::ct_solve_unique` / `Matrix::ct_solve_unique` over `GF(2^8)`: `a` row-major
+    `rows × cols`, `b` of length `rows`. -/
 @[export gf_ct_solve_unique_verified]
 def gfCtSolveUnique (a b : Array UInt8) (rows cols : UInt64) : Array UInt8 × UInt8 :=
-  let m := rows.toNat
-  let k := cols.toNat
-  let w := k + 1
-  let aug0 := gjBuildAug a b m k 0 (Array.replicate (m * w) 0)
-  let s := gjSolveCols w m k 0 255 (Array.replicate w 0) aug0
-  let consistent := gjConsistent s.2 w m k k 255
-  let x := gjReadX s.2 w k 0 #[]
-  (x, s.1 &&& consistent)
+  cmSolve (cmBuild a b rows.toNat cols.toNat) (cmPad32 rows.toNat) cols.toNat
 
 
 -- ############################################################################
--- Proofs. Main results: `gfCtRightNullspaceFixed_kernel`, `gfCtSolveUnique_sound`,
+-- Proofs. Main results: `gfCtRightNullspaceFixed_kernel`, `gfCtSolveColmajor_correct`,
+-- `gfCtSolveUnique_correct`, `ctProjectY_exact`, the FO theorems and
 -- `gfDecapsTail_returns_key` (no `sorry`, no axioms beyond propext / Classical.choice /
--- Quot.sound). From proof layer 1 on, the text is that of `gauss_jordan_refinement.rs` with
--- `Fin 251` replaced by `GF` and the canonicity bound `< 251` by the trivial `< 256`.
+-- Quot.sound). The nullspace layers 1-6 are the text of the former `F_251` proof with `Fin 251`
+-- replaced by `GF` and the canonicity bound `< 251` by the trivial `< 256`.
 -- ############################################################################
 -- ============================================================================
 -- Proof layer 0: exactness and field laws of the GF(2^8) kernels (as in `gf256.rs`)
@@ -2042,488 +2117,236 @@ theorem gfCtRightNullspaceFixed_kernel (a : Array UInt8) (rows cols t : UInt64)
     · intro h0; exact absurd h0 (by decide)
 
 -- ============================================================================
--- Proof layer 7: `ct_solve_unique` -- swap search, elimination, column invariant
+
+-- ============================================================================
+-- Proof layer 7: `ct_solve_colmajor` -- loop specifications
 -- ============================================================================
 private theorem u8_and_0 : ∀ x : UInt8, x &&& 0 = 0 := by decide
 private theorem u8_and_255 : ∀ x : UInt8, x &&& 255 = x := by decide
+private theorem u8_255_and : ∀ x : UInt8, 255 &&& x = x := by decide
+private theorem u8_0_and : ∀ x : UInt8, 0 &&& x = 0 := by decide
+private theorem u8_0_or : ∀ x : UInt8, 0 ||| x = x := by decide
 
-private theorem gjCswapLoop_zero (a : Array UInt8) (lo hi j len : Nat) :
-    gjCswapLoop a lo hi 0 j len = a := by
-  unfold gjCswapLoop
-  split
-  · dsimp only
-    rw [gjSel_0, gjSel_0, set_getD_self, set_getD_self]
-    exact gjCswapLoop_zero a lo hi (j + 1) len
-  · rfl
-termination_by len - j
-
-private theorem gjCswapRows_zero (a : Array UInt8) (w r1 r2 : Nat) :
-    gjCswapRows a w r1 r2 0 = a := by
-  unfold gjCswapRows
-  split
-  · rfl
-  · exact gjCswapLoop_zero _ _ _ _ _
-
-private theorem gjCswapLoop_spec (a : Array UInt8) (lo hi j len : Nat)
-    (hlh : lo + len ≤ hi) (hsz : hi + len ≤ a.size) :
-    (gjCswapLoop a lo hi 255 j len).size = a.size ∧
-    ∀ idx, (gjCswapLoop a lo hi 255 j len).getD idx 0 =
-      if lo + j ≤ idx ∧ idx < lo + len then a.getD (idx + (hi - lo)) 0
-      else if hi + j ≤ idx ∧ idx < hi + len then a.getD (idx - (hi - lo)) 0
-      else a.getD idx 0 := by
-  unfold gjCswapLoop
-  split
-  · rename_i hj
-    dsimp only
-    rw [gjSel_255, gjSel_255]
-    have hs1 : lo + j < a.size := by omega
-    have hs2 : hi + j < (a.setIfInBounds (lo + j) (a.getD (hi + j) 0)).size := by simp; omega
-    have ih := gjCswapLoop_spec ((a.setIfInBounds (lo + j) (a.getD (hi + j) 0)).setIfInBounds
-      (hi + j) (a.getD (lo + j) 0)) lo hi (j + 1) len hlh (by simp; omega)
-    refine ⟨by rw [ih.1]; simp, fun idx => ?_⟩
-    rw [ih.2 idx]
-    have e : ∀ x, ((a.setIfInBounds (lo + j) (a.getD (hi + j) 0)).setIfInBounds (hi + j)
-        (a.getD (lo + j) 0)).getD x 0 = if x = hi + j then a.getD (lo + j) 0 else
-          if x = lo + j then a.getD (hi + j) 0 else a.getD x 0 := by
-      intro x; rw [getD_set _ _ _ _ _ hs2, getD_set _ _ _ _ _ hs1]
-    rw [e, e, e]
-    have hreg : idx < lo + j ∨ idx = lo + j ∨ (lo + j < idx ∧ idx < lo + len) ∨
-        (lo + len ≤ idx ∧ idx < hi + j) ∨ idx = hi + j ∨ (hi + j < idx ∧ idx < hi + len) ∨
-        hi + len ≤ idx := by omega
-    rcases hreg with h | h | h | h | h | h | h <;> simp (disch := omega) only [ite_eq_left, ite_eq_right] <;>
-      exact congrArg (fun z => a.getD z 0) (by omega)
-  · rename_i hj
-    refine ⟨rfl, fun idx => ?_⟩
-    rw [ite_eq_right (by omega), ite_eq_right (by omega)]
-termination_by len - j
-
-private def swp (c p i : Nat) : Nat := if i = c then p else if i = p then c else i
-
-private theorem gjCswapRows_spec (a : Array UInt8) (w m c p : Nat) (hcp : c ≤ p) (hp : p < m)
-    (hsz : a.size = m * w) :
-    (gjCswapRows a w c p 255).size = a.size ∧
-    ∀ i j, i < m → j < w →
-      (gjCswapRows a w c p 255).getD (i * w + j) 0 = a.getD (swp c p i * w + j) 0 := by
-  unfold gjCswapRows
-  split
-  · rename_i hcp'
-    subst hcp'
-    refine ⟨rfl, fun i j _ _ => ?_⟩
-    unfold swp
-    by_cases h : i = c
-    · subst h; rw [ite_eq_left rfl]
-    · rw [ite_eq_right h, ite_eq_right h]
-  · rename_i hne
-    have hlt : c < p := by omega
-    dsimp only
-    rw [ite_eq_left hlt, ite_eq_left hlt]
-    have hcw : c * w + w ≤ p * w := row_end_le c p w hlt
-    have hpw : p * w + w ≤ a.size := by rw [hsz]; exact row_end_le p m w hp
-    obtain ⟨h1, h2⟩ := gjCswapLoop_spec a (c * w) (p * w) 0 w hcw hpw
-    refine ⟨h1, fun i j hi hj => ?_⟩
-    rw [h2]
-    by_cases hic : i = c
-    · subst hic
-      rw [ite_eq_left ⟨by omega, by omega⟩]
-      unfold swp; rw [ite_eq_left rfl]
-      exact congrArg (fun z => a.getD z 0) (by omega)
-    · have hr1 : ¬ (c * w + 0 ≤ i * w + j ∧ i * w + j < c * w + w) := by
-        rw [Nat.add_zero]; exact fun h => hic ((row_range i c j w hj).mp h)
-      rw [ite_eq_right hr1]
-      by_cases hip : i = p
-      · subst hip
-        rw [ite_eq_left ⟨by omega, by omega⟩]
-        unfold swp; rw [ite_eq_right hic, ite_eq_left rfl]
-        exact congrArg (fun z => a.getD z 0) (by omega)
-      · have hr2 : ¬ (p * w + 0 ≤ i * w + j ∧ i * w + j < p * w + w) := by
-          rw [Nat.add_zero]; exact fun h => hip ((row_range i p j w hj).mp h)
-        rw [ite_eq_right hr2]
-        unfold swp; rw [ite_eq_right hic, ite_eq_right hip]
-
-private theorem gjSolveSwapSearch_found (w m c i : Nat) (aug : Array UInt8) :
-    gjSolveSwapSearch w m c i 255 aug = (255, aug) := by
-  unfold gjSolveSwapSearch
-  split
-  · dsimp only
-    have e1 : ~~~(255 : UInt8) &&& gjNonzeroMask (aug.getD (i * w + c) 0) = 0 := by
-      rw [gjNonzeroMask_eq]; generalize (aug.getD (i * w + c) 0 != 0) = b; cases b <;> decide
-    have e2 : (255 : UInt8) ||| gjNonzeroMask (aug.getD (i * w + c) 0) = 255 := by
-      rw [gjNonzeroMask_eq]; generalize (aug.getD (i * w + c) 0 != 0) = b; cases b <;> decide
-    rw [e1, e2, gjCswapRows_zero]
-    exact gjSolveSwapSearch_found w m c (i + 1) aug
-  · rfl
-termination_by m - i
-
-private theorem gjSolveSwapSearch_spec (w m c i : Nat) (aug : Array UInt8) (Q : Nat → Bool)
-    (hQ : ∀ q, Q q = (aug.getD (q * w + c) 0 != 0)) :
-    gjSolveSwapSearch w m c i 0 aug =
-      match firstIdx Q i m with
-      | some p => (255, gjCswapRows aug w c p 255)
-      | none => (0, aug) := by
-  unfold gjSolveSwapSearch
-  split
-  · rename_i hi
-    dsimp only
-    rw [firstIdx_step Q i m hi, gjNonzeroMask_eq, ← hQ i]
-    cases hq : Q i
-    · rw [gjM_false, show ~~~(0 : UInt8) &&& 0 = 0 by decide, show (0 : UInt8) ||| 0 = 0 by decide,
-        gjCswapRows_zero]
-      exact gjSolveSwapSearch_spec w m c (i + 1) aug Q hQ
-    · rw [gjM_true, show ~~~(0 : UInt8) &&& 255 = 255 by decide,
-        show (0 : UInt8) ||| 255 = 255 by decide, gjSolveSwapSearch_found]
-      rfl
-  · rename_i hi
-    unfold firstIdx; rw [dite_eq_right hi]
-termination_by m - i
-
-private theorem gjMapRange_can (g : Nat → UInt8 → UInt8) (a : Array UInt8) (j hi : Nat)
-    (hg : ∀ k x, x.toNat < 256 → (g k x).toNat < 256) (ha : ∀ k, (a.getD k 0).toNat < 256) :
-    ∀ k, ((gjMapRange g a j hi).getD k 0).toNat < 256 := by
-  unfold gjMapRange
-  split
-  · apply gjMapRange_can g _ (j + 1) hi hg
-    intro k
-    by_cases hj : j < a.size
-    · rw [getD_set _ _ _ _ _ hj]
-      by_cases hkj : k = j
-      · rw [ite_eq_left hkj]; exact hg _ _ (ha j)
-      · rw [ite_eq_right hkj]; exact ha k
-    · have : a.setIfInBounds j (g j (a.getD j 0)) = a := by
-        unfold Array.setIfInBounds; rw [dite_eq_right hj]
-      rw [this]; exact ha k
-  · exact ha
-termination_by hi - j
-
-private theorem gjRowElimLane_can (j len : Nat) (d f p : UInt8) (hd : d.toNat < 256)
-    (hf : f.toNat < 256) (hp : p.toNat < 256) : (gjRowElimLane j len d f p).toNat < 256 := by
-  rw [gjRowElimLane_eq _ _ _ _ _ hd hf hp]; exact gjSub_can _ _ hd (gjMul_can _ _)
-
-private theorem gjSolveElimRows_can (w m c : Nat) (pivBuf : Array UInt8) (i : Nat)
-    (aug : Array UInt8) (hpb : ∀ k, (pivBuf.getD k 0).toNat < 256)
-    (ha : ∀ k, (aug.getD k 0).toNat < 256) :
-    (gjSolveElimRows w m c pivBuf i aug).size = aug.size ∧
-    ∀ k, ((gjSolveElimRows w m c pivBuf i aug).getD k 0).toNat < 256 := by
-  unfold gjSolveElimRows
-  split
-  · split
-    · exact gjSolveElimRows_can w m c pivBuf (i + 1) aug hpb ha
-    · dsimp only
-      have hc := gjMapRange_can (fun idx x => gjRowElimLane (idx - (i * w + c)) (w - c) x
-        (aug.getD (i * w + c) 0) (pivBuf.getD (c + (idx - (i * w + c))) 0)) aug (i * w + c)
-        (i * w + w) (fun _ _ hx => gjRowElimLane_can _ _ _ _ _ hx (ha _) (hpb _)) ha
-      have ih := gjSolveElimRows_can w m c pivBuf (i + 1) _ hpb hc
-      exact ⟨by rw [ih.1, gjMapRange_size], ih.2⟩
-  · exact ⟨rfl, ha⟩
-termination_by m - i
-
-private theorem gjSolveElimRows_spec (w m c : Nat) (pivBuf : Array UInt8) (i0 : Nat)
-    (aug : Array UInt8) (hsz : aug.size = m * w) (hc : c < w) :
-    ∀ i j, i < m → j < w → (gjSolveElimRows w m c pivBuf i0 aug).getD (i * w + j) 0 =
-      if i0 ≤ i ∧ i ≠ c ∧ c ≤ j then
-        gjRowElimLane (j - c) (w - c) (aug.getD (i * w + j) 0) (aug.getD (i * w + c) 0)
-          (pivBuf.getD j 0)
-      else aug.getD (i * w + j) 0 := by
-  unfold gjSolveElimRows
-  split
-  · rename_i hi0
-    split
-    · rename_i hic
-      intro i j hi hj
-      rw [gjSolveElimRows_spec w m c pivBuf (i0 + 1) aug hsz hc i j hi hj]
-      have : (i0 + 1 ≤ i ∧ i ≠ c ∧ c ≤ j) ↔ (i0 ≤ i ∧ i ≠ c ∧ c ≤ j) := by omega
-      simp only [this]
-    · rename_i hic
-      dsimp only
-      intro i j hi hj
-      have hhi : i0 * w + w ≤ aug.size := by rw [hsz]; exact row_end_le i0 m w hi0
-      rw [gjSolveElimRows_spec w m c pivBuf (i0 + 1) _ (by rw [gjMapRange_size, hsz]) hc i j hi hj,
-        gjMapRange_getD _ _ _ _ _ hhi, gjMapRange_getD _ _ _ _ _ hhi]
-      by_cases h : i = i0
-      · subst h
-        rw [ite_eq_right (show ¬ (i + 1 ≤ i ∧ i ≠ c ∧ c ≤ j) by omega)]
-        by_cases hcj : c ≤ j
-        · rw [ite_eq_left (show i * w + c ≤ i * w + j ∧ i * w + j < i * w + w by omega),
-            ite_eq_left ⟨Nat.le_refl _, hic, hcj⟩]
-          have e1 : i * w + j - (i * w + c) = j - c := by omega
-          have e2 : c + (j - c) = j := by omega
-          rw [e1, e2]
-        · rw [ite_eq_right (show ¬ (i * w + c ≤ i * w + j ∧ i * w + j < i * w + w) by omega),
-            ite_eq_right (show ¬ (i ≤ i ∧ i ≠ c ∧ c ≤ j) by omega)]
-      · have hr : ∀ jj, jj < w → ¬ (i0 * w + c ≤ i * w + jj ∧ i * w + jj < i0 * w + w) := by
-          intro jj hjj h'
-          exact h ((row_range i i0 jj w hjj).mp ⟨by omega, h'.2⟩)
-        rw [ite_eq_right (hr j hj), ite_eq_right (hr c hc)]
-        have : (i0 + 1 ≤ i ∧ i ≠ c ∧ c ≤ j) ↔ (i0 ≤ i ∧ i ≠ c ∧ c ≤ j) := by omega
-        simp only [this]
-  · intro i j _ _
-    rw [ite_eq_right (by omega)]
-termination_by m - i0
-
-private theorem row_range' (i c j n : Nat) (hj : j < n) :
-    (c * n + c ≤ i * n + j ∧ i * n + j < c * n + n) ↔ (i = c ∧ c ≤ j) := by
+private theorem cm_xor_eq_zero (x y : UInt8) : x ^^^ y = 0 ↔ x = y := by
   constructor
-  · intro ⟨h1, h2⟩
-    have hi : i = c := (row_range i c j n hj).mp ⟨by omega, h2⟩
-    subst hi; exact ⟨rfl, by omega⟩
-  · rintro ⟨rfl, h⟩; omega
+  · intro h
+    have h2 : x ^^^ y ^^^ y = 0 ^^^ y := by rw [h]
+    rwa [UInt8.xor_assoc, UInt8.xor_self, UInt8.xor_zero, UInt8.zero_xor] at h2
+  · intro h; subst h; exact UInt8.xor_self
 
-private theorem ker_swap (S aug : Array UInt8) (m w c p : Nat) (hcp : c ≤ p) (hpm : p < m)
-    (hS : ∀ i j, i < m → j < w → S.getD (i * w + j) 0 = aug.getD (swp c p i * w + j) 0)
-    (v : Nat → GF) (hv : KerOf S m w v) : KerOf aug m w v := by
-  intro i hi
-  have hsi : swp c p i < m := by
-    unfold swp
-    by_cases h1 : i = c
-    · rw [ite_eq_left h1]; exact hpm
-    · rw [ite_eq_right h1]; by_cases h2 : i = p
-      · rw [ite_eq_left h2]; omega
-      · rw [ite_eq_right h2]; exact hi
-  have hss : swp c p (swp c p i) = i := by
-    unfold swp
-    by_cases h1 : i = c
-    · subst h1; rw [ite_eq_left rfl]
-      by_cases h3 : p = i
-      · rw [ite_eq_left h3, h3]
-      · rw [ite_eq_right h3, ite_eq_left rfl]
-    · rw [ite_eq_right h1]
-      by_cases h2 : i = p
-      · subst h2; rw [ite_eq_left rfl, ite_eq_left rfl]
-      · rw [ite_eq_right h2, ite_eq_right h1, ite_eq_right h2]
-  rw [← hv (swp c p i) hsi]
-  apply fsum_congr; intro j hj
-  unfold mat; rw [hS _ j hsi hj, hss]
+private theorem cm_zm_xor (x y : UInt8) : gjZeroMask (x ^^^ y) = gjM (x == y) := by
+  rw [gjZeroMask_eq]
+  by_cases h : x = y
+  · subst h; rw [UInt8.xor_self, beq_self_eq_true, beq_self_eq_true]
+  · have h' : x ^^^ y ≠ 0 := fun h' => h ((cm_xor_eq_zero x y).mp h')
+    rw [beq_false_of_ne h', beq_false_of_ne h]
 
-private theorem F_zm (x : GF) : 0 * x = 0 := by grind
-private theorem F1 (a b x : GF) : a - b * (0 * x) = a := by grind
-private theorem F2 (a : GF) : a - a * 1 = 0 := by grind
+private theorem cm_blend (l cb : UInt8) (b : Bool) :
+    ((l &&& ~~~(gjM b)) ||| (cb &&& gjM b)) = if b then cb else l := by
+  cases b
+  · show ((l &&& ~~~(0 : UInt8)) ||| (cb &&& 0)) = l
+    rw [show ~~~(0 : UInt8) = 255 from rfl, u8_and_255, u8_and_0, u8_or_0]
+  · show ((l &&& ~~~(255 : UInt8)) ||| (cb &&& 255)) = cb
+    rw [show ~~~(255 : UInt8) = 0 from rfl, u8_and_255, u8_and_0, u8_0_or]
 
-private structure SInv (aug0 : Array UInt8) (w m c : Nat) (fr : UInt8) (aug : Array UInt8) :
-    Prop where
-  sz : aug.size = m * w
-  can : ∀ idx, (aug.getD idx 0).toNat < 256
-  mfr : IsM fr
-  full : fr = 255 → c ≤ m ∧ (∀ v, KerOf aug m w v → KerOf aug0 m w v) ∧
-    ∀ i j, i < m → j < c → mat aug w i j = if i = j then 1 else 0
+private theorem cm_fsel (v f : UInt8) (b : Bool) :
+    (v ^^^ (gjM b &&& (v ^^^ f))) = if b then f else v := by
+  cases b
+  · show (v ^^^ ((0 : UInt8) &&& (v ^^^ f))) = v
+    rw [u8_0_and, UInt8.xor_zero]
+  · show (v ^^^ ((255 : UInt8) &&& (v ^^^ f))) = f
+    rw [u8_255_and, ← UInt8.xor_assoc, UInt8.xor_self, UInt8.zero_xor]
 
-private theorem sstep (aug0 aug pivBuf : Array UInt8) (w m c : Nat) (fr : UInt8) (hcw : c < w)
-    (hpb : pivBuf.size = w) (hpbc : ∀ k, (pivBuf.getD k 0).toNat < 256)
-    (h : SInv aug0 w m c fr aug) :
-    let s := gjSolveSwapSearch w m c c 0 aug
-    let inv := gjInv (s.2.getD (c * w + c) 0)
-    let aug1 := gjMapRange (fun _ x => gjMul x inv) s.2 (c * w + c) (c * w + w)
-    let pivBuf' := gjMapRange (fun j _ => aug1.getD (c * w + j) 0) pivBuf c w
-    SInv aug0 w m (c + 1) (fr &&& s.1) (gjSolveElimRows w m c pivBuf' 0 aug1) ∧
-      pivBuf'.size = w ∧ ∀ k, (pivBuf'.getD k 0).toNat < 256 := by
-  intro s inv aug1 pivBuf'
-  obtain ⟨sz, can, mfr, full⟩ := h
-  let Q : Nat → Bool := fun q => aug.getD (q * w + c) 0 != 0
-  have hs := gjSolveSwapSearch_spec w m c c aug Q (fun _ => rfl)
-  have hpbs : pivBuf'.size = w := by simp only [pivBuf', gjMapRange_size]; exact hpb
-  have hs2 : s.2.size = m * w ∧ (∀ k, (s.2.getD k 0).toNat < 256) ∧ IsM s.1 := by
-    cases hfi : firstIdx Q c m with
-    | none =>
-      have e : s = (0, aug) := by simp only [s, hs, hfi]
-      rw [e]; exact ⟨sz, can, Or.inl rfl⟩
-    | some p =>
-      obtain ⟨hcp, hpm, -, -⟩ := firstIdx_some Q c m p hfi
-      have e : s = (255, gjCswapRows aug w c p 255) := by simp only [s, hs, hfi]
-      rw [e]
-      obtain ⟨h1, h2⟩ := gjCswapRows_spec aug w m c p hcp hpm sz
-      exact ⟨by rw [h1, sz], can_of_rows _ m w (by rw [h1, sz])
-        (fun i j hi hj => by rw [h2 i j hi hj]; exact can _), Or.inr rfl⟩
-  have ha1c : ∀ k, (aug1.getD k 0).toNat < 256 :=
-    gjMapRange_can _ _ _ _ (fun _ _ _ => gjMul_can _ _) hs2.2.1
-  have ha1s : aug1.size = m * w := by simp only [aug1, gjMapRange_size]; exact hs2.1
-  have hpbc' : ∀ k, (pivBuf'.getD k 0).toNat < 256 :=
-    gjMapRange_can _ _ _ _ (fun _ _ _ => ha1c _) hpbc
-  have hel := gjSolveElimRows_can w m c pivBuf' 0 aug1 hpbc' ha1c
-  have hfrM : IsM (fr &&& s.1) := by
-    rw [IsM_eq _ mfr, IsM_eq _ hs2.2.2, gjM_and]; exact IsM_gjM _
-  refine ⟨⟨by rw [hel.1, ha1s], hel.2, hfrM, fun hfr => ?_⟩, hpbs, hpbc'⟩
-  cases hfi : firstIdx Q c m with
-  | none =>
-    exfalso
-    have e : s.1 = 0 := by simp only [s, hs, hfi]
-    rw [e, u8_and_0] at hfr; exact absurd hfr (by decide)
-  | some p =>
-    obtain ⟨hcp, hpm, hQp, -⟩ := firstIdx_some Q c m p hfi
-    have e : s = (255, gjCswapRows aug w c p 255) := by simp only [s, hs, hfi]
-    have hfr1 : fr = 255 := by
-      rw [e] at hfr; dsimp only at hfr; rw [u8_and_255] at hfr; exact hfr
-    obtain ⟨-, hker, hid⟩ := full hfr1
-    have hcm : c < m := by omega
-    let S := gjCswapRows aug w c p 255
-    have es2 : s.2 = S := by rw [e]
-    obtain ⟨hS1, hS2⟩ := gjCswapRows_spec aug w m c p hcp hpm sz
-    have hScan : ∀ k, (S.getD k 0).toNat < 256 := by rw [← es2]; exact hs2.2.1
-    have hpiv : S.getD (c * w + c) 0 = aug.getD (p * w + c) 0 := by
-      rw [hS2 c c hcm hcw]; unfold swp; rw [ite_eq_left rfl]
-    have hpivnz : aug.getD (p * w + c) 0 ≠ 0 := by
-      simp only [Q, bne_iff_ne, ne_eq] at hQp; exact hQp
-    have hinvE : inv = gjInv (S.getD (c * w + c) 0) := by simp only [inv, es2]
-    have hinvF : mat S w c c * toF inv = 1 := by
-      unfold mat; rw [hinvE]
-      exact gjInv_toF _ (hScan _) (by rw [hpiv]; exact hpivnz)
-    have hhi : c * w + w ≤ s.2.size := by rw [hs2.1]; exact row_end_le c m w hcm
-    have ha1 : ∀ i j, i < m → j < w → aug1.getD (i * w + j) 0 =
-        if i = c ∧ c ≤ j then gjMul (S.getD (i * w + j) 0) inv else S.getD (i * w + j) 0 := by
-      intro i j _ hj
-      simp only [aug1]
-      rw [gjMapRange_getD _ _ _ _ _ hhi]
-      by_cases hh : i = c ∧ c ≤ j
-      · rw [ite_eq_left ((row_range' i c j w hj).mpr hh), ite_eq_left hh, es2]
-      · rw [ite_eq_right (fun h' => hh ((row_range' i c j w hj).mp h')), ite_eq_right hh, es2]
-    have hpb' : ∀ j, c ≤ j → j < w → pivBuf'.getD j 0 = aug1.getD (c * w + j) 0 := by
-      intro j hcj hj
-      simp only [pivBuf']
-      rw [gjMapRange_getD _ _ _ _ _ (by omega), ite_eq_left ⟨hcj, hj⟩]
-    have ha2 := gjSolveElimRows_spec w m c pivBuf' 0 aug1 ha1s hcw
-    have hMc0 : ∀ j, j < c → mat S w c j = 0 := by
-      intro j hj
-      unfold mat; rw [hS2 c j hcm (by omega)]; unfold swp; rw [ite_eq_left rfl]
-      have := hid p j hpm hj
-      unfold mat at this; rw [this, ite_eq_right (by omega)]
-    have hM' : ∀ i j, i < m → j < w →
-        mat (gjSolveElimRows w m c pivBuf' 0 aug1) w i j =
-          if i = c then mat S w c j * toF inv
-          else mat S w i j - mat S w i c * (mat S w c j * toF inv) := by
-      intro i j hi hj
-      have e2 := ha2 i j hi hj
-      by_cases hic : i = c
-      · subst hic
-        rw [ite_eq_right (show ¬ (0 ≤ i ∧ i ≠ i ∧ i ≤ j) by omega), ha1 i j hi hj] at e2
-        rw [ite_eq_left rfl]
-        unfold mat; rw [e2]
-        by_cases hcj : i ≤ j
-        · rw [ite_eq_left ⟨rfl, hcj⟩, gjMul_toF]
-        · rw [ite_eq_right (by omega)]
-          have h0 := hMc0 j (by omega)
-          unfold mat at h0; rw [h0, F_zm]
-      · rw [ite_eq_right hic]
-        by_cases hcj : c ≤ j
-        · rw [ite_eq_left ⟨Nat.zero_le _, hic, hcj⟩, ha1 i j hi hj, ha1 i c hi hcw,
-            ite_eq_right (by omega), ite_eq_right (by omega), hpb' j hcj hj, ha1 c j hcm hj,
-            ite_eq_left ⟨rfl, hcj⟩,
-            gjRowElimLane_eq _ _ _ _ _ (hScan _) (hScan _) (gjMul_can _ _)] at e2
-          unfold mat; rw [e2, gjSub_toF _ _ (hScan _) (gjMul_can _ _), gjMul_toF, gjMul_toF]
-        · rw [ite_eq_right (by omega), ha1 i j hi hj, ite_eq_right (by omega)] at e2
-          rw [hMc0 j (by omega)]
-          unfold mat; rw [e2, F1]
-    have hker' : ∀ v, KerOf (gjSolveElimRows w m c pivBuf' 0 aug1) m w v → KerOf aug0 m w v := by
-      intro v hv
-      apply hker
-      apply ker_swap S aug m w c p hcp hpm hS2 v
-      exact ker_step (mat S w) (mat (gjSolveElimRows w m c pivBuf' 0 aug1) w) m w c c (toF inv)
-        v hcm hinvF hM' hv
-    refine ⟨by omega, hker', fun i j hi hj => ?_⟩
-    rw [hM' i j hi (by omega)]
-    by_cases hjc : j = c
-    · subst hjc
-      by_cases hic : i = j
-      · subst hic; rw [ite_eq_left rfl, ite_eq_left rfl, hinvF]
-      · rw [ite_eq_right hic, ite_eq_right hic, hinvF, F2]
-    · have hjc' : j < c := by omega
-      rw [hMc0 j hjc']
-      by_cases hic : i = c
-      · subst hic; rw [ite_eq_left rfl, ite_eq_right (by omega), F_zm]
-      · rw [ite_eq_right hic]
-        have hsame : mat S w i j = mat aug w (swp c p i) j := by
-          unfold mat; rw [hS2 i j hi (by omega)]
-        have hsw : swp c p i < m := by
-          unfold swp; rw [ite_eq_right hic]; split
-          · exact hcm
-          · exact hi
-        rw [hsame, hid (swp c p i) j hsw hjc']
-        unfold swp; rw [ite_eq_right hic]
-        by_cases hip : i = p
-        · rw [ite_eq_left hip, ite_eq_right (show ¬ c = j by omega), ite_eq_right (show ¬ i = j by omega), F1]
-        · rw [ite_eq_right hip, F1]
+private theorem cm_ofNat_toNat (c : Nat) (hc : c < 256) : (UInt8.ofNat c).toNat = c := by
+  rw [UInt8.toNat_ofNat']; exact Nat.mod_eq_of_lt hc
 
-private theorem gjSolveCols_inv (w m k c : Nat) (fr : UInt8) (pivBuf aug aug0 : Array UInt8)
-    (hkw : k < w) (hck : c ≤ k) (hpb : pivBuf.size = w)
-    (hpbc : ∀ k, (pivBuf.getD k 0).toNat < 256) (h : SInv aug0 w m c fr aug) :
-    SInv aug0 w m k (gjSolveCols w m k c fr pivBuf aug).1 (gjSolveCols w m k c fr pivBuf aug).2 := by
-  unfold gjSolveCols
-  split
-  · rename_i hc
-    dsimp only
-    have hst := sstep aug0 aug pivBuf w m c fr (by omega) hpb hpbc h
-    dsimp only at hst
-    exact gjSolveCols_inv w m k (c + 1) _ _ _ aug0 hkw (by omega) hst.2.1 hst.2.2 hst.1
-  · have : c = k := by omega
-    subst this; exact h
-termination_by k - c
-
--- ============================================================================
--- Proof layer 8: augmented build, consistency, read-out, solver soundness
--- ============================================================================
-private theorem gjBuildAug_spec (a b : Array UInt8) (m k i0 : Nat) (aug : Array UInt8)
-    (hsz : aug.size = m * (k + 1)) :
-    (gjBuildAug a b m k i0 aug).size = m * (k + 1) ∧
-    ∀ i j, i < m → j < k + 1 → (gjBuildAug a b m k i0 aug).getD (i * (k + 1) + j) 0 =
-      if i0 ≤ i then (if j < k then a.getD (i * k + j) 0 else b.getD i 0)
-      else aug.getD (i * (k + 1) + j) 0 := by
-  unfold gjBuildAug
-  split
-  · rename_i hi0
-    dsimp only
-    have hhi : i0 * (k + 1) + k ≤ aug.size := by
-      have := row_end_le i0 m (k + 1) hi0; rw [hsz]; omega
-    have hs1 : (gjMapRange (fun idx _ => a.getD (i0 * k + (idx - i0 * (k + 1))) 0) aug
-        (i0 * (k + 1)) (i0 * (k + 1) + k)).size = m * (k + 1) := by rw [gjMapRange_size, hsz]
-    have hlt : i0 * (k + 1) + k < (gjMapRange (fun idx _ => a.getD (i0 * k + (idx - i0 * (k + 1))) 0)
-        aug (i0 * (k + 1)) (i0 * (k + 1) + k)).size := by
-      rw [hs1]; have := row_end_le i0 m (k + 1) hi0; omega
-    have ih := gjBuildAug_spec a b m k (i0 + 1)
-      ((gjMapRange (fun idx _ => a.getD (i0 * k + (idx - i0 * (k + 1))) 0) aug
-        (i0 * (k + 1)) (i0 * (k + 1) + k)).setIfInBounds (i0 * (k + 1) + k) (b.getD i0 0))
-      (by rw [Array.size_setIfInBounds, hs1])
-    refine ⟨ih.1, fun i j hi hj => ?_⟩
-    rw [ih.2 i j hi hj, getD_set _ _ _ _ _ hlt, gjMapRange_getD _ _ _ _ _ hhi]
-    by_cases h : i = i0
-    · subst h
-      rw [ite_eq_right (show ¬ (i + 1 ≤ i) by omega), ite_eq_left (Nat.le_refl _)]
-      by_cases hjk : j < k
-      · rw [ite_eq_right (show ¬ (i * (k + 1) + j = i * (k + 1) + k) by omega),
-          ite_eq_left (show i * (k + 1) ≤ i * (k + 1) + j ∧ i * (k + 1) + j < i * (k + 1) + k by omega),
-          ite_eq_left hjk]
-        exact congrArg (fun z => a.getD z 0) (by omega)
-      · rw [ite_eq_left (show i * (k + 1) + j = i * (k + 1) + k by omega), ite_eq_right hjk]
-    · have hr : ¬ (i * (k + 1) + j = i0 * (k + 1) + k) := by
-        intro e; exact h (idx_inj i i0 j k (k + 1) hj (by omega) e).1
-      have hr2 : ¬ (i0 * (k + 1) ≤ i * (k + 1) + j ∧ i * (k + 1) + j < i0 * (k + 1) + k) := by
-        intro h'; exact h ((row_range i i0 j (k + 1) hj).mp ⟨h'.1, by omega⟩)
-      rw [ite_eq_right hr, ite_eq_right hr2]
-      by_cases h2 : i0 + 1 ≤ i
-      · rw [ite_eq_left h2, ite_eq_left (show i0 ≤ i by omega)]
-      · rw [ite_eq_right h2, ite_eq_right (show ¬ i0 ≤ i by omega)]
-  · rename_i hi0
-    refine ⟨hsz, fun i j hi _ => ?_⟩
-    rw [ite_eq_right (by omega)]
-termination_by m - i0
-
-private theorem gjConsistent_spec (aug : Array UInt8) (w m k i : Nat) (acc : UInt8)
-    (hacc : IsM acc) :
-    IsM (gjConsistent aug w m k i acc) ∧
-    (gjConsistent aug w m k i acc = 255 →
-      acc = 255 ∧ ∀ q, i ≤ q → q < m → aug.getD (q * w + k) 0 = 0) := by
-  unfold gjConsistent
+-- `cmOrSel` ------------------------------------------------------------------------
+private theorem cmOrSel_none (a : Array UInt8) (base mp : Nat) (msk : Nat → UInt8) (i0 : Nat)
+    (acc : UInt8) (h : ∀ i, i0 ≤ i → i < mp → msk i = 0) : cmOrSel a base mp msk i0 acc = acc := by
+  unfold cmOrSel
   split
   · rename_i hi
-    have hacc' : IsM (acc &&& gjZeroMask (aug.getD (i * w + k) 0)) := by
-      rw [IsM_eq _ hacc, gjZeroMask_eq, gjM_and]; exact IsM_gjM _
-    have ih := gjConsistent_spec aug w m k (i + 1) _ hacc'
-    refine ⟨ih.1, fun h255 => ?_⟩
-    obtain ⟨h1, h2⟩ := ih.2 h255
-    rw [IsM_eq _ hacc, gjZeroMask_eq, gjM_and, gjM_eq_255, Bool.and_eq_true] at h1
-    refine ⟨by rw [IsM_eq _ hacc, h1.1]; rfl, fun q hq1 hq2 => ?_⟩
-    by_cases hq : q = i
-    · subst hq; simpa using h1.2
-    · exact h2 q (by omega) hq2
-  · exact ⟨hacc, fun h => ⟨h, fun q h1 h2 => absurd h2 (by omega)⟩⟩
-termination_by m - i
+    rw [h i0 (Nat.le_refl _) hi, u8_and_0, u8_or_0]
+    exact cmOrSel_none a base mp msk (i0 + 1) acc (fun i h1 h2 => h i (by omega) h2)
+  · rfl
+termination_by mp - i0
 
-private theorem getD_push (x : Array UInt8) (v : UInt8) (j : Nat) :
+private theorem cmOrSel_some (a : Array UInt8) (base mp : Nat) (msk : Nat → UInt8) (i0 r : Nat)
+    (acc : UInt8) (hr0 : i0 ≤ r) (hr : r < mp) (hmr : msk r = 255)
+    (h : ∀ i, i0 ≤ i → i < mp → i ≠ r → msk i = 0) :
+    cmOrSel a base mp msk i0 acc = acc ||| a.getD (base + r) 0 := by
+  unfold cmOrSel
+  rw [dite_eq_left (by omega)]
+  by_cases hir : i0 = r
+  · subst hir
+    rw [hmr, u8_and_255]
+    exact cmOrSel_none a base mp msk (i0 + 1) _ (fun i h1 h2 => h i (by omega) h2 (by omega))
+  · rw [h i0 (Nat.le_refl _) (by omega) hir, u8_and_0, u8_or_0]
+    exact cmOrSel_some a base mp msk (i0 + 1) r acc (by omega) hr hmr
+      (fun i h1 h2 h3 => h i (by omega) h2 h3)
+termination_by mp - i0
+
+private theorem cmOrSel_congr (a a' : Array UInt8) (base mp : Nat) (msk : Nat → UInt8) (i0 : Nat)
+    (acc : UInt8) (h : ∀ i, i < mp → a.getD (base + i) 0 = a'.getD (base + i) 0) :
+    cmOrSel a base mp msk i0 acc = cmOrSel a' base mp msk i0 acc := by
+  unfold cmOrSel
+  split
+  · rename_i hi
+    rw [h i0 hi]
+    exact cmOrSel_congr a a' base mp msk (i0 + 1) _ h
+  · rfl
+termination_by mp - i0
+
+-- `cmPick` -------------------------------------------------------------------------
+private theorem cmPick_spec (A : Array UInt8) (mp c i0 : Nat) (f0 : Bool) (L pick : Array UInt8)
+    (hL : L.size = mp) (hpk : pick.size = mp) :
+    let P : Nat → Bool := fun i => (A.getD (c * mp + i) 0 != 0) && (L.getD i 0 == 255)
+    let r := cmPick A mp c i0 (gjM f0) L pick
+    r.1 = gjM (f0 || (firstIdx P i0 mp).isSome) ∧
+    r.2.1.size = mp ∧ r.2.2.size = mp ∧
+    (∀ i, r.2.1.getD i 0 =
+      if i0 ≤ i ∧ (!f0 && decide (firstIdx P i0 mp = some i)) = true then UInt8.ofNat c
+      else L.getD i 0) ∧
+    (∀ i, i0 ≤ i → i < mp → r.2.2.getD i 0 = gjM (!f0 && decide (firstIdx P i0 mp = some i))) ∧
+    (∀ i, i < i0 → r.2.2.getD i 0 = pick.getD i 0) := by
+  intro P
+  unfold cmPick
+  split
+  · rename_i hi
+    dsimp only
+    have hlt : i0 < L.size := by omega
+    have hlt2 : i0 < pick.size := by omega
+    have hcand : (gjNonzeroMask (A.getD (c * mp + i0) 0) &&& gjZeroMask (L.getD i0 0 ^^^ 255)) =
+        gjM (P i0) := by
+      rw [gjNonzeroMask_eq, cm_zm_xor, gjM_and]
+    rw [hcand, gjM_not, gjM_and, gjM_or, cm_blend]
+    generalize hp : P i0 = pb
+    have ih := cmPick_spec A mp c (i0 + 1) (f0 || pb)
+      (L.setIfInBounds i0 (if (pb && !f0) = true then UInt8.ofNat c else L.getD i0 0))
+      (pick.setIfInBounds i0 (gjM (pb && !f0))) (by simp [hL]) (by simp [hpk])
+    dsimp only at ih
+    have hcongr : firstIdx (fun i => (A.getD (c * mp + i) 0 != 0) &&
+        ((L.setIfInBounds i0 (if (pb && !f0) = true then UInt8.ofNat c else L.getD i0 0)).getD i 0
+          == 255)) (i0 + 1) mp = firstIdx P (i0 + 1) mp := by
+      apply firstIdx_congr
+      intro q h1 h2
+      simp only [P]
+      rw [getD_set _ _ _ _ _ hlt, ite_eq_right (by omega)]
+    rw [hcongr] at ih
+    have hfi : firstIdx P i0 mp = if pb then some i0 else firstIdx P (i0 + 1) mp := by
+      rw [firstIdx_step P i0 mp hi, hp]
+    have hfge : firstIdx P (i0 + 1) mp ≠ some i0 := by
+      intro h; have := firstIdx_ge P _ _ _ h; omega
+    obtain ⟨ih1, ih2, ih3, ih4, ih5, ih6⟩ := ih
+    refine ⟨?_, ih2, ih3, ?_, ?_, ?_⟩
+    · rw [ih1, hfi]; cases pb <;> cases f0 <;> simp_all
+    · intro i
+      rw [ih4]
+      by_cases hii : i = i0
+      · subst hii
+        rw [getD_set _ _ _ _ _ hlt, ite_eq_left rfl, hfi]
+        cases pb <;> cases f0 <;> simp_all
+      · rw [getD_set _ _ _ _ _ hlt, ite_eq_right hii, hfi]
+        have e : (i0 + 1 ≤ i) ↔ (i0 ≤ i) := by omega
+        have hii' : ¬ i0 = i := fun h => hii h.symm
+        cases pb <;> cases f0 <;> simp_all
+    · intro i h1 h2
+      by_cases hii : i = i0
+      · subst hii
+        rw [ih6 i (by omega), getD_set _ _ _ _ _ hlt2, ite_eq_left rfl, hfi]
+        cases pb <;> cases f0 <;> simp_all
+      · rw [ih5 i (by omega) h2, hfi]
+        have hii' : ¬ i0 = i := fun h => hii h.symm
+        cases pb <;> cases f0 <;> simp_all
+    · intro i h1
+      rw [ih6 i (by omega), getD_set _ _ _ _ _ hlt2, ite_eq_right (by omega)]
+  · rename_i hi
+    have hnone : firstIdx P i0 mp = none := by rw [firstIdx]; simp [hi]
+    refine ⟨by simp [hnone], hL, hpk, ?_, ?_, fun _ _ => rfl⟩
+    · intro i; simp [hnone]
+    · intro i h1 h2; omega
+termination_by mp - i0
+
+-- column updates --------------------------------------------------------------------
+private theorem cmUpdCols_spec (pick fcol : Array UInt8) (mp k : Nat) (inv : UInt8) (j0 : Nat)
+    (A : Array UInt8) (hsz : (k + 1) * mp ≤ A.size) :
+    (cmUpdCols pick fcol mp k inv j0 A).size = A.size ∧
+    ∀ i j, i < mp → j < k + 1 →
+      (cmUpdCols pick fcol mp k inv j0 A).getD (j * mp + i) 0 =
+        if j0 ≤ j then A.getD (j * mp + i) 0 ^^^
+          gjMul (gjMul (cmOrSel A (j * mp) mp (fun i => pick.getD i 0) 0 0) inv) (fcol.getD i 0)
+        else A.getD (j * mp + i) 0 := by
+  unfold cmUpdCols
+  split
+  · rename_i hj
+    dsimp only
+    have hhi : j0 * mp + mp ≤ A.size := by
+      have := row_end_le j0 (k + 1) mp hj; omega
+    generalize hcoef : gjMul (cmOrSel A (j0 * mp) mp (fun i => pick.getD i 0) 0 0) inv = coef
+    have hA'sz := gjMapRange_size (fun idx x => x ^^^ gjMul coef (fcol.getD (idx - j0 * mp) 0)) A
+      (j0 * mp) (j0 * mp + mp)
+    have hA' := gjMapRange_getD (fun idx x => x ^^^ gjMul coef (fcol.getD (idx - j0 * mp) 0)) A
+      (j0 * mp) (j0 * mp + mp)
+    obtain ⟨ih1, ih2⟩ := cmUpdCols_spec pick fcol mp k inv (j0 + 1) _ (by rw [hA'sz]; exact hsz)
+    refine ⟨by rw [ih1, hA'sz], fun i j hi hjk => ?_⟩
+    rw [ih2 i j hi hjk]
+    by_cases hjj : j = j0
+    · subst hjj
+      rw [ite_eq_right (by omega), hA' _ hhi, ite_eq_left ((row_range j j i mp hi).mpr rfl),
+        ite_eq_left (Nat.le_refl _), ← hcoef, Nat.add_sub_cancel_left]
+    · have hcol : ∀ i', i' < mp →
+          (gjMapRange (fun idx x => x ^^^ gjMul coef (fcol.getD (idx - j0 * mp) 0)) A (j0 * mp)
+            (j0 * mp + mp)).getD (j * mp + i') 0 = A.getD (j * mp + i') 0 := by
+        intro i' hi'
+        rw [hA' _ hhi, ite_eq_right (fun h => hjj ((row_range j j0 i' mp hi').mp h))]
+      rw [hcol i hi, cmOrSel_congr _ A _ _ _ _ _ hcol]
+      by_cases hle : j0 + 1 ≤ j
+      · rw [ite_eq_left hle, ite_eq_left (by omega)]
+      · rw [ite_eq_right hle, ite_eq_right (by omega)]
+  · rename_i hj
+    refine ⟨rfl, fun i j hi hjk => ?_⟩
+    rw [ite_eq_right (by omega)]
+termination_by k + 1 - j0
+
+-- consistency check and read-out ----------------------------------------------------
+private theorem cmFreeZero_spec (A L : Array UInt8) (mp k i0 : Nat) (b : Bool) :
+    ∃ b', cmFreeZero A L mp k i0 (gjM b) = gjM b' ∧
+      (b' = true ↔ b = true ∧
+        ∀ i, i0 ≤ i → i < mp → L.getD i 0 = 255 → A.getD (k * mp + i) 0 = 0) := by
+  unfold cmFreeZero
+  split
+  · rename_i hi
+    rw [cm_zm_xor, gjNonzeroMask_eq, gjM_and, gjM_not, gjM_and]
+    obtain ⟨b', h1, h2⟩ := cmFreeZero_spec A L mp k (i0 + 1)
+      (b && !((L.getD i0 0 == 255) && (A.getD (k * mp + i0) 0 != 0)))
+    refine ⟨b', h1, ?_⟩
+    rw [h2]
+    constructor
+    · rintro ⟨hb, hrest⟩
+      simp only [Bool.and_eq_true, Bool.not_eq_true'] at hb
+      refine ⟨hb.1, fun i h1 h2 h3 => ?_⟩
+      by_cases hii : i = i0
+      · subst hii
+        have := hb.2
+        simp only [Bool.and_eq_false_iff, beq_eq_false_iff_ne, bne_eq_false_iff_eq] at this
+        rcases this with h | h
+        · exact absurd h3 h
+        · exact h
+      · exact hrest i (by omega) h2 h3
+    · rintro ⟨hb, hrest⟩
+      refine ⟨?_, fun i h1 h2 h3 => hrest i (by omega) h2 h3⟩
+      simp only [Bool.and_eq_true, Bool.not_eq_true', hb, true_and]
+      simp only [Bool.and_eq_false_iff, beq_eq_false_iff_ne, bne_eq_false_iff_eq]
+      by_cases hl : L.getD i0 0 = 255
+      · exact Or.inr (hrest i0 (Nat.le_refl _) hi hl)
+      · exact Or.inl hl
+  · rename_i hi
+    refine ⟨b, rfl, ?_⟩
+    constructor
+    · intro h; exact ⟨h, fun i h1 h2 _ => absurd h2 (by omega)⟩
+    · intro h; exact h.1
+
+private theorem cm_getD_push (x : Array UInt8) (v : UInt8) (j : Nat) :
     (x.push v).getD j 0 = if j < x.size then x.getD j 0 else if j = x.size then v else 0 := by
   unfold Array.getD
   simp only [Array.size_push]
@@ -2534,129 +2357,852 @@ private theorem getD_push (x : Array UInt8) (v : UInt8) (j : Nat) :
     · have : ¬ j < x.size + 1 := by omega
       simp [h1, h2, this]
 
-private theorem gjReadX_spec (aug : Array UInt8) (w k i : Nat) (x : Array UInt8)
-    (hx : x.size = i) (hik : i ≤ k) :
-    (gjReadX aug w k i x).size = k ∧ ∀ j, j < k →
-      (gjReadX aug w k i x).getD j 0 = if j < i then x.getD j 0 else aug.getD (j * w + k) 0 := by
-  unfold gjReadX
+private theorem cmReadX_spec (A L : Array UInt8) (mp k c0 : Nat) (x : Array UInt8)
+    (hx : x.size = c0) (hc0 : c0 ≤ k) :
+    (cmReadX A L mp k c0 x).size = k ∧
+    ∀ c, c < k → (cmReadX A L mp k c0 x).getD c 0 =
+      if c < c0 then x.getD c 0
+      else cmOrSel A (k * mp) mp (fun i => gjZeroMask (L.getD i 0 ^^^ UInt8.ofNat c)) 0 0 := by
+  unfold cmReadX
   split
-  · rename_i hi
-    have ih := gjReadX_spec aug w k (i + 1) (x.push (aug.getD (i * w + k) 0))
-      (by simp [hx]) (by omega)
-    refine ⟨ih.1, fun j hj => ?_⟩
-    rw [ih.2 j hj, getD_push, hx]
-    by_cases h1 : j < i
+  · rename_i hc
+    obtain ⟨ih1, ih2⟩ := cmReadX_spec A L mp k (c0 + 1)
+      (x.push (cmOrSel A (k * mp) mp (fun i => gjZeroMask (L.getD i 0 ^^^ UInt8.ofNat c0)) 0 0))
+      (by rw [Array.size_push, hx]) (by omega)
+    refine ⟨ih1, fun c hck => ?_⟩
+    rw [ih2 c hck, cm_getD_push, hx]
+    by_cases h1 : c < c0
     · rw [ite_eq_left (by omega), ite_eq_left h1, ite_eq_left h1]
-    · by_cases h2 : j = i
-      · subst h2; rw [ite_eq_left (by omega), ite_eq_right h1, ite_eq_left rfl, ite_eq_right h1]
+    · by_cases h2 : c = c0
+      · subst h2
+        rw [ite_eq_left (by omega), ite_eq_right h1, ite_eq_left rfl, ite_eq_right h1]
       · rw [ite_eq_right (by omega), ite_eq_right h1]
-  · rename_i hi
-    have : i = k := by omega
-    subst this
-    refine ⟨hx, fun j hj => ?_⟩
+  · rename_i hc
+    refine ⟨by omega, fun c hck => ?_⟩
     rw [ite_eq_left (by omega)]
-termination_by k - i
+termination_by k - c0
 
-private theorem F3 (X B : GF) (h : X + B * 1 = 0) : X = B := by grind
-private theorem F5 : (0 : GF) + 0 * 1 = 0 := by grind
+-- ============================================================================
+-- Proof layer 8: `ct_solve_colmajor` -- the column invariant
+-- ============================================================================
+/-- Entry `(i, j)` of a column-major array with column stride `mp`. -/
+private def cmE (A : Array UInt8) (mp i j : Nat) : GF := toF (A.getD (j * mp + i) 0)
 
-/-- **Soundness of the `GF(2^8)` `ct_solve_unique`** (the proof of the `F_251` theorem; the
-consistency column is read with coefficient `1 = -1`). For `a` read as a row-major
-`rows × cols` matrix and `b` of length `rows`, the returned `x` always has `cols` entries and the
-flag is a `0x00`/`0xFF` mask; when the flag is `0xFF`, `x` solves the system:
-`Σ_j a[i*cols+j] * x[j] = b[i]` in `GF(2^8)` for every row `i`. -/
-theorem gfCtSolveUnique_sound (a b : Array UInt8) (rows cols : UInt64)
-    (hac : ∀ k, (a.getD k 0).toNat < 256) (hbc : ∀ k, (b.getD k 0).toNat < 256) :
+/-- Row `i` of the system reduced over the first `c` columns, applied to `y` (`y k` multiplies the
+    right-hand side column): a row labelled `j < c` contributes `y j`, columns `c ..= k` their
+    entries. -/
+private def cmRes (A L : Array UInt8) (mp k c : Nat) (y : Nat → GF) (i : Nat) : GF :=
+  fsum c (fun j => if (L.getD i 0).toNat = j then y j else 0) +
+  fsum (k + 1) (fun j => if c ≤ j then cmE A mp i j * y j else 0)
+
+private def cmZ (A L : Array UInt8) (mp k c : Nat) (y : Nat → GF) : Prop :=
+  ∀ i, i < mp → cmRes A L mp k c y i = 0
+
+/-- `y` is in the right kernel of the `mp × (k + 1)` matrix `[A | b]`. -/
+private def cmZ0 (A : Array UInt8) (mp k : Nat) (y : Nat → GF) : Prop :=
+  ∀ i, i < mp → fsum (k + 1) (fun j => cmE A mp i j * y j) = 0
+
+/-- Full column rank of the `mp × k` coefficient matrix. -/
+private def GFull (A0 : Array UInt8) (mp k : Nat) : Prop :=
+  ∀ y : Nat → GF, (∀ i, i < mp → fsum k (fun j => cmE A0 mp i j * y j) = 0) → ∀ j, j < k → y j = 0
+
+/-- `A x = b` (`b` = column `k`) has a solution. -/
+private def GCons (A0 : Array UInt8) (mp k : Nat) : Prop :=
+  ∃ x : Nat → GF, ∀ i, i < mp → fsum k (fun j => cmE A0 mp i j * x j) = cmE A0 mp i k
+
+private structure CmInv (A0 : Array UInt8) (mp k c : Nat) (full : UInt8) (A L : Array UInt8) :
+    Prop where
+  size : A.size = A0.size
+  lsize : L.size = mp
+  lab : ∀ i, i < mp → (L.getD i 0).toNat = 255 ∨ (L.getD i 0).toNat < c
+  inj : ∀ i i', i < mp → i' < mp → L.getD i 0 = L.getD i' 0 → (L.getD i 0).toNat ≠ 255 → i = i'
+  mfull : IsM full
+  good : full = 255 → (∀ j, j < c → ∃ i, i < mp ∧ (L.getD i 0).toNat = j) ∧
+    ∀ y, cmZ A L mp k c y ↔ cmZ0 A0 mp k y
+  bad : full = 0 → ¬ GFull A0 mp k
+
+private theorem cm_toF_xor (x y : UInt8) : toF (x ^^^ y) = toF x + toF y := rfl
+
+private theorem cm_u8_of_toNat {x y : UInt8} (h : x.toNat = y.toNat) : x = y := UInt8.toNat_inj.mp h
+
+private theorem cm_one_ne_zero : (1 : GF) ≠ 0 := fun h => absurd (congrArg GF.v h) (by decide)
+
+private theorem cm_split_ge (k c : Nat) (f : Nat → GF) (hc : c < k + 1) :
+    fsum (k + 1) (fun j => if c ≤ j then f j else 0) =
+      f c + fsum (k + 1) (fun j => if c + 1 ≤ j then f j else 0) := by
+  rw [fsum_congr (k + 1) _ (fun j => (if j = c then f j else 0) + (if c + 1 ≤ j then f j else 0))
+    (fun j _ => by
+      by_cases h1 : j = c
+      · subst h1
+        rw [ite_eq_left (Nat.le_refl _), ite_eq_left rfl, ite_eq_right (show ¬ (j + 1 ≤ j) by omega)]
+        grind
+      · by_cases h2 : c + 1 ≤ j
+        · rw [ite_eq_left (by omega), ite_eq_right h1, ite_eq_left h2]; grind
+        · rw [ite_eq_right (by omega), ite_eq_right h1, ite_eq_right h2]; grind),
+    fsum_add, fsum_single (k + 1) c _ hc (fun j _ hj => by rw [ite_eq_right hj]), ite_eq_left rfl]
+
+private theorem cm_lab_sum (c lv : Nat) (y : Nat → GF) :
+    fsum c (fun j => if lv = j then y j else 0) = if lv < c then y lv else 0 := by
+  by_cases h : lv < c
+  · rw [ite_eq_left h, fsum_single c lv _ h (fun j _ hj => by rw [ite_eq_right (Ne.symm hj)]),
+      ite_eq_left rfl]
+  · rw [ite_eq_right h]
+    exact fsum_zero c _ (fun j hj => by rw [ite_eq_right (by omega)])
+
+private theorem cmRes_zero (A L : Array UInt8) (mp k : Nat) (y : Nat → GF) (i : Nat) :
+    cmRes A L mp k 0 y i = fsum (k + 1) (fun j => cmE A mp i j * y j) := by
+  unfold cmRes
+  rw [fsum_congr (k + 1) _ (fun j => cmE A mp i j * y j) (fun j _ => by rw [ite_eq_left (Nat.zero_le _)])]
+  show (0 : GF) + _ = _
+  grind
+
+/-- No pivot in column `c` (every free row is zero there) while all earlier columns had one:
+    the coefficient matrix is rank deficient (witness: `y_c = 1`, `y_j` = the entry of the row
+    labelled `j` in column `c`, `y_j = 0` after `c`). -/
+private theorem cm_nopivot (A0 A L : Array UInt8) (mp k c : Nat) (hck : c < k) (hk : k ≤ 254)
+    (hI : CmInv A0 mp k c 255 A L)
+    (hfree : ∀ i, i < mp → L.getD i 0 = 255 → A.getD (c * mp + i) 0 = 0) : ¬ GFull A0 mp k := by
+  obtain ⟨_, heqv⟩ := hI.good rfl
+  let y : Nat → GF := fun j =>
+    if j < c then fsum mp (fun i => if (L.getD i 0).toNat = j then cmE A mp i c else 0)
+    else if j = c then 1 else 0
+  have hz : cmZ A L mp k c y := by
+    intro i hi
+    unfold cmRes
+    have h2 : fsum (k + 1) (fun j => if c ≤ j then cmE A mp i j * y j else 0) = cmE A mp i c := by
+      rw [fsum_single (k + 1) c _ (by omega) (fun j _ hjc => by
+        by_cases h : c ≤ j
+        · rw [ite_eq_left h]
+          have hy : y j = 0 := by simp only [y]; rw [ite_eq_right (by omega), ite_eq_right hjc]
+          rw [hy]; grind
+        · rw [ite_eq_right h])]
+      rw [ite_eq_left (Nat.le_refl _)]
+      have hy : y c = 1 := by simp only [y]; rw [ite_eq_right (Nat.lt_irrefl _)]; rfl
+      rw [hy]; grind
+    rw [h2, cm_lab_sum]
+    rcases hI.lab i hi with hl | hl
+    · rw [ite_eq_right (by omega)]
+      have : cmE A mp i c = 0 := by
+        unfold cmE; rw [hfree i hi (cm_u8_of_toNat (by rw [hl]; rfl))]; rfl
+      rw [this]; grind
+    · rw [ite_eq_left hl]
+      have hy : y (L.getD i 0).toNat = cmE A mp i c := by
+        simp only [y]
+        rw [ite_eq_left hl]
+        rw [fsum_single mp i _ hi (fun i' hi' hne => by
+          rw [ite_eq_right]
+          intro heq
+          exact hne (hI.inj i' i hi' hi (cm_u8_of_toNat heq) (by rw [heq]; omega))),
+          ite_eq_left rfl]
+      rw [hy]; grind
+  have h0 := (heqv y).mp hz
+  intro hF
+  have hyc := hF y (fun i hi => by
+    have := h0 i hi
+    simp only [fsum] at this
+    have hyk : y k = 0 := by simp only [y]; rw [ite_eq_right (by omega), ite_eq_right (by omega)]
+    rw [hyk] at this
+    grind) c hck
+  have hy1 : y c = 1 := by simp only [y]; rw [ite_eq_right (Nat.lt_irrefl _)]; rfl
+  exact cm_one_ne_zero (hy1.symm.trans hyc)
+
+private theorem fsum_succ (n : Nat) (f : Nat → GF) : fsum (n + 1) f = fsum n f + f n := rfl
+
+/-- One pivot step on the reduced rows: with pivot row `r` (free label, `E(r, c) * inv = 1`) and
+    the updated columns `c+1 ..= k`, row `r` is scaled by `inv` and every other row `i` gets
+    `E(i, c) * inv` times row `r` added (invertible row operations). -/
+private theorem cm_res_step (A A' L L' : Array UInt8) (mp k c r : Nat) (inv : GF) (y : Nat → GF)
+    (hck : c < k) (hk : k ≤ 254) (hr : r < mp)
+    (hinv : cmE A mp r c * inv = 1)
+    (hLr : (L.getD r 0).toNat = 255)
+    (hL'r : (L'.getD r 0).toNat = c)
+    (hL' : ∀ i, i ≠ r → L'.getD i 0 = L.getD i 0)
+    (hlab : ∀ i, i < mp → (L.getD i 0).toNat = 255 ∨ (L.getD i 0).toNat < c)
+    (hA' : ∀ i j, i < mp → j < k + 1 → cmE A' mp i j =
+      if c + 1 ≤ j then cmE A mp i j + (cmE A mp r j * inv) *
+        (if i = r then cmE A mp r c + 1 else cmE A mp i c)
+      else cmE A mp i j) :
+    ∀ i, i < mp → cmRes A' L' mp k (c + 1) y i =
+      if i = r then inv * cmRes A L mp k c y r
+      else cmRes A L mp k c y i + cmE A mp i c * inv * cmRes A L mp k c y r := by
+  have htail : ∀ i, i < mp →
+      fsum (k + 1) (fun j => if c + 1 ≤ j then cmE A' mp i j * y j else 0) =
+        fsum (k + 1) (fun j => if c + 1 ≤ j then cmE A mp i j * y j else 0) +
+        ((if i = r then cmE A mp r c + 1 else cmE A mp i c) * inv) *
+          fsum (k + 1) (fun j => if c + 1 ≤ j then cmE A mp r j * y j else 0) := by
+    intro i hi
+    rw [fsum_congr (k + 1) _ (fun j => (if c + 1 ≤ j then cmE A mp i j * y j else 0) +
+        ((if i = r then cmE A mp r c + 1 else cmE A mp i c) * inv) *
+          (if c + 1 ≤ j then cmE A mp r j * y j else 0))
+      (fun j hj => by
+        rw [hA' i j hi hj]
+        by_cases h : c + 1 ≤ j
+        · simp only [h, ↓reduceIte]; grind
+        · simp only [h, ↓reduceIte]; grind),
+      fsum_add, fsum_mul_left]
+  intro i hi
+  unfold cmRes
+  rw [htail i hi, cm_split_ge k c _ (by omega), cm_split_ge k c _ (by omega), fsum_succ,
+    cm_lab_sum, cm_lab_sum, cm_lab_sum]
+  by_cases hir : i = r
+  · subst hir
+    rw [hL'r, hLr, ite_eq_right (Nat.lt_irrefl _), ite_eq_left rfl, ite_eq_left rfl,
+      ite_eq_right (show ¬ (255 < c) by omega), ite_eq_left rfl]
+    generalize fsum (k + 1) (fun j => if c + 1 ≤ j then cmE A mp i j * y j else 0) = Sr
+    generalize cmE A mp i c = p at hinv ⊢
+    grind
+  · generalize fsum (k + 1) (fun j => if c + 1 ≤ j then cmE A mp r j * y j else 0) = Sr
+    generalize fsum (k + 1) (fun j => if c + 1 ≤ j then cmE A mp i j * y j else 0) = Si
+    rw [hL' i hir, ite_eq_right hir, ite_eq_right hir,
+      ite_eq_right (show ¬ ((L.getD r 0).toNat < c) by omega)]
+    have hnc : (L.getD i 0).toNat ≠ c := by rcases hlab i hi with h | h <;> omega
+    rw [ite_eq_right hnc]
+    generalize (if (L.getD i 0).toNat < c then y (L.getD i 0).toNat else 0) = Λ
+    generalize cmE A mp r c = p at hinv ⊢
+    grind
+
+private theorem cmstep (A0 A L pick fcol : Array UInt8) (mp k c : Nat) (full : UInt8)
+    (s : UInt8 × Array UInt8 × Array UInt8) (p : UInt8) (fcol' : Array UInt8)
+    (hck : c < k) (hk : k ≤ 254) (hsz : (k + 1) * mp ≤ A0.size)
+    (hpk : pick.size = mp) (hfc : fcol.size = mp) (hI : CmInv A0 mp k c full A L)
+    (hs : s = cmPick A mp c 0 0 L pick)
+    (hp : p = cmOrSel A (c * mp) mp (fun i => s.2.2.getD i 0) 0 0)
+    (hf : fcol' = gjMapRange (fun i _ =>
+      A.getD (c * mp + i) 0 ^^^ (s.2.2.getD i 0 &&& (A.getD (c * mp + i) 0 ^^^ (p ^^^ 1))))
+      fcol 0 mp) :
+    CmInv A0 mp k (c + 1) (full &&& s.1) (cmUpdCols s.2.2 fcol' mp k (gjInv p) (c + 1) A) s.2.1 ∧
+      s.2.2.size = mp ∧ fcol'.size = mp := by
+  have hP := cmPick_spec A mp c 0 false L pick hI.lsize hpk
+  dsimp only at hP
+  rw [show (gjM false) = 0 from rfl, ← hs] at hP
+  obtain ⟨hs1, hs2, hs3, hs4, hs5, -⟩ := hP
+  generalize hfi : firstIdx (fun i => (A.getD (c * mp + i) 0 != 0) && (L.getD i 0 == 255)) 0 mp = fi
+    at hs1 hs4 hs5
+  have hAsz : (k + 1) * mp ≤ A.size := by rw [hI.size]; exact hsz
+  obtain ⟨hU1, hU2⟩ := cmUpdCols_spec s.2.2 fcol' mp k (gjInv p) (c + 1) A hAsz
+  have hfc'sz : fcol'.size = mp := by rw [hf, gjMapRange_size, hfc]
+  have hfc' : ∀ i, i < mp → fcol'.getD i 0 =
+      A.getD (c * mp + i) 0 ^^^ (s.2.2.getD i 0 &&& (A.getD (c * mp + i) 0 ^^^ (p ^^^ 1))) := by
+    intro i hi
+    rw [hf, gjMapRange_getD _ _ _ _ _ (by rw [hfc]; exact Nat.le_refl _), ite_eq_left ⟨Nat.zero_le _, hi⟩]
+  refine ⟨?_, hs3, hfc'sz⟩
+  cases fi with
+  | none =>
+    have hs1' : s.1 = 0 := by rw [hs1]; rfl
+    have hpick0 : ∀ i, i < mp → s.2.2.getD i 0 = 0 := by
+      intro i hi; rw [hs5 i (Nat.zero_le _) hi]; simp; rfl
+    have hL' : ∀ i, s.2.1.getD i 0 = L.getD i 0 := by intro i; rw [hs4 i]; simp
+    have hp0 : p = 0 := by rw [hp, cmOrSel_none _ _ _ _ _ _ (fun i _ hi => hpick0 i hi)]
+    have hfree : ∀ i, i < mp → L.getD i 0 = 255 → A.getD (c * mp + i) 0 = 0 := by
+      intro i hi hl
+      have h := firstIdx_none _ 0 mp hfi i (Nat.zero_le _) hi
+      simp only [hl, beq_self_eq_true, Bool.and_true, bne_eq_false_iff_eq] at h
+      exact h
+    refine ⟨by rw [hU1, hI.size], hs2, fun i hi => ?_, fun i i' hi hi' he hne => ?_, ?_, ?_, ?_⟩
+    · rw [hL']; rcases hI.lab i hi with h | h
+      · exact Or.inl h
+      · exact Or.inr (by omega)
+    · rw [hL', hL'] at he; rw [hL'] at hne; exact hI.inj i i' hi hi' he hne
+    · rw [hs1', u8_and_0]; exact Or.inl rfl
+    · intro h; rw [hs1', u8_and_0] at h; exact absurd h (by decide)
+    · intro _
+      rcases hI.mfull with hf0 | hf255
+      · exact hI.bad hf0
+      · rw [hf255] at hI; exact cm_nopivot A0 A L mp k c hck hk hI hfree
+  | some r =>
+    obtain ⟨-, hr, hPr, -⟩ := firstIdx_some _ 0 mp r hfi
+    simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, beq_iff_eq] at hPr
+    obtain ⟨hAr, hLr⟩ := hPr
+    have hs1' : s.1 = 255 := by rw [hs1]; rfl
+    have hpick : ∀ i, i < mp → s.2.2.getD i 0 = gjM (decide (r = i)) := by
+      intro i hi; rw [hs5 i (Nat.zero_le _) hi]; simp
+    have hL'eq : ∀ i, s.2.1.getD i 0 = if i = r then UInt8.ofNat c else L.getD i 0 := by
+      intro i; rw [hs4 i]
+      by_cases h : i = r
+      · subst h; simp
+      · have h' : ¬ r = i := fun e => h e.symm
+        simp [h, h']
+    have hsel : ∀ j, cmOrSel A (j * mp) mp (fun i => s.2.2.getD i 0) 0 0 = A.getD (j * mp + r) 0 := by
+      intro j
+      rw [cmOrSel_some _ _ _ _ 0 r _ (Nat.zero_le _) hr (by rw [hpick r hr, decide_eq_true rfl]; rfl)
+        (fun i _ hi hne => by rw [hpick i hi, decide_eq_false (fun e => hne e.symm)]; rfl), u8_0_or]
+    have hpv : p = A.getD (c * mp + r) 0 := by rw [hp, hsel]
+    have hinvF : cmE A mp r c * toF (gjInv p) = 1 := by
+      unfold cmE; rw [← hpv]; exact gjInv_toF p p.toNat_lt (by rw [hpv]; exact hAr)
+    have hfcolv : ∀ i, i < mp →
+        toF (fcol'.getD i 0) = if i = r then cmE A mp r c + 1 else cmE A mp i c := by
+      intro i hi
+      rw [hfc' i hi, hpick i hi, cm_fsel]
+      by_cases h : i = r
+      · subst h; rw [decide_eq_true rfl, ite_eq_left rfl, ite_eq_left rfl, hpv]; rfl
+      · rw [decide_eq_false (fun e => h e.symm), ite_eq_right (by simp), ite_eq_right h]; rfl
+    have hA'F : ∀ i j, i < mp → j < k + 1 →
+        cmE (cmUpdCols s.2.2 fcol' mp k (gjInv p) (c + 1) A) mp i j =
+          if c + 1 ≤ j then cmE A mp i j + (cmE A mp r j * toF (gjInv p)) *
+            (if i = r then cmE A mp r c + 1 else cmE A mp i c)
+          else cmE A mp i j := by
+      intro i j hi hj
+      show toF ((cmUpdCols s.2.2 fcol' mp k (gjInv p) (c + 1) A).getD (j * mp + i) 0) = _
+      rw [hU2 i j hi hj]
+      split
+      · rw [cm_toF_xor, gjMul_toF, gjMul_toF, hsel j, hfcolv i hi]; rfl
+      · rfl
+    have hLrN : (L.getD r 0).toNat = 255 := by rw [hLr]; rfl
+    have hcN : (UInt8.ofNat c).toNat = c := cm_ofNat_toNat c (by omega)
+    have hL'r : (s.2.1.getD r 0).toNat = c := by rw [hL'eq r, ite_eq_left rfl, hcN]
+    have hL'ne : ∀ i, i ≠ r → s.2.1.getD i 0 = L.getD i 0 := by
+      intro i h; rw [hL'eq i, ite_eq_right h]
+    refine ⟨by rw [hU1, hI.size], hs2, fun i hi => ?_, fun i i' hi hi' he hne => ?_, ?_, ?_, ?_⟩
+    · by_cases h : i = r
+      · subst h; rw [hL'r]; exact Or.inr (by omega)
+      · rw [hL'ne i h]; rcases hI.lab i hi with h' | h'
+        · exact Or.inl h'
+        · exact Or.inr (by omega)
+    · by_cases h1 : i = r <;> by_cases h2 : i' = r
+      · rw [h1, h2]
+      · exfalso
+        subst h1
+        rw [hL'ne i' h2] at he
+        have := congrArg UInt8.toNat he
+        rw [hL'r] at this
+        rcases hI.lab i' hi' with h | h <;> omega
+      · exfalso
+        subst h2
+        rw [hL'ne i h1] at he
+        have := congrArg UInt8.toNat he
+        rw [hL'r] at this
+        rcases hI.lab i hi with h | h <;> omega
+      · rw [hL'ne i h1, hL'ne i' h2] at he
+        rw [hL'ne i h1] at hne
+        exact hI.inj i i' hi hi' he hne
+    · rw [hs1', u8_and_255]; exact hI.mfull
+    · intro h
+      rw [hs1', u8_and_255] at h
+      obtain ⟨hlabs, heqv⟩ := hI.good h
+      refine ⟨fun j hj => ?_, fun y => ?_⟩
+      · by_cases hjc : j = c
+        · exact ⟨r, hr, by rw [hL'r, hjc]⟩
+        · obtain ⟨i, hi, hLi⟩ := hlabs j (by omega)
+          have hir : i ≠ r := by intro e; subst e; rw [hLrN] at hLi; omega
+          exact ⟨i, hi, by rw [hL'ne i hir, hLi]⟩
+      · rw [← heqv y]
+        have hstep := cm_res_step A (cmUpdCols s.2.2 fcol' mp k (gjInv p) (c + 1) A) L s.2.1 mp k c r
+          (toF (gjInv p)) y hck hk hr hinvF hLrN hL'r hL'ne hI.lab hA'F
+        constructor
+        · intro hz i hi
+          have hr0 : cmRes A L mp k c y r = 0 := by
+            have h0 := hz r hr
+            rw [hstep r hr, ite_eq_left rfl] at h0
+            calc cmRes A L mp k c y r
+                = (cmE A mp r c * toF (gjInv p)) * cmRes A L mp k c y r := by rw [hinvF]; grind
+              _ = cmE A mp r c * (toF (gjInv p) * cmRes A L mp k c y r) := by grind
+              _ = 0 := by rw [h0]; grind
+          by_cases hir : i = r
+          · subst hir; exact hr0
+          · have h0 := hz i hi
+            rw [hstep i hi, ite_eq_right hir, hr0] at h0
+            grind
+        · intro hz i hi
+          rw [hstep i hi]
+          split
+          · rw [hz r hr]; grind
+          · rw [hz i hi, hz r hr]; grind
+    · intro h; rw [hs1', u8_and_255] at h; exact hI.bad h
+
+private theorem cmCols_inv (A0 : Array UInt8) (mp k : Nat) (hk : k ≤ 254)
+    (hsz : (k + 1) * mp ≤ A0.size) (c : Nat) (full : UInt8) (A L pick fcol : Array UInt8)
+    (hc : c ≤ k) (hpk : pick.size = mp) (hfc : fcol.size = mp) (hI : CmInv A0 mp k c full A L) :
+    CmInv A0 mp k k (cmCols mp k c full A L pick fcol).1 (cmCols mp k c full A L pick fcol).2.1
+      (cmCols mp k c full A L pick fcol).2.2 := by
+  unfold cmCols
+  split
+  · rename_i hck
+    dsimp only
+    obtain ⟨hI', hpk', hfc'⟩ := cmstep A0 A L pick fcol mp k c full _ _ _ hck hk hsz hpk hfc hI
+      rfl rfl rfl
+    exact cmCols_inv A0 mp k hk hsz (c + 1) _ _ _ _ _ (by omega) hpk' hfc' hI'
+  · rename_i hck
+    have : c = k := by omega
+    subst this
+    exact hI
+termination_by k - c
+
+private theorem cm_init (A0 : Array UInt8) (mp k : Nat) :
+    CmInv A0 mp k 0 255 A0 (Array.replicate mp 255) := by
+  refine ⟨rfl, by simp, fun i hi => Or.inl ?_, fun i i' hi _ _ hne => ?_, Or.inr rfl,
+    fun _ => ⟨fun j hj => absurd hj (by omega), fun y => ?_⟩, fun h => absurd h (by decide)⟩
+  · rw [getD_replicate, ite_eq_left hi]; rfl
+  · rw [getD_replicate, ite_eq_left hi] at hne; exact absurd rfl hne
+  · exact ⟨fun h i hi => by rw [← cmRes_zero A0 (Array.replicate mp 255)]; exact h i hi,
+      fun h i hi => by rw [cmRes_zero]; exact h i hi⟩
+
+private theorem cm_sum_top (k : Nat) (f : Nat → GF) :
+    fsum (k + 1) (fun j => if k ≤ j then f j else 0) = f k := by
+  rw [fsum_single (k + 1) k _ (by omega) (fun j hj hne => by rw [ite_eq_right (by omega)]),
+    ite_eq_left (Nat.le_refl _)]
+
+private theorem cm_flag (full : UInt8) (b : Bool) (hf : IsM full) :
+    IsM (full &&& gjM b) ∧ ((full &&& gjM b) = 255 ↔ full = 255 ∧ b = true) := by
+  unfold IsM
+  rcases hf with rfl | rfl <;> cases b <;> decide
+
+/-- **Main theorem of `ct_solve_colmajor`, field form.** For `k ≤ 254` and an array holding the
+    `k + 1` columns: `x` has `k` entries, the flag is a mask, flag `0xFF` implies `A x = b` on all
+    `mp` rows, and flag `0xFF` holds exactly when `A` has full column rank and `A x = b` is
+    solvable. -/
+private theorem cmSolve_main (A0 : Array UInt8) (mp k : Nat) (hk : k ≤ 254)
+    (hsz : (k + 1) * mp ≤ A0.size) :
+    (cmSolve A0 mp k).1.size = k ∧ IsM (cmSolve A0 mp k).2 ∧
+    ((cmSolve A0 mp k).2 = 255 → ∀ i, i < mp →
+      fsum k (fun j => cmE A0 mp i j * toF ((cmSolve A0 mp k).1.getD j 0)) = cmE A0 mp i k) ∧
+    ((cmSolve A0 mp k).2 = 255 ↔ GFull A0 mp k ∧ GCons A0 mp k) := by
+  unfold cmSolve
+  dsimp only
+  have hI := cmCols_inv A0 mp k hk hsz 0 255 A0 (Array.replicate mp 255) (Array.replicate mp 0)
+    (Array.replicate mp 0) (Nat.zero_le _) (by simp) (by simp) (cm_init A0 mp k)
+  generalize cmCols mp k 0 255 A0 (Array.replicate mp 255) (Array.replicate mp 0)
+    (Array.replicate mp 0) = R at hI
+  obtain ⟨full, A, L⟩ := R
+  dsimp only at hI ⊢
+  obtain ⟨cb, hcb1, hcb2⟩ := cmFreeZero_spec A L mp k 0 true
+  have hcb1' : cmFreeZero A L mp k 0 255 = gjM cb := hcb1
+  rw [hcb1']
+  obtain ⟨hx1, hx2⟩ := cmReadX_spec A L mp k 0 #[] rfl (Nat.zero_le _)
+  generalize cmReadX A L mp k 0 #[] = x at hx1 hx2
+  obtain ⟨hfm, hfiff⟩ := cm_flag full cb hI.mfull
+  -- with all pivots found, `x_j` is the right-hand side of the row labelled `j`
+  have hxval : full = 255 → ∀ j, j < k → ∃ r, r < mp ∧ (L.getD r 0).toNat = j ∧
+      x.getD j 0 = A.getD (k * mp + r) 0 := by
+    intro hf j hj
+    obtain ⟨r, hr, hLr⟩ := (hI.good hf).1 j hj
+    have hLr' : L.getD r 0 = UInt8.ofNat j := cm_u8_of_toNat (by rw [hLr, cm_ofNat_toNat j (by omega)])
+    refine ⟨r, hr, hLr, ?_⟩
+    rw [hx2 j hj, ite_eq_right (Nat.not_lt_zero _), cmOrSel_some _ _ _ _ 0 r _ (Nat.zero_le _) hr
+      (by rw [cm_zm_xor, hLr', beq_self_eq_true]; rfl) (fun i _ hi hne => ?_), u8_0_or]
+    rw [cm_zm_xor]
+    have : (L.getD i 0 == UInt8.ofNat j) = false := by
+      apply beq_false_of_ne
+      intro heq
+      apply hne
+      apply hI.inj i r hi hr (by rw [heq, hLr'])
+      rw [heq, cm_ofNat_toNat j (by omega)]; omega
+    rw [this]; rfl
+  -- the right-hand side of a row labelled `j0 < k` is `x_{j0}`
+  have hrow : full = 255 → ∀ i, i < mp → (L.getD i 0).toNat < k →
+      toF (x.getD (L.getD i 0).toNat 0) = cmE A mp i k := by
+    intro hf i hi hl
+    obtain ⟨r, hr, hLr, hxr⟩ := hxval hf _ hl
+    have hri : r = i := hI.inj r i hr hi (cm_u8_of_toNat hLr) (by rw [hLr]; omega)
+    subst hri
+    rw [hxr]; rfl
+  -- soundness
+  have hsound : full = 255 → cb = true → ∀ i, i < mp →
+      fsum k (fun j => cmE A0 mp i j * toF (x.getD j 0)) = cmE A0 mp i k := by
+    intro hf hc
+    have hcons := ((hcb2.mp hc).2)
+    let y : Nat → GF := fun j => if j < k then toF (x.getD j 0) else 1
+    have hz : cmZ A L mp k k y := by
+      intro i hi
+      unfold cmRes
+      rw [cm_sum_top, cm_lab_sum]
+      have hyk : y k = 1 := by simp only [y]; rw [ite_eq_right (Nat.lt_irrefl _)]
+      rw [hyk]
+      rcases hI.lab i hi with hl | hl
+      · rw [ite_eq_right (by omega)]
+        have : cmE A mp i k = 0 := by
+          unfold cmE; rw [hcons i (Nat.zero_le _) hi (cm_u8_of_toNat (by rw [hl]; rfl))]; rfl
+        rw [this]; grind
+      · rw [ite_eq_left hl]
+        have : y (L.getD i 0).toNat = cmE A mp i k := by
+          simp only [y]; rw [ite_eq_left hl]; exact hrow hf i hi hl
+        rw [this]; grind
+    have h0 := ((hI.good hf).2 y).mp hz
+    intro i hi
+    have h1 := h0 i hi
+    rw [fsum_succ, fsum_congr k _ (fun j => cmE A0 mp i j * toF (x.getD j 0))
+      (fun j hj => by simp only [y]; rw [ite_eq_left hj])] at h1
+    have hyk : y k = 1 := by simp only [y]; rw [ite_eq_right (Nat.lt_irrefl _)]
+    rw [hyk] at h1
+    grind
+  refine ⟨hx1, hfm, fun hflag => ?_, ?_⟩
+  · obtain ⟨hf, hc⟩ := hfiff.mp hflag
+    exact hsound hf hc
+  constructor
+  · intro hflag
+    obtain ⟨hf, hc⟩ := hfiff.mp hflag
+    refine ⟨fun y hy j hj => ?_, ⟨fun j => toF (x.getD j 0), hsound hf hc⟩⟩
+    let y' : Nat → GF := fun j => if j < k then y j else 0
+    have hz0 : cmZ0 A0 mp k y' := by
+      intro i hi
+      rw [fsum_succ, fsum_congr k _ (fun j => cmE A0 mp i j * y j)
+        (fun j hj => by simp only [y']; rw [ite_eq_left hj]), hy i hi]
+      have : y' k = 0 := by simp only [y']; rw [ite_eq_right (Nat.lt_irrefl _)]
+      rw [this]; grind
+    have hz := ((hI.good hf).2 y').mpr hz0
+    obtain ⟨r, hr, hLr⟩ := (hI.good hf).1 j hj
+    have h1 := hz r hr
+    unfold cmRes at h1
+    rw [cm_sum_top, cm_lab_sum, hLr, ite_eq_left hj] at h1
+    have h2 : y' j = y j := by simp only [y']; rw [ite_eq_left hj]
+    have h3 : y' k = 0 := by simp only [y']; rw [ite_eq_right (Nat.lt_irrefl _)]
+    rw [h2, h3] at h1
+    grind
+  · rintro ⟨hF, ⟨xs, hxs⟩⟩
+    have hf : full = 255 := by
+      rcases hI.mfull with h | h
+      · exact absurd hF (hI.bad h)
+      · exact h
+    apply hfiff.mpr ⟨hf, hcb2.mpr ⟨rfl, fun i _ hi hl => ?_⟩⟩
+    let y : Nat → GF := fun j => if j < k then xs j else 1
+    have hz0 : cmZ0 A0 mp k y := by
+      intro i' hi'
+      rw [fsum_succ, fsum_congr k _ (fun j => cmE A0 mp i' j * xs j)
+        (fun j hj => by simp only [y]; rw [ite_eq_left hj]), hxs i' hi']
+      have : y k = 1 := by simp only [y]; rw [ite_eq_right (Nat.lt_irrefl _)]
+      rw [this]; grind
+    have hz := ((hI.good hf).2 y).mpr hz0
+    have h1 := hz i hi
+    unfold cmRes at h1
+    have hlN : (L.getD i 0).toNat = 255 := by rw [hl]; rfl
+    rw [cm_sum_top, cm_lab_sum, hlN, ite_eq_right (by omega)] at h1
+    have h3 : y k = 1 := by simp only [y]; rw [ite_eq_right (Nat.lt_irrefl _)]
+    rw [h3] at h1
+    have h4 : cmE A mp i k = 0 := by grind
+    exact congrArg GF.v h4
+
+-- ============================================================================
+-- Proof layer 9: `ct_solve_colmajor` / `ct_solve_unique` in byte form
+-- ============================================================================
+/-- Row `i` of a column-major system (column stride `mp`) times `x`:
+    `Σ_{j<n} a[j*mp + i] * x[j]` in `GF(2^8)` (XOR of `gfMulSpec` products). -/
+def cmDot (a x : Array UInt8) (mp i : Nat) : Nat → Nat
+  | 0 => 0
+  | n + 1 => cmDot a x mp i n ^^^ gfMulSpec (a.getD (n * mp + i) 0).toNat (x.getD n 0).toNat
+
+/-- The `mp × k` coefficient part of the column-major system `a` has full column rank: only
+    `y = 0` solves `A y = 0`. -/
+def CmFullRank (a : Array UInt8) (mp k : Nat) : Prop :=
+  ∀ y : Array UInt8, y.size = k → (∀ i, i < mp → cmDot a y mp i k = 0) →
+    ∀ j, j < k → y.getD j 0 = 0
+
+/-- The column-major system `A x = b` (`b` = column `k`) is solvable. -/
+def CmConsistent (a : Array UInt8) (mp k : Nat) : Prop :=
+  ∃ x : Array UInt8, x.size = k ∧ ∀ i, i < mp → cmDot a x mp i k = (a.getD (k * mp + i) 0).toNat
+
+private theorem cmDot_val (a x : Array UInt8) (mp i n : Nat) :
+    (fsum n (fun j => cmE a mp i j * toF (x.getD j 0))).val = cmDot a x mp i n := by
+  induction n with
+  | zero => rfl
+  | succ n ih => simp only [fsum, cmDot, GF.val_add, GF.val_mul, ih]; rfl
+
+private theorem cm_val_inj {x y : GF} (h : x.val = y.val) : x = y := GF.ext' (UInt8.toNat_inj.mp h)
+
+private theorem cm_getD_ofFn {n : Nat} (f : Fin n → UInt8) (p : Nat) (hp : p < n) :
+    (Array.ofFn f).getD p 0 = f ⟨p, hp⟩ := by
+  unfold Array.getD; simp [hp]
+
+private theorem cm_toF_v (g : GF) : toF g.v = g := by cases g; rfl
+
+private theorem cm_full_iff (a : Array UInt8) (mp k : Nat) : GFull a mp k ↔ CmFullRank a mp k := by
+  constructor
+  · intro hF y _ hz j hj
+    have h := hF (fun j => toF (y.getD j 0))
+      (fun i hi => cm_val_inj (by rw [cmDot_val, hz i hi]; rfl)) j hj
+    exact congrArg GF.v h
+  · intro hF g hz j hj
+    have hyj : ∀ j, j < k → toF ((Array.ofFn (n := k) (fun j => (g j.1).v)).getD j 0) = g j := by
+      intro j hj; rw [cm_getD_ofFn _ _ hj, cm_toF_v]
+    have h := hF (Array.ofFn (n := k) (fun j => (g j.1).v)) (by simp) (fun i hi => by
+      rw [← cmDot_val, fsum_congr k _ (fun j => cmE a mp i j * g j)
+        (fun j hj => by rw [hyj j hj]), hz i hi]; rfl) j hj
+    rw [← hyj j hj, h]; rfl
+
+private theorem cm_cons_iff (a : Array UInt8) (mp k : Nat) : GCons a mp k ↔ CmConsistent a mp k := by
+  constructor
+  · rintro ⟨g, hg⟩
+    have hyj : ∀ j, j < k → toF ((Array.ofFn (n := k) (fun j => (g j.1).v)).getD j 0) = g j := by
+      intro j hj; rw [cm_getD_ofFn _ _ hj, cm_toF_v]
+    refine ⟨Array.ofFn (n := k) (fun j => (g j.1).v), by simp, fun i hi => ?_⟩
+    rw [← cmDot_val, fsum_congr k _ (fun j => cmE a mp i j * g j)
+      (fun j hj => by rw [hyj j hj]), hg i hi]; rfl
+  · rintro ⟨x, _, hx⟩
+    exact ⟨fun j => toF (x.getD j 0), fun i hi => cm_val_inj (by rw [cmDot_val, hx i hi]; rfl)⟩
+
+/-- **`ct_solve_colmajor` is correct** (`k ≤ 254`, the bound of `Params::validate`, and the
+    `k + 1` columns present, as the Rust function asserts). The returned `x` has `k` entries; the
+    flag is a `0x00`/`0xFF` mask; flag `0xFF` implies `Σ_{j<k} a[j*mp+i] * x[j] = a[k*mp+i]` on
+    every row `i < mp` (soundness); and the flag is `0xFF` exactly when the coefficient matrix has
+    full column rank and the system is solvable (completeness). -/
+theorem gfCtSolveColmajor_correct (a : Array UInt8) (mp m k : UInt64) (hk : k.toNat ≤ 254)
+    (hsz : (k.toNat + 1) * mp.toNat ≤ a.size) :
+    (gfCtSolveColmajor a mp m k).1.size = k.toNat ∧
+    ((gfCtSolveColmajor a mp m k).2 = 0 ∨ (gfCtSolveColmajor a mp m k).2 = 255) ∧
+    ((gfCtSolveColmajor a mp m k).2 = 255 → ∀ i, i < mp.toNat →
+      cmDot a (gfCtSolveColmajor a mp m k).1 mp.toNat i k.toNat =
+        (a.getD (k.toNat * mp.toNat + i) 0).toNat) ∧
+    ((gfCtSolveColmajor a mp m k).2 = 255 ↔
+      CmFullRank a mp.toNat k.toNat ∧ CmConsistent a mp.toNat k.toNat) := by
+  unfold gfCtSolveColmajor
+  obtain ⟨h1, h2, h3, h4⟩ := cmSolve_main a mp.toNat k.toNat hk hsz
+  refine ⟨h1, h2, fun hf i hi => ?_, by rw [h4, cm_full_iff, cm_cons_iff]⟩
+  rw [← cmDot_val, h3 hf i hi]; rfl
+
+-- `ct_solve_unique`: the column-major copy --------------------------------------------
+private theorem cmPad32_ge (m : Nat) : m ≤ cmPad32 m := by unfold cmPad32; omega
+
+private theorem cmBuild_size (a b : Array UInt8) (m k : Nat) :
+    (cmBuild a b m k).size = (k + 1) * cmPad32 m := by simp [cmBuild]
+
+private theorem cmBuild_getD (a b : Array UInt8) (m k i j : Nat) (hi : i < cmPad32 m)
+    (hj : j < k + 1) :
+    (cmBuild a b m k).getD (j * cmPad32 m + i) 0 =
+      if i < m then (if j < k then a.getD (i * k + j) 0 else b.getD i 0) else 0 := by
+  have hmp : 0 < cmPad32 m := by omega
+  have hidx : j * cmPad32 m + i < (k + 1) * cmPad32 m := idx_lt j i (k + 1) (cmPad32 m) hj hi
+  unfold cmBuild
+  rw [cm_getD_ofFn _ _ hidx]
+  have hdiv : (j * cmPad32 m + i) / cmPad32 m = j := by
+    rw [Nat.mul_comm, Nat.mul_add_div hmp, Nat.div_eq_of_lt hi, Nat.add_zero]
+  have hmod : (j * cmPad32 m + i) % cmPad32 m = i := by
+    rw [Nat.mul_comm, Nat.mul_add_mod, Nat.mod_eq_of_lt hi]
+  simp only [hdiv, hmod]
+
+private theorem cm_mulSpec_zero (y : Nat) : gfMulSpec 0 y = 0 := (gf_add_mul_left y).map_zero
+
+private theorem cmBuild_dot (a b x : Array UInt8) (m k i : Nat) (hi : i < cmPad32 m) :
+    ∀ n, n ≤ k → cmDot (cmBuild a b m k) x (cmPad32 m) i n = if i < m then gjDot a x k i n else 0
+  | 0, _ => by simp only [cmDot, gjDot]; split <;> rfl
+  | n + 1, hn => by
+      simp only [cmDot, gjDot]
+      rw [cmBuild_dot a b x m k i hi n (by omega), cmBuild_getD a b m k i n hi (by omega)]
+      by_cases him : i < m
+      · rw [ite_eq_left him, ite_eq_left him, ite_eq_left (by omega : n < k), ite_eq_left him]
+      · rw [ite_eq_right him, ite_eq_right him, ite_eq_right him]
+        show 0 ^^^ gfMulSpec 0 _ = 0
+        rw [cm_mulSpec_zero]; rfl
+
+private theorem cmBuild_rhs (a b : Array UInt8) (m k i : Nat) (hi : i < cmPad32 m) :
+    (cmBuild a b m k).getD (k * cmPad32 m + i) 0 = if i < m then b.getD i 0 else 0 := by
+  rw [cmBuild_getD a b m k i k hi (by omega), ite_eq_right (Nat.lt_irrefl k)]
+
+/-- The row-major `m × k` matrix `a` has full column rank. -/
+def RowFullRank (a : Array UInt8) (m k : Nat) : Prop :=
+  ∀ y : Array UInt8, y.size = k → (∀ i, i < m → gjDot a y k i k = 0) → ∀ j, j < k → y.getD j 0 = 0
+
+/-- The row-major system `a x = b` (`a` is `m × k`) is solvable. -/
+def RowConsistent (a b : Array UInt8) (m k : Nat) : Prop :=
+  ∃ x : Array UInt8, x.size = k ∧ ∀ i, i < m → gjDot a x k i k = (b.getD i 0).toNat
+
+/-- **`ct_solve_unique` is correct** (`cols ≤ 254`). For `a` row-major `rows × cols` and `b` of
+    length `rows`: `x` has `cols` entries, the flag is a mask, flag `0xFF` implies
+    `Σ_j a[i*cols+j] * x[j] = b[i]` for every row `i < rows`, and the flag is `0xFF` exactly when
+    `a` has full column rank and the system is solvable. -/
+theorem gfCtSolveUnique_correct (a b : Array UInt8) (rows cols : UInt64) (hk : cols.toNat ≤ 254) :
     (gfCtSolveUnique a b rows cols).1.size = cols.toNat ∧
-    (∀ j, ((gfCtSolveUnique a b rows cols).1.getD j 0).toNat < 256) ∧
     ((gfCtSolveUnique a b rows cols).2 = 0 ∨ (gfCtSolveUnique a b rows cols).2 = 255) ∧
     ((gfCtSolveUnique a b rows cols).2 = 255 → ∀ i, i < rows.toNat →
-      gjDot a (gfCtSolveUnique a b rows cols).1 cols.toNat i cols.toNat =
-        (b.getD i 0).toNat) := by
+      gjDot a (gfCtSolveUnique a b rows cols).1 cols.toNat i cols.toNat = (b.getD i 0).toNat) ∧
+    ((gfCtSolveUnique a b rows cols).2 = 255 ↔
+      RowFullRank a rows.toNat cols.toNat ∧ RowConsistent a b rows.toNat cols.toNat) := by
   unfold gfCtSolveUnique
-  dsimp only
   generalize rows.toNat = m
-  generalize cols.toNat = k
-  have hz : ∀ (N q : Nat), (Array.replicate N (0 : UInt8)).getD q 0 = 0 := by
-    intro N q; rw [getD_replicate]; split <;> rfl
-  obtain ⟨hb1, hb2⟩ := gjBuildAug_spec a b m k 0 (Array.replicate (m * (k + 1)) 0) (by simp)
-  simp only [Nat.zero_le, ite_true] at hb2
-  have hcan0 := can_of_rows _ m (k + 1) hb1 (fun i j hi hj => by
-    rw [hb2 i j hi hj]; split
-    · exact hac _
-    · exact hbc _)
-  have hinit : SInv (gjBuildAug a b m k 0 (Array.replicate (m * (k + 1)) 0)) (k + 1) m 0 255
-      (gjBuildAug a b m k 0 (Array.replicate (m * (k + 1)) 0)) :=
-    ⟨hb1, hcan0, Or.inr rfl, fun _ => ⟨Nat.zero_le _, fun _ h => h, fun _ _ _ h => absurd h (by omega)⟩⟩
-  have hS := gjSolveCols_inv (k + 1) m k 0 255 (Array.replicate (k + 1) 0) _ _ (by omega)
-    (Nat.zero_le _) (by simp) (fun q => by rw [hz]; decide) hinit
-  generalize gjSolveCols (k + 1) m k 0 255 (Array.replicate (k + 1) 0)
-    (gjBuildAug a b m k 0 (Array.replicate (m * (k + 1)) 0)) = r at hS
-  obtain ⟨_, scan, smfr, sfull⟩ := hS
-  obtain ⟨hc1, hc2⟩ := gjConsistent_spec r.2 (k + 1) m k k 255 (Or.inr rfl)
-  obtain ⟨hx1, hx2⟩ := gjReadX_spec r.2 (k + 1) k 0 #[] rfl (Nat.zero_le _)
-  simp only [Nat.not_lt_zero, ite_false] at hx2
-  have hxc : ∀ j, ((gjReadX r.2 (k + 1) k 0 #[]).getD j 0).toNat < 256 := by
-    intro j
-    by_cases hj : j < k
-    · rw [hx2 j hj]; exact scan _
-    · unfold Array.getD; rw [dite_eq_right (by omega)]; decide
-  refine ⟨hx1, hxc, ?_, fun hflag i hi => ?_⟩
-  · rw [IsM_eq _ smfr, IsM_eq _ hc1, gjM_and]; exact IsM_gjM _
-  · have hfr : r.1 = 255 ∧ gjConsistent r.2 (k + 1) m k k 255 = 255 := by
-      rw [IsM_eq _ smfr, IsM_eq _ hc1, gjM_and, gjM_eq_255, Bool.and_eq_true] at hflag
-      exact ⟨by rw [IsM_eq _ smfr, hflag.1]; rfl, by rw [IsM_eq _ hc1, hflag.2]; rfl⟩
-    obtain ⟨hkm, hker, hid⟩ := sfull hfr.1
-    have hcons := (hc2 hfr.2).2
-    let x := gjReadX r.2 (k + 1) k 0 #[]
-    let v : Nat → GF := fun j => if j < k then toF (x.getD j 0) else 1
-    have hkv : KerOf r.2 m (k + 1) v := by
-      intro i' hi'
-      show fsum k (fun j => mat r.2 (k + 1) i' j * v j) + mat r.2 (k + 1) i' k * v k = 0
-      have hvk : v k = 1 := by simp only [v]; rw [ite_eq_right (Nat.lt_irrefl _)]
-      rw [hvk]
-      by_cases hik : i' < k
-      · rw [fsum_single k i' _ hik (fun j hj hji => by
-            rw [hid i' j hi' hj, ite_eq_right (Ne.symm hji)]; grind)]
-        rw [hid i' i' hi' hik, ite_eq_left rfl]
-        have : v i' = mat r.2 (k + 1) i' k := by
-          simp only [v, x]; rw [ite_eq_left hik, hx2 i' hik]; rfl
-        rw [this]
-        exact (by grind : ∀ X : GF, 1 * X + X * 1 = 0) _
-      · rw [fsum_zero k _ (fun j hj => by rw [hid i' j hi' hj, ite_eq_right (by omega)]; grind)]
-        have : mat r.2 (k + 1) i' k = 0 := by
-          unfold mat; rw [hcons i' (by omega) hi']; rfl
-        rw [this]; exact F5
-    have h0 := hker v hkv i hi
-    change fsum k (fun j => mat (gjBuildAug a b m k 0 (Array.replicate (m * (k + 1)) 0)) (k + 1) i j * v j) +
-      mat (gjBuildAug a b m k 0 (Array.replicate (m * (k + 1)) 0)) (k + 1) i k * v k = 0 at h0
-    have hvk : v k = 1 := by simp only [v]; rw [ite_eq_right (Nat.lt_irrefl _)]
-    have hmk : mat (gjBuildAug a b m k 0 (Array.replicate (m * (k + 1)) 0)) (k + 1) i k =
-        toF (b.getD i 0) := by
-      unfold mat; rw [hb2 i k hi (by omega), ite_eq_right (Nat.lt_irrefl _)]
-    have hsum : fsum k (fun j => mat (gjBuildAug a b m k 0 (Array.replicate (m * (k + 1)) 0))
-        (k + 1) i j * v j) = fsum k (fun j => mat a k i j * toF (x.getD j 0)) := by
-      apply fsum_congr; intro j hj
-      unfold mat; rw [hb2 i j hi (by omega), ite_eq_left hj]
-      simp only [v]; rw [ite_eq_left hj]
-    rw [hvk, hmk, hsum] at h0
-    have h1 := congrArg GF.val (F3 _ _ h0)
-    rw [gjDot_val] at h1
-    exact h1
+  generalize cols.toNat = k at hk ⊢
+  have hsz : (k + 1) * cmPad32 m ≤ (cmBuild a b m k).size := by
+    rw [cmBuild_size]; exact Nat.le_refl _
+  obtain ⟨h1, h2, h3, h4⟩ := cmSolve_main (cmBuild a b m k) (cmPad32 m) k hk hsz
+  have hpm := cmPad32_ge m
+  refine ⟨h1, h2, fun hf i hi => ?_, ?_⟩
+  · have h := h3 hf i (by omega)
+    have hd := cmBuild_dot a b (cmSolve (cmBuild a b m k) (cmPad32 m) k).1 m k i (by omega) k
+      (Nat.le_refl _)
+    rw [ite_eq_left hi] at hd
+    rw [← hd, ← cmDot_val, h]
+    show ((cmBuild a b m k).getD (k * cmPad32 m + i) 0).toNat = _
+    rw [cmBuild_rhs a b m k i (by omega), ite_eq_left hi]
+  · rw [h4, cm_full_iff, cm_cons_iff]
+    have hfull : CmFullRank (cmBuild a b m k) (cmPad32 m) k ↔ RowFullRank a m k := by
+      constructor
+      · intro hF y hy hz j hj
+        exact hF y hy (fun i hi => by
+          rw [cmBuild_dot a b y m k i hi k (Nat.le_refl _)]
+          split
+          · exact hz i (by assumption)
+          · rfl) j hj
+      · intro hF y hy hz j hj
+        exact hF y hy (fun i hi => by
+          have := hz i (by omega)
+          rw [cmBuild_dot a b y m k i (by omega) k (Nat.le_refl _), ite_eq_left hi] at this
+          exact this) j hj
+    have hcons : CmConsistent (cmBuild a b m k) (cmPad32 m) k ↔ RowConsistent a b m k := by
+      constructor
+      · rintro ⟨x, hx, hs⟩
+        refine ⟨x, hx, fun i hi => ?_⟩
+        have := hs i (by omega)
+        rw [cmBuild_dot a b x m k i (by omega) k (Nat.le_refl _), ite_eq_left hi,
+          cmBuild_rhs a b m k i (by omega), ite_eq_left hi] at this
+        exact this
+      · rintro ⟨x, hx, hs⟩
+        refine ⟨x, hx, fun i hi => ?_⟩
+        rw [cmBuild_dot a b x m k i hi k (Nat.le_refl _), cmBuild_rhs a b m k i hi]
+        split
+        · exact hs i (by assumption)
+        · rfl
+    rw [hfull, hcons]
 
 -- ############################################################################
--- FO accept/reject decision of `decaps_core` (`fo_decide`, `fo_output`): byte and mask logic,
--- independent of the field. Copied from `gauss_jordan_refinement.rs` (where it is exported and
--- tested) without `@[export]`, because `lean!` blocks cannot share definitions.
+-- Step 1 of `decaps_core`: `T = S_L^T C_top + C_bot`, `Y = T [S_R; I_o]`
+-- ############################################################################
+/-- `T[i, j]`, accumulated as in `decaps_core` (`t_row = C[v+i, :]`, then
+    `axpy(t_row, S_L^T[i, kk], C[kk, :])` for `kk = 0..v`): `acc ^= S_L^T[i, p] * C[p, j]`. -/
+private def projTEntry (slT c : Array UInt8) (v n i j : Nat) (p : Nat) (acc : UInt8) : UInt8 :=
+  if _ : p < v then
+    projTEntry slT c v n i j (p + 1) (acc ^^^ gjMul (slT.getD (i * v + p) 0) (c.getD (p * n + j) 0))
+  else
+    acc
+termination_by v - p
+
+/-- `Y[i, col]` (`y_row = T[i, v..]`, then `axpy(y_row, T[i, kk], S_R[kk, :])`):
+    `acc ^= T[i, p] * S_R[p, col]`. -/
+private def projYEntry (t sR : Array UInt8) (o v n i col : Nat) (p : Nat) (acc : UInt8) : UInt8 :=
+  if _ : p < v then
+    projYEntry t sR o v n i col (p + 1) (acc ^^^ gjMul (t.getD (i * n + p) 0) (sR.getD (p * o + col) 0))
+  else
+    acc
+termination_by v - p
+
+/-- Step 1 of `decaps_core` over `GF(2^8)`: `slT = S_L^T` (`o × v`), `c` the `n × n` ciphertext
+    (`n = v + o`), `sR = S_R` (`v × o`), all row-major. Returns `Y = (S_L^T C_top + C_bot) [S_R; I_o]`
+    (`o × o`, row-major). -/
+@[export ct_project_y_verified]
+def ctProjectY (slT c sR : Array UInt8) (o v : UInt64) : Array UInt8 :=
+  let oN := o.toNat
+  let vN := v.toNat
+  let n := vN + oN
+  let t := Array.ofFn (n := oN * n) fun idx =>
+    projTEntry slT c vN n (idx.1 / n) (idx.1 % n) 0 (c.getD ((vN + idx.1 / n) * n + idx.1 % n) 0)
+  Array.ofFn (n := oN * oN) fun idx =>
+    projYEntry t sR oN vN n (idx.1 / oN) (idx.1 % oN) 0 (t.getD (idx.1 / oN * n + vN + idx.1 % oN) 0)
+
+/-- `T[i, j] = C[v+i, j] + Σ_{p<v} S_L^T[i, p] * C[p, j]` (byte values, `GF(2^8)` operations). -/
+def projTSpec (slT c : Array UInt8) (v n i j : Nat) : Nat :=
+  (c.getD ((v + i) * n + j) 0).toNat ^^^
+    gfXorSum (fun p => gfMulSpec (slT.getD (i * v + p) 0).toNat (c.getD (p * n + j) 0).toNat) v
+
+/-- `Y[i, col] = T[i, v+col] + Σ_{p<v} T[i, p] * S_R[p, col]`. -/
+def projYSpec (slT c sR : Array UInt8) (o v i col : Nat) : Nat :=
+  projTSpec slT c v (v + o) i (v + col) ^^^
+    gfXorSum (fun p => gfMulSpec (projTSpec slT c v (v + o) i p) (sR.getD (p * o + col) 0).toNat) v
+
+private theorem proj_fsum_val (f : Nat → GF) : ∀ n, (fsum n f).val = gfXorSum (fun p => (f p).val) n
+  | 0 => rfl
+  | n + 1 => by simp only [fsum, gfXorSum, GF.val_add, proj_fsum_val f n]
+
+private theorem projTEntry_spec (slT c : Array UInt8) (v n i j : Nat) (p : Nat) (acc : UInt8)
+    (hp : p ≤ v) :
+    toF (projTEntry slT c v n i j p acc) +
+      fsum p (fun q => toF (slT.getD (i * v + q) 0) * toF (c.getD (q * n + j) 0)) =
+    toF acc + fsum v (fun q => toF (slT.getD (i * v + q) 0) * toF (c.getD (q * n + j) 0)) := by
+  unfold projTEntry
+  split
+  · rename_i h
+    have ih := projTEntry_spec slT c v n i j (p + 1)
+      (acc ^^^ gjMul (slT.getD (i * v + p) 0) (c.getD (p * n + j) 0)) (by omega)
+    rw [fsum_succ, cm_toF_xor, gjMul_toF] at ih
+    grind
+  · have : p = v := by omega
+    subst this; rfl
+termination_by v - p
+
+private theorem projYEntry_spec (t sR : Array UInt8) (o v n i col : Nat) (p : Nat) (acc : UInt8)
+    (hp : p ≤ v) :
+    toF (projYEntry t sR o v n i col p acc) +
+      fsum p (fun q => toF (t.getD (i * n + q) 0) * toF (sR.getD (q * o + col) 0)) =
+    toF acc + fsum v (fun q => toF (t.getD (i * n + q) 0) * toF (sR.getD (q * o + col) 0)) := by
+  unfold projYEntry
+  split
+  · rename_i h
+    have ih := projYEntry_spec t sR o v n i col (p + 1)
+      (acc ^^^ gjMul (t.getD (i * n + p) 0) (sR.getD (p * o + col) 0)) (by omega)
+    rw [fsum_succ, cm_toF_xor, gjMul_toF] at ih
+    grind
+  · have : p = v := by omega
+    subst this; rfl
+termination_by v - p
+
+private theorem proj_idx (n i j : Nat) (hj : j < n) : (i * n + j) / n = i ∧ (i * n + j) % n = j := by
+  have hn : 0 < n := by omega
+  constructor
+  · rw [Nat.mul_comm, Nat.mul_add_div hn, Nat.div_eq_of_lt hj, Nat.add_zero]
+  · rw [Nat.mul_comm, Nat.mul_add_mod, Nat.mod_eq_of_lt hj]
+
+/-- **Exactness of the Step-1 projection:** `Y` has `o * o` entries and
+    `Y[i, col] = (S_L^T C_top + C_bot)[i, :] · [S_R; I_o][:, col]` in `GF(2^8)`. -/
+theorem ctProjectY_exact (slT c sR : Array UInt8) (o v : UInt64) :
+    (ctProjectY slT c sR o v).size = o.toNat * o.toNat ∧
+    ∀ i col, i < o.toNat → col < o.toNat →
+      ((ctProjectY slT c sR o v).getD (i * o.toNat + col) 0).toNat =
+        projYSpec slT c sR o.toNat v.toNat i col := by
+  unfold ctProjectY
+  dsimp only
+  generalize o.toNat = oN
+  generalize v.toNat = vN
+  refine ⟨by simp, fun i col hi hcol => ?_⟩
+  have hn : ∀ i j, i < oN → j < vN + oN →
+      (((Array.ofFn (n := oN * (vN + oN)) fun idx =>
+        projTEntry slT c vN (vN + oN) (idx.1 / (vN + oN)) (idx.1 % (vN + oN)) 0
+          (c.getD ((vN + idx.1 / (vN + oN)) * (vN + oN) + idx.1 % (vN + oN)) 0)).getD
+          (i * (vN + oN) + j) 0).toNat = projTSpec slT c vN (vN + oN) i j) := by
+    intro i j hi hj
+    rw [cm_getD_ofFn _ _ (idx_lt i j oN (vN + oN) hi hj)]
+    obtain ⟨h1, h2⟩ := proj_idx (vN + oN) i j hj
+    simp only [h1, h2]
+    have hs := projTEntry_spec slT c vN (vN + oN) i j 0 (c.getD ((vN + i) * (vN + oN) + j) 0)
+      (Nat.zero_le _)
+    have hs' : toF (projTEntry slT c vN (vN + oN) i j 0 (c.getD ((vN + i) * (vN + oN) + j) 0)) =
+        toF (c.getD ((vN + i) * (vN + oN) + j) 0) +
+          fsum vN (fun q => toF (slT.getD (i * vN + q) 0) * toF (c.getD (q * (vN + oN) + j) 0)) := by
+      have h0 : fsum 0 (fun q => toF (slT.getD (i * vN + q) 0) * toF (c.getD (q * (vN + oN) + j) 0)) = 0 := rfl
+      rw [h0] at hs; grind
+    have hv := congrArg GF.val hs'
+    rw [GF.val_add, proj_fsum_val] at hv
+    simp only [GF.val_mul] at hv
+    exact hv
+  generalize hT : (Array.ofFn (n := oN * (vN + oN)) fun idx =>
+        projTEntry slT c vN (vN + oN) (idx.1 / (vN + oN)) (idx.1 % (vN + oN)) 0
+          (c.getD ((vN + idx.1 / (vN + oN)) * (vN + oN) + idx.1 % (vN + oN)) 0)) = T at hn
+  rw [cm_getD_ofFn _ _ (idx_lt i col oN oN hi hcol)]
+  obtain ⟨h1, h2⟩ := proj_idx oN i col hcol
+  simp only [h1, h2]
+  have hs := projYEntry_spec T sR oN vN (vN + oN) i col 0 (T.getD (i * (vN + oN) + vN + col) 0)
+    (Nat.zero_le _)
+  have hs' : toF (projYEntry T sR oN vN (vN + oN) i col 0 (T.getD (i * (vN + oN) + vN + col) 0)) =
+      toF (T.getD (i * (vN + oN) + vN + col) 0) +
+        fsum vN (fun q => toF (T.getD (i * (vN + oN) + q) 0) * toF (sR.getD (q * oN + col) 0)) := by
+    have h0 : fsum 0 (fun q => toF (T.getD (i * (vN + oN) + q) 0) * toF (sR.getD (q * oN + col) 0)) = 0 := rfl
+    rw [h0] at hs; grind
+  have hv := congrArg GF.val hs'
+  rw [GF.val_add, proj_fsum_val] at hv
+  simp only [GF.val_mul] at hv
+  unfold projYSpec
+  rw [show i * (vN + oN) + vN + col = i * (vN + oN) + (vN + col) by omega] at hv
+  rw [← hn i (vN + col) hi (by omega)]
+  rw [gfXorSum_congr vN (fun q hq => by rw [← hn i q hi (by omega)])]
+  rw [show i * (vN + oN) + vN + col = i * (vN + oN) + (vN + col) by omega]
+  exact hv
+
+-- ############################################################################
+-- FO accept/reject decision of `decaps_core` (`fo_decide`, `fo_output`)
 -- ############################################################################
 -- ============================================================================
--- The FO decision and output
+-- Exported mirrors of the Rust functions
+-- ============================================================================
 /-- Rust `bivine_kem::decaps_core::fo_decide`: the redundant FO accept/reject decision.
 Inputs: accept-path precondition copies `pre1a, pre2a`, reject-path copies `pre1b, pre2b`,
 check-A results `fo1, fo2`, check-B results `fo1b, fo2b`, the four check-loop counters, the
 expected count `n`, `tok_bad`, and the `CoreFaults` hooks `fo_b_post_flip`, `pre_b_flip`,
 `any_flip`. Returns `(ok1, any_ok, nany, fault_mask, fault_mask2)`. `gjZeroMask` is
 `ct_u8_is_zero_mask`. -/
+@[export fo_decide_verified]
 def foDecide (pre1a pre2a pre1b pre2b fo1 fo1b fo2 fo2b : UInt8) (c1a c1b c2a c2b n : USize)
     (tokBad : UInt8) (foBPostFlip preBFlip anyFlip : Bool) :
     UInt8 × UInt8 × UInt8 × UInt8 × UInt8 :=
@@ -2691,6 +3237,7 @@ termination_by 32 - i
 accept selector, `out_b` by the independent reject selector), the mux comparison, both fault
 masks and the infective fallback to `ss_rej`, with the `sel_flip` hook. Returns
 `(ss, fault)`. -/
+@[export fo_output_verified]
 def foOutput (ssOk ssRej : Array UInt8) (anyOk nany fm fm2 : UInt8) (selFlip : Bool) :
     Array UInt8 × Bool :=
   let sel := if selFlip then anyOk ^^^ 255 else anyOk
@@ -2919,7 +3466,7 @@ private theorem foMap32_spec (f : UInt8 → UInt8 → UInt8) (a b : Array UInt8)
     have ih := foMap32_spec f a b (i + 1) (out.push (f (a.getD i 0) (b.getD i 0)))
       (by simp [hi]) (by omega)
     refine ⟨ih.1, fun j => ?_⟩
-    rw [ih.2 j, getD_push, hi]
+    rw [ih.2 j, cm_getD_push, hi]
     by_cases h1 : j < i
     · have : j < i + 1 := by omega
       simp [h1, this]
@@ -3324,6 +3871,244 @@ theorem foCombine_correct (p1 p2 f1 f2 : UInt8) (n : USize) (ssOk ssRej : Array 
   · have h2 : ¬ ((p1 &&& f1) ||| (p2 &&& f2)) = 255 := fun h' => h (hiff.mp h')
     simp only [h, h2, ite_false]
 
+private theorem foDecideF_tok_fm (j : FoInj) (a1 a2 q1 q2 b1 g1 b2 g2 : UInt8)
+    (c1 c2 c3 c4 n : USize) (tok : UInt8) (htok : tok ≠ 0)
+    (hf : ∀ x, j.w .fault x = x) (hm : ∀ x, j.w .fm x = x) :
+    (foDecideF j a1 a2 q1 q2 b1 g1 b2 g2 c1 c2 c3 c4 n tok).2.2.2.1 = 255 := by
+  unfold foDecideF
+  dsimp only
+  rw [hm, hf]
+  exact fo_zm_ne _ (fo_or_ne_r _ _ htok)
+
+private theorem foDecideF_tok_fm2 (j : FoInj) (a1 a2 q1 q2 b1 g1 b2 g2 : UInt8)
+    (c1 c2 c3 c4 n : USize) (tok : UInt8) (htok : tok ≠ 0) (hm : ∀ x, j.w .fm2 x = x) :
+    (foDecideF j a1 a2 q1 q2 b1 g1 b2 g2 c1 c2 c3 c4 n tok).2.2.2.2 = 255 := by
+  unfold foDecideF
+  dsimp only
+  rw [hm, fo_zm_ne _ htok, fo_or_255]
+
+/-- **`tok_bad ≠ 0` always rejects.** For ANY inputs (no honesty assumed) and any faults that
+leave one of the two mask paths intact -- `fault`, `fault_mask`, its post-mux copy, or
+`fault_mask2` and its post-mux copy -- the output is `ss_rej` and a fault is reported. -/
+theorem foCombineF_tokBad_rejects (j : FoInj) (pre1a pre2a pre1b pre2b fo1 fo1b fo2 fo2b : UInt8)
+    (c1a c1b c2a c2b n : USize) (tok : UInt8) (ssOk ssRej : Array UInt8)
+    (hpath : ((∀ x, j.w .fault x = x) ∧ (∀ x, j.w .fm x = x) ∧ (∀ x, j.w .fmPost x = x)) ∨
+      ((∀ x, j.w .fm2 x = x) ∧ (∀ x, j.w .fm2Post x = x)))
+    (htok : tok ≠ 0) (hrej : ssRej.size = 32) :
+    foCombineF j pre1a pre2a pre1b pre2b fo1 fo1b fo2 fo2b c1a c1b c2a c2b n tok ssOk ssRej =
+      (ssRej, true) := by
+  unfold foCombineF
+  dsimp only
+  rcases hpath with ⟨hf, hm, hP⟩ | ⟨hm, hP⟩
+  · rw [foDecideF_tok_fm j _ _ _ _ _ _ _ _ _ _ _ _ _ tok htok hf hm]
+    exact foOutputF_fm _ _ _ _ _ _ hrej hP
+  · rw [foDecideF_tok_fm2 j _ _ _ _ _ _ _ _ _ _ _ _ _ tok htok hm]
+    exact foOutputF_fm2 _ _ _ _ _ _ hrej hP
+
+/-- **`tok_bad ≠ 0` always rejects (exported functions).** Any inputs, any `CoreFaults`
+hooks: `(ss_rej, true)`. -/
+theorem foCombine_tokBad_rejects (pre1a pre2a pre1b pre2b fo1 fo1b fo2 fo2b : UInt8)
+    (c1a c1b c2a c2b n : USize) (tok : UInt8) (ssOk ssRej : Array UInt8) (fB pB aF sF : Bool)
+    (htok : tok ≠ 0) (hrej : ssRej.size = 32) :
+    foCombine pre1a pre2a pre1b pre2b fo1 fo1b fo2 fo2b c1a c1b c2a c2b n tok ssOk ssRej
+      fB pB aF sF = (ssRej, true) := by
+  rw [foCombine_eq_model]
+  exact foCombineF_tokBad_rejects _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+    (Or.inl ⟨fun _ => rfl, fun _ => rfl, fun _ => rfl⟩) htok hrej
+
+/-- **`tok_bad ≠ 0` rejects under any single fault.** -/
+theorem foCombineF_tokBad_single_fault_rejects (f : FoFault)
+    (pre1a pre2a pre1b pre2b fo1 fo1b fo2 fo2b : UInt8) (c1a c1b c2a c2b n : USize) (tok : UInt8)
+    (ssOk ssRej : Array UInt8) (htok : tok ≠ 0) (hrej : ssRej.size = 32) :
+    foCombineF f.inj pre1a pre2a pre1b pre2b fo1 fo1b fo2 fo2b c1a c1b c2a c2b n tok ssOk ssRej =
+      (ssRej, true) := by
+  apply foCombineF_tokBad_rejects _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ htok hrej
+  cases f with
+  | wire L g =>
+    by_cases h : L = .fault ∨ L = .fm ∨ L = .fmPost
+    · right
+      refine ⟨fo_wire_ne L .fm2 g ?_, fo_wire_ne L .fm2Post g ?_⟩ <;>
+        (rcases h with rfl | rfl | rfl <;> decide)
+    · left
+      refine ⟨fo_wire_ne L .fault g ?_, fo_wire_ne L .fm g ?_, fo_wire_ne L .fmPost g ?_⟩ <;>
+        (intro h'; exact h (by simp [← h']))
+  | ctr L g => exact Or.inl ⟨fun _ => rfl, fun _ => rfl, fun _ => rfl⟩
+  | mux g => exact Or.inl ⟨fun _ => rfl, fun _ => rfl, fun _ => rfl⟩
+
+private theorem fo_anyCone_selCone (l : FoWire) (h : l.inAnyCone = true) : l.inSelCone = true := by
+  revert h; cases l <;> decide
+
+/-- **Faults outside the selector cone never release `ss_ok`.** Honest reject on the
+accept-path inputs (`(pre1a & fo1) | (pre2a & fo2) = 0`): any number of simultaneous faults,
+each an arbitrary function, on every wire outside the selector cone (`pre1a`, `pre2a`, `fo1`,
+`fo2`, `ok1`, `ok2`, `any_ok`, `sel`), on every counter and on the mux-check bit, with arbitrary
+reject-path copies, counters, `n` and `tok_bad`, still give `ss_rej`. -/
+theorem foCombineF_offcone_faults_reject (j : FoInj) (p1 p2 q1 q2 f1 g1 f2 g2 : UInt8)
+    (c1a c1b c2a c2b n : USize) (tok : UInt8) (ssOk ssRej : Array UInt8)
+    (hcone : ∀ l, l.inSelCone = true → ∀ x, j.w l x = x)
+    (hreject : (p1 &&& f1) ||| (p2 &&& f2) = 0) (hrej : ssRej.size = 32) :
+    (foCombineF j p1 p2 q1 q2 f1 g1 f2 g2 c1a c1b c2a c2b n tok ssOk ssRej).1 = ssRej := by
+  unfold foCombineF
+  dsimp only
+  rw [foDecideF_any0' j _ _ _ _ _ _ _ _ _ _ _ _ _ _
+    (fun l hl => hcone l (fo_anyCone_selCone l hl)) hreject]
+  exact foOutputF_sel0 _ _ _ _ _ _ _ hrej (hcone .sel rfl 0)
+
+/-- Two simultaneous faults: an arbitrary function on wire `l1` and another on wire `l2`. -/
+def FoInj.two (l1 : FoWire) (g1 : UInt8 → UInt8) (l2 : FoWire) (g2 : UInt8 → UInt8) : FoInj :=
+  ⟨fun l => if l = l1 then g1 else if l = l2 then g2 else id, fun _ => id, id⟩
+
+private theorem fo_two_ne (l1 l2 l : FoWire) (g1 g2 : UInt8 → UInt8) (h1 : l ≠ l1) (h2 : l ≠ l2)
+    (x : UInt8) : (FoInj.two l1 g1 l2 g2).w l x = x := by
+  simp [FoInj.two, h1, h2]
+
+/-- **A selector fault together with a fault on one fault mask never releases `ss_ok`.**
+Honest reject; one arbitrary fault on a wire of the selector cone (`pre1a`, `pre2a`, `fo1`,
+`fo2`, `ok1`, `ok2`, `any_ok`, `sel`) and a second arbitrary fault (for example forcing it to
+`0`) on any one of the four fault masks (`fault_mask`, `fault_mask2`, before or after the
+mux check): the output is `ss_rej`. This is what the second mask is for. -/
+theorem foCombineF_cone_and_mask_faults_reject (l1 l2 : FoWire) (g1 g2 : UInt8 → UInt8)
+    (h1 : l1.inSelCone = true) (h2 : l2.isMask = true) (p1 p2 f1 f2 : UInt8)
+    (c1a c1b c2a c2b n : USize) (tok : UInt8) (ssOk ssRej : Array UInt8)
+    (hreject : (p1 &&& f1) ||| (p2 &&& f2) = 0) (hrej : ssRej.size = 32) :
+    (foCombineF (FoInj.two l1 g1 l2 g2) p1 p2 p1 p2 f1 f1 f2 f2 c1a c1b c2a c2b n tok ssOk
+      ssRej).1 = ssRej := by
+  unfold foCombineF
+  dsimp only
+  have hm2 : ∀ l, l.isMask = false → l ≠ l2 := fun l hl => fo_ne_of_pred _ _ _ h2 hl
+  by_cases hs : l1 = .sel
+  · subst hs
+    have hcA : ∀ l, l.inAnyCone = true → ∀ x, (FoInj.two .sel g1 l2 g2).w l x = x :=
+      fun l hl => fo_two_ne _ _ _ _ _ (by intro h; subst h; exact absurd hl (by decide))
+        (hm2 l (by revert hl; cases l <;> decide))
+    have hcN : ∀ l, l.inNanyCone = true → ∀ x, (FoInj.two .sel g1 l2 g2).w l x = x :=
+      fun l hl => fo_two_ne _ _ _ _ _ (by intro h; subst h; exact absurd hl (by decide))
+        (hm2 l (by revert hl; cases l <;> decide))
+    rw [foDecideF_any0' _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hcA hreject,
+      foDecideF_nany255' _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hcN hreject]
+    refine foOutputF_nsel255 _ _ _ _ _ _ hrej
+      (fo_two_ne _ _ _ _ _ (by decide) (hm2 _ rfl) 255) (fun _ => rfl) ?_
+    by_cases hP : l2 = .fmPost
+    · subst hP; exact Or.inr (fo_two_ne _ _ _ _ _ (by decide) (by decide))
+    · exact Or.inl (fo_two_ne _ _ _ _ _ (by decide) (Ne.symm hP))
+  · have hA : l1.inAnyCone = true := by revert h1 hs; cases l1 <;> decide
+    have ne1 : ∀ l, l.inAnyCone = false → l ≠ l1 := fun l hl => fo_ne_of_pred _ _ _ hA hl
+    by_cases hF : l2 = .fm2 ∨ l2 = .fm2Post
+    · have ne2 : ∀ l, l = .pre1b ∨ l = .pre2b ∨ l = .fo1b ∨ l = .fo2b ∨ l = .nok1 ∨ l = .nok2 ∨
+          l = .nany ∨ l = .syn ∨ l = .fault ∨ l = .fm ∨ l = .sel ∨ l = .fmPost → l ≠ l2 := by
+        intro l hl h; subst h
+        rcases hF with hF | hF <;> rw [hF] at hl <;> simp at hl
+      rcases foDecideF_any_fm (FoInj.two l1 g1 l2 g2) p1 p2 p1 p2 f1 f1 f2 f2 c1a c1b c2a c2b n tok
+        (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp)))
+        (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp)))
+        (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp)))
+        (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp)))
+        (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp)))
+        (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp)))
+        (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp)))
+        (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp)))
+        (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp)))
+        (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp))) hreject with h | h
+      · rw [h]
+        exact foOutputF_sel0 _ _ _ _ _ _ _ hrej
+          (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp)) 0)
+      · rw [h, foOutputF_fm _ _ _ _ _ _ hrej (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp)))]
+    · have hF' : l2 = .fm ∨ l2 = .fmPost := by revert h2 hF; cases l2 <;> decide
+      have ne2 : ∀ l, l = .pre1b ∨ l = .pre2b ∨ l = .fo1b ∨ l = .fo2b ∨ l = .nok1 ∨ l = .nok2 ∨
+          l = .nany ∨ l = .syn ∨ l = .fm2 ∨ l = .sel ∨ l = .fm2Post → l ≠ l2 := by
+        intro l hl h; subst h
+        rcases hF' with hF' | hF' <;> rw [hF'] at hl <;> simp at hl
+      rcases foDecideF_any_fm2 (FoInj.two l1 g1 l2 g2) p1 p2 p1 p2 f1 f1 f2 f2 c1a c1b c2a c2b n tok
+        (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp)))
+        (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp)))
+        (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp)))
+        (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp)))
+        (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp)))
+        (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp)))
+        (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp)))
+        (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp)))
+        (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp))) hreject with h | h
+      · rw [h]
+        exact foOutputF_sel0 _ _ _ _ _ _ _ hrej
+          (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp)) 0)
+      · rw [h, foOutputF_fm2 _ _ _ _ _ _ hrej (fo_two_ne _ _ _ _ _ (ne1 _ rfl) (ne2 _ (by simp)))]
+
+/-- **Every `CoreFaults` hook of `decaps_core` is detected.** Masks in, duplicated copies equal,
+counters `n`, `tok_bad = 0`, accept or reject: each hook alone gives `(ss_rej, true)`.
+`fo_a_loop_abort` makes check A of branch 1 run zero rows, so it returns `fo_ok1 = 0xFF` and
+counter `0` (`n ≠ 0`); `sel_flip` is detected when `ss_ok` and `ss_rej` differ in some byte
+(otherwise the output is `ss_rej` = `ss_ok` anyway). -/
+theorem foCombine_hooks_detected (p1 p2 f1 f2 : UInt8) (n : USize) (ssOk ssRej : Array UInt8)
+    (hp1 : p1 = 0 ∨ p1 = 255) (hp2 : p2 = 0 ∨ p2 = 255)
+    (hf1 : f1 = 0 ∨ f1 = 255) (hf2 : f2 = 0 ∨ f2 = 255) (hrej : ssRej.size = 32) :
+    (n ≠ 0 → foCombine p1 p2 p1 p2 255 f1 f2 f2 0 n n n n 0 ssOk ssRej
+      false false false false = (ssRej, true)) ∧
+    foCombine p1 p2 p1 p2 f1 f1 f2 f2 n n n n n 0 ssOk ssRej true false false false =
+      (ssRej, true) ∧
+    foCombine p1 p2 p1 p2 f1 f1 f2 f2 n n n n n 0 ssOk ssRej false true false false =
+      (ssRej, true) ∧
+    foCombine p1 p2 p1 p2 f1 f1 f2 f2 n n n n n 0 ssOk ssRej false false true false =
+      (ssRej, true) ∧
+    ((∃ i, i < 32 ∧ ssOk.getD i 0 ≠ ssRej.getD i 0) →
+      foCombine p1 p2 p1 p2 f1 f1 f2 f2 n n n n n 0 ssOk ssRej false false false true =
+        (ssRej, true)) := by
+  have hfm : ∀ (a b c d e : UInt8) (s : Bool), foOutput ssOk ssRej a b 255 e s = (ssRej, true) :=
+    fun a b c d e s => by rw [foOutput_eq_F]; exact foOutputF_fm _ _ _ _ _ _ hrej (fun _ => rfl)
+  refine ⟨fun hn => ?_, ?_, ?_, ?_, fun ⟨i, hi, hne⟩ => ?_⟩
+  · unfold foCombine
+    have hc : ((0 : USize) != n) = true := bne_iff_ne.mpr (Ne.symm hn)
+    have h : (foDecide p1 p2 p1 p2 255 f1 f2 f2 0 n n n n 0 false false false).2.2.2.1 = 255 := by
+      unfold foDecide
+      simp only [hc, Bool.true_or, Bool.false_eq_true, ite_false, fo_sub_true]
+      exact fo_zm_ne _ (fo_or_ne_l _ _ (fo_or_ne_r _ _ (by decide)))
+    dsimp only; rw [h]; exact hfm _ _ 0 0 _ _
+  · unfold foCombine
+    have h : (foDecide p1 p2 p1 p2 f1 f1 f2 f2 n n n n n 0 true false false).2.2.2.1 = 255 := by
+      unfold foDecide
+      simp only [bne_self_eq_false, Bool.or_false, Bool.false_eq_true, ite_false, ite_true]
+      rcases hp1 with rfl | rfl <;> rcases hp2 with rfl | rfl <;>
+        rcases hf1 with rfl | rfl <;> rcases hf2 with rfl | rfl <;> decide
+    dsimp only; rw [h]; exact hfm _ _ 0 0 _ _
+  · unfold foCombine
+    have h : (foDecide p1 p2 p1 p2 f1 f1 f2 f2 n n n n n 0 false true false).2.2.2.1 = 255 := by
+      unfold foDecide
+      simp only [bne_self_eq_false, Bool.or_false, Bool.false_eq_true, ite_false, ite_true]
+      rcases hp1 with rfl | rfl <;> rcases hp2 with rfl | rfl <;>
+        rcases hf1 with rfl | rfl <;> rcases hf2 with rfl | rfl <;> decide
+    dsimp only; rw [h]; exact hfm _ _ 0 0 _ _
+  · unfold foCombine
+    have h : (foDecide p1 p2 p1 p2 f1 f1 f2 f2 n n n n n 0 false false true).2.2.2.1 = 255 := by
+      unfold foDecide
+      simp only [bne_self_eq_false, Bool.or_false, Bool.false_eq_true, ite_false, ite_true]
+      rcases hp1 with rfl | rfl <;> rcases hp2 with rfl | rfl <;>
+        rcases hf1 with rfl | rfl <;> rcases hf2 with rfl | rfl <;> decide
+    dsimp only; rw [h]; exact hfm _ _ 0 0 _ _
+  · unfold foCombine
+    rw [foDecide_honest p1 p2 f1 f2 n hp1 hp2 hf1 hf2]
+    dsimp only
+    rw [foOutput_eq_F]
+    have hmask : ((p1 &&& f1) ||| (p2 &&& f2)) = 0 ∨ ((p1 &&& f1) ||| (p2 &&& f2)) = 255 := by
+      rcases hp1 with rfl | rfl <;> rcases hp2 with rfl | rfl <;>
+        rcases hf1 with rfl | rfl <;> rcases hf2 with rfl | rfl <;> decide
+    generalize ((p1 &&& f1) ||| (p2 &&& f2)) = a at hmask ⊢
+    apply foOutputF_mux_bad _ _ _ _ _ _ _ hrej (fun _ => rfl) (fun _ => rfl)
+    intro hd
+    have heq := ((foDiff32_zero_iff _ _ 0 0).mp hd).2 i (Nat.zero_le _) hi
+    rw [foMap32_at _ _ _ _ hi, foMap32_at _ _ _ _ hi] at heq
+    show False
+    rcases hmask with rfl | rfl
+    · change (ssOk.getD i 0 &&& ((0 : UInt8) ^^^ 255)) ||| (ssRej.getD i 0 &&& ~~~((0 : UInt8) ^^^ 255)) =
+        (ssRej.getD i 0 &&& ~~~(0 : UInt8)) ||| (ssOk.getD i 0 &&& ~~~~~~(0 : UInt8)) at heq
+      rw [show ((0 : UInt8) ^^^ 255) = 255 from rfl, fo_mux_255, fo_not_0, fo_not_255,
+        u8_and_255, u8_and_0, u8_or_0] at heq
+      exact hne heq
+    · change (ssOk.getD i 0 &&& ((255 : UInt8) ^^^ 255)) ||| (ssRej.getD i 0 &&& ~~~((255 : UInt8) ^^^ 255)) =
+        (ssRej.getD i 0 &&& ~~~(255 : UInt8)) ||| (ssOk.getD i 0 &&& ~~~~~~(255 : UInt8)) at heq
+      rw [show ((255 : UInt8) ^^^ 255) = 0 from rfl, fo_mux_0, fo_not_255, fo_not_0,
+        u8_and_0, u8_and_255, UInt8.zero_or] at heq
+      exact hne heq.symm
+
+
 -- ############################################################################
 -- Decapsulation composition: kernel flags -> solve -> FO re-encryption check ->
 -- FO decision -> output (hashes abstract)
@@ -3379,18 +4164,19 @@ def decSelR (r1 r2 : Array UInt8) (m : UInt8) (K : Nat) : Array UInt8 :=
   Array.ofFn (n := K) fun i => (r1.getD i.1 0 &&& m) ||| (r2.getD i.1 0 &&& ~~~m)
 
 /-- Steps 2 and 4-8 of `decaps_core` with the hashes abstract. `Y`, `Yt` are `Y` and `Y^T`
-(`o × o`); `(A1, b1)`, `(A2, b2)` are the two `rows × K` linear systems that Steps 2-3 build
-from the returned kernel vectors (their construction is not modeled). `errOf x` stands for the
-`n × n` error `E' = U' V'^T` that SHAKE256(E, pk_hash, x) expands to, `ssOf x` for
-SHAKE256(SS, pk_hash, x, ct). The decision and output are the verified `foDecide` /
-`foOutput`, without faults. -/
-def gfDecapsTail (n : Nat) (K rows o t : UInt64) (C : Array UInt8) (Ms : Array (Array UInt8))
+(`o × o`, from Step 1, see `ctProjectY`); `A1`, `A2` are the two column-major systems
+`[A | b]` (column stride `mp = pad32(3n)`, `m = 3n` rows used, `K + 1` columns) that Steps 2-3
+build from the returned kernel vectors (their construction is not modeled), solved by
+`ct_solve_colmajor` as in Step 4. `errOf x` stands for the `n × n` error `E' = U' V'^T` that
+SHAKE256(E, pk_hash, x) expands to, `ssOf x` for SHAKE256(SS, pk_hash, x, ct). The decision and
+output are the verified `foDecide` / `foOutput`, without faults. -/
+def gfDecapsTail (n : Nat) (K mp m o t : UInt64) (C : Array UInt8) (Ms : Array (Array UInt8))
     (errOf ssOf : Array UInt8 → Array UInt8) (ssRej : Array UInt8)
-    (Y Yt A1 b1 A2 b2 : Array UInt8) (tok : UInt8) : Array UInt8 × Bool :=
+    (Y Yt A1 A2 : Array UInt8) (tok : UInt8) : Array UInt8 × Bool :=
   let hk1 := (gfCtRightNullspaceFixed Y o o t).2
   let hk2 := (gfCtRightNullspaceFixed Yt o o t).2
-  let s1 := gfCtSolveUnique A1 b1 rows K
-  let s2 := gfCtSolveUnique A2 b2 rows K
+  let s1 := gfCtSolveColmajor A1 mp m K
+  let s2 := gfCtSolveColmajor A2 mp m K
   let e1 := decEhat C Ms s1.1 K.toNat (n * n)
   let e2 := decEhat C Ms s2.1 K.toNat (n * n)
   let ca1 := decCheckA e1 (errOf s1.1) n
@@ -3411,15 +4197,13 @@ def DecEnc (n K : Nat) (C : Array UInt8) (Ms : Array (Array UInt8))
   ∀ i j, i < n → j < n → (C.getD (i * n + j) 0).toNat =
     decLin Ms x K (i * n + j) ^^^ ((errOf x).getD (i * n + j) 0).toNat
 
-/-- A kernel branch that yields the unique solution `r`: the nullspace flag and the solver flag
-are set, `r` solves the system, and every solution of length `K` is `r` (the byte bound `< 256` is
-the former canonicity premise and always holds). -/
-def DecBranch (Y : Array UInt8) (o t : UInt64) (A b : Array UInt8) (rows K : UInt64)
+/-- A kernel branch that determines `r`: the nullspace flag is set, the column-major system
+`A` (stride `mp`, `K + 1` columns) has full column rank, and `r` solves it. (The solver flag is
+then set by the completeness half of `gfCtSolveColmajor_correct`; it is not an assumption.) -/
+def DecBranch (Y : Array UInt8) (o t : UInt64) (A : Array UInt8) (mp K : UInt64)
     (r : Array UInt8) : Prop :=
-  (gfCtRightNullspaceFixed Y o o t).2 = 255 ∧ (gfCtSolveUnique A b rows K).2 = 255 ∧
-  (∀ i, i < rows.toNat → gjDot A r K.toNat i K.toNat = (b.getD i 0).toNat) ∧
-  (∀ x : Array UInt8, x.size = K.toNat → (∀ j, (x.getD j 0).toNat < 256) →
-    (∀ i, i < rows.toNat → gjDot A x K.toNat i K.toNat = (b.getD i 0).toNat) → x = r)
+  (gfCtRightNullspaceFixed Y o o t).2 = 255 ∧ CmFullRank A mp.toNat K.toNat ∧
+  ∀ i, i < mp.toNat → cmDot A r mp.toNat i K.toNat = (A.getD (K.toNat * mp.toNat + i) 0).toNat
 
 -- ============================================================================
 -- Composition lemmas
@@ -3580,16 +4364,42 @@ theorem decCheck_sound (n K : Nat) (C : Array UInt8) (Ms : Array (Array UInt8))
   rw [decEhat_getD _ _ _ _ _ _ (idx_lt i j n n hi hj)] at he
   rw [he, Nat.xor_comm (C.getD (i * n + j) 0).toNat, ← Nat.xor_assoc, Nat.xor_self, Nat.zero_xor]
 
-/-- **The solve returns the encapsulated `r`.** If the solver flag is set and every solution
-is `r`, `ct_solve_unique` returns `r` (from `gfCtSolveUnique_sound`). -/
-theorem decSolve_returns_r (A b : Array UInt8) (rows K : UInt64) (r : Array UInt8)
-    (hac : ∀ k, (A.getD k 0).toNat < 256) (hbc : ∀ k, (b.getD k 0).toNat < 256)
-    (hflag : (gfCtSolveUnique A b rows K).2 = 255)
-    (huniq : ∀ x : Array UInt8, x.size = K.toNat → (∀ j, (x.getD j 0).toNat < 256) →
-      (∀ i, i < rows.toNat → gjDot A x K.toNat i K.toNat = (b.getD i 0).toNat) → x = r) :
-    (gfCtSolveUnique A b rows K).1 = r := by
-  obtain ⟨h1, h2, _, h4⟩ := gfCtSolveUnique_sound A b rows K hac hbc
-  exact huniq _ h1 h2 (h4 hflag)
+/-- A full-column-rank system has at most one solution of length `k`. -/
+private theorem cm_unique (a x r : Array UInt8) (mp k : Nat) (hF : CmFullRank a mp k)
+    (hx : x.size = k) (hr : r.size = k)
+    (hxs : ∀ i, i < mp → cmDot a x mp i k = (a.getD (k * mp + i) 0).toNat)
+    (hrs : ∀ i, i < mp → cmDot a r mp i k = (a.getD (k * mp + i) 0).toNat) : x = r := by
+  have hG := (cm_full_iff a mp k).mpr hF
+  have hval : ∀ (w : Array UInt8),
+      (∀ i, i < mp → cmDot a w mp i k = (a.getD (k * mp + i) 0).toNat) →
+      ∀ i, i < mp → fsum k (fun j => cmE a mp i j * toF (w.getD j 0)) = cmE a mp i k := by
+    intro w hw i hi
+    exact cm_val_inj (by rw [cmDot_val, hw i hi]; rfl)
+  have h0 := hG (fun j => toF (x.getD j 0) - toF (r.getD j 0)) (fun i hi => by
+    rw [fsum_congr k _
+      (fun j => cmE a mp i j * toF (x.getD j 0) - cmE a mp i j * toF (r.getD j 0))
+      (fun j _ => by grind), fsum_sub, hval x hxs i hi, hval r hrs i hi]
+    grind)
+  apply fo_arr_ext _ _ (by rw [hx, hr])
+  intro j
+  by_cases hj : j < k
+  · have h1 := h0 j hj
+    have h2 : toF (x.getD j 0) = toF (r.getD j 0) := by grind
+    exact congrArg GF.v h2
+  · rw [fo_getD_ge _ _ (by omega), fo_getD_ge _ _ (by omega)]
+
+/-- **The solve returns the encapsulated `r`.** If the column-major system has full column
+rank and `r` (of length `K`) solves it, `ct_solve_colmajor` returns `(r, 0xFF)` (from both
+halves of `gfCtSolveColmajor_correct`). -/
+theorem decSolve_returns_r (A : Array UInt8) (mp m K : UInt64) (r : Array UInt8)
+    (hK : K.toNat ≤ 254) (hsz : (K.toNat + 1) * mp.toNat ≤ A.size) (hr : r.size = K.toNat)
+    (hF : CmFullRank A mp.toNat K.toNat)
+    (hrs : ∀ i, i < mp.toNat →
+      cmDot A r mp.toNat i K.toNat = (A.getD (K.toNat * mp.toNat + i) 0).toNat) :
+    gfCtSolveColmajor A mp m K = (r, 255) := by
+  obtain ⟨h1, _, h3, h4⟩ := gfCtSolveColmajor_correct A mp m K hK hsz
+  have hf : (gfCtSolveColmajor A mp m K).2 = 255 := h4.mpr ⟨hF, ⟨r, hr, hrs⟩⟩
+  exact Prod.ext (cm_unique A _ r mp.toNat K.toNat hF h1 hr (h3 hf) hrs) hf
 
 private theorem decSelR_255 (r1 r2 : Array UInt8) (K : Nat) (h : r1.size = K) :
     decSelR r1 r2 255 K = r1 := by
@@ -3609,45 +4419,61 @@ private theorem decSelR_0 (r1 r2 : Array UInt8) (K : Nat) (h : r2.size = K) :
   · rw [fo_getD_ofFn _ _ hp]; exact fo_mux_0 _ _
   · rw [fo_getD_ge _ _ (by simp; omega), fo_getD_ge _ _ (by omega)]
 
+/-- **`GF(2^8)` nullspace soundness.** For a row-major `rows × cols` input of size
+`rows * cols`, the `t` returned vectors have `cols` entries and lie in the right kernel; the flag
+is a mask, and `0xFF` implies that vector 0 has an entry equal to 1. -/
+theorem gfCtRightNullspaceFixed_sound (a : Array UInt8) (rows cols t : UInt64)
+    (hsz : a.size = rows.toNat * cols.toNat) :
+    (gfCtRightNullspaceFixed a rows cols t).1.size = t.toNat ∧
+    ((gfCtRightNullspaceFixed a rows cols t).2 = 0 ∨ (gfCtRightNullspaceFixed a rows cols t).2 = 255) ∧
+    (∀ s, s < t.toNat →
+      ((gfCtRightNullspaceFixed a rows cols t).1.getD s #[]).size = cols.toNat ∧
+      ∀ i, i < rows.toNat →
+        gjDot a ((gfCtRightNullspaceFixed a rows cols t).1.getD s #[]) cols.toNat i cols.toNat = 0) ∧
+    ((gfCtRightNullspaceFixed a rows cols t).2 = 255 →
+      ∃ j, j < cols.toNat ∧ ((gfCtRightNullspaceFixed a rows cols t).1.getD 0 #[]).getD j 0 = 1) := by
+  obtain ⟨h1, h2, h3, h4⟩ :=
+    gfCtRightNullspaceFixed_kernel a rows cols t hsz (fun k => (a.getD k 0).toNat_lt)
+  exact ⟨h1, h2, fun s hs => ⟨(h3 s hs).1, (h3 s hs).2.2⟩, h4⟩
+
 /-- **Decapsulation returns the encapsulated key.** Let `C` be an honest encapsulation of `r`
-(`C = Σ r_i M_i + E(r)` in `GF(2^8)`), with well-formed inputs from Steps 1-3.
-If the right-kernel branch yields the unique solution `r` (`DecBranch` for `Y, A1, b1`), or the
-left-kernel branch does (`DecBranch` for `Y^T, A2, b2`) and `r` is the only randomness that
-encapsulates to `C`, then the solve returns `r`, its FO check accepts, the FO decision accepts
-without a fault, and decapsulation returns `ssOf r`, the key that encapsulation output. Built
-from `gfCtRightNullspaceFixed_kernel`, `gfCtSolveUnique_sound`, `decCheck_accepts_honest`,
-`decCheck_sound` and `foDecide` / `foOutput` correctness. Completeness of the two
-Gauss–Jordan routines (that the flags are set) is an assumption here (`DecBranch`). -/
-theorem gfDecapsTail_returns_key (n : Nat) (K rows o t : UInt64) (C : Array UInt8)
+(`C = Σ r_i M_i + E(r)` in `GF(2^8)`, `r` of length `K ≤ 254`), with the two systems holding
+their `K + 1` columns. If the right-kernel branch determines `r` (`DecBranch` for `Y, A1`), or
+the left-kernel branch does (`DecBranch` for `Y^T, A2`) and `r` is the only randomness that
+encapsulates to `C`, then the solve returns `r` with its flag set, its FO check accepts, the FO
+decision accepts without a fault, and decapsulation returns `ssOf r`, the key that encapsulation
+output. Built from `gfCtRightNullspaceFixed_sound`, `gfCtSolveColmajor_correct` (soundness and
+completeness), `decCheck_accepts_honest`, `decCheck_sound` and `foDecide` / `foOutput`
+correctness. The nullspace flag of the branch is an assumption (`DecBranch`); the solver flag is
+not. -/
+theorem gfDecapsTail_returns_key (n : Nat) (K mp m o t : UInt64) (C : Array UInt8)
     (Ms : Array (Array UInt8)) (errOf ssOf : Array UInt8 → Array UInt8) (ssRej : Array UInt8)
-    (Y Yt A1 b1 A2 b2 r : Array UInt8)
-    (hY : Y.size = o.toNat * o.toNat) (hYc : ∀ k, (Y.getD k 0).toNat < 256)
-    (hYt : Yt.size = o.toNat * o.toNat) (hYtc : ∀ k, (Yt.getD k 0).toNat < 256)
-    (hA1 : ∀ k, (A1.getD k 0).toNat < 256) (hb1 : ∀ k, (b1.getD k 0).toNat < 256)
-    (hA2 : ∀ k, (A2.getD k 0).toNat < 256) (hb2 : ∀ k, (b2.getD k 0).toNat < 256)
+    (Y Yt A1 A2 r : Array UInt8) (hK : K.toNat ≤ 254)
+    (hA1 : (K.toNat + 1) * mp.toNat ≤ A1.size) (hA2 : (K.toNat + 1) * mp.toNat ≤ A2.size)
+    (hr : r.size = K.toNat)
+    (hY : Y.size = o.toNat * o.toNat) (hYt : Yt.size = o.toNat * o.toNat)
     (henc : DecEnc n K.toNat C Ms errOf r)
     (hss : (ssOf r).size = 32) (hrej : ssRej.size = 32)
-    (hbranch : DecBranch Y o t A1 b1 rows K r ∨
-      (DecBranch Yt o t A2 b2 rows K r ∧
-        ∀ x : Array UInt8, x.size = K.toNat → (∀ j, (x.getD j 0).toNat < 256) →
-          DecEnc n K.toNat C Ms errOf x → x = r)) :
-    gfDecapsTail n K rows o t C Ms errOf ssOf ssRej Y Yt A1 b1 A2 b2 0 = (ssOf r, false) := by
-  obtain ⟨s1sz, s1c, s1m, _⟩ := gfCtSolveUnique_sound A1 b1 rows K hA1 hb1
-  obtain ⟨s2sz, s2c, s2m, _⟩ := gfCtSolveUnique_sound A2 b2 rows K hA2 hb2
-  have hk1m := (gfCtRightNullspaceFixed_kernel Y o o t hY hYc).2.1
-  have hk2m := (gfCtRightNullspaceFixed_kernel Yt o o t hYt hYtc).2.1
+    (hbranch : DecBranch Y o t A1 mp K r ∨
+      (DecBranch Yt o t A2 mp K r ∧
+        ∀ x : Array UInt8, x.size = K.toNat → DecEnc n K.toNat C Ms errOf x → x = r)) :
+    gfDecapsTail n K mp m o t C Ms errOf ssOf ssRej Y Yt A1 A2 0 = (ssOf r, false) := by
+  obtain ⟨s1sz, s1m, _, _⟩ := gfCtSolveColmajor_correct A1 mp m K hK hA1
+  obtain ⟨s2sz, s2m, _, _⟩ := gfCtSolveColmajor_correct A2 mp m K hK hA2
+  have hk1m := (gfCtRightNullspaceFixed_sound Y o o t hY).2.1
+  have hk2m := (gfCtRightNullspaceFixed_sound Yt o o t hYt).2.1
   unfold gfDecapsTail
   dsimp only
   obtain ⟨cA1, cB1, hBA1, mA1, iff1⟩ :=
-    decChecks_spec (decEhat C Ms (gfCtSolveUnique A1 b1 rows K).1 K.toNat (n * n))
-      (errOf (gfCtSolveUnique A1 b1 rows K).1) n
+    decChecks_spec (decEhat C Ms (gfCtSolveColmajor A1 mp m K).1 K.toNat (n * n))
+      (errOf (gfCtSolveColmajor A1 mp m K).1) n
   obtain ⟨cA2, cB2, hBA2, mA2, iff2⟩ :=
-    decChecks_spec (decEhat C Ms (gfCtSolveUnique A2 b2 rows K).1 K.toNat (n * n))
-      (errOf (gfCtSolveUnique A2 b2 rows K).1) n
+    decChecks_spec (decEhat C Ms (gfCtSolveColmajor A2 mp m K).1 K.toNat (n * n))
+      (errOf (gfCtSolveColmajor A2 mp m K).1) n
   rw [cA1, cB1, cA2, cB2, hBA1, hBA2]
   -- the two solves, their checks and the kernel flags, as opaque values
-  generalize hS1 : gfCtSolveUnique A1 b1 rows K = S1 at *
-  generalize hS2 : gfCtSolveUnique A2 b2 rows K = S2 at *
+  generalize hS1 : gfCtSolveColmajor A1 mp m K = S1 at *
+  generalize hS2 : gfCtSolveColmajor A2 mp m K = S2 at *
   generalize hF1 : (decCheckA (decEhat C Ms S1.1 K.toNat (n * n)) (errOf S1.1) n).1 = F1 at *
   generalize hF2 : (decCheckA (decEhat C Ms S2.1 K.toNat (n * n)) (errOf S2.1) n).1 = F2 at *
   generalize hH1 : (gfCtRightNullspaceFixed Y o o t).2 = H1 at *
@@ -3659,20 +4485,20 @@ theorem gfDecapsTail_returns_key (n : Nat) (K rows o t : UInt64) (C : Array UInt
   rw [foDecide_honest _ _ _ _ _ hp1 hp2 mA1 mA2]
   dsimp only
   -- a branch accepts with the solution `r`
-  have hacc1 : ∀ (hb : DecBranch Y o t A1 b1 rows K r), S1.1 = r ∧ (H1 &&& S1.2) = 255 ∧ F1 = 255 := by
-    intro ⟨hh, hf, _, hu⟩
-    rw [hS1] at hf
-    have hr1 : S1.1 = r := by
-      have := decSolve_returns_r A1 b1 rows K r hA1 hb1 (by rw [hS1]; exact hf) hu
-      rwa [hS1] at this
+  have hacc1 : ∀ (hb : DecBranch Y o t A1 mp K r), S1.1 = r ∧ (H1 &&& S1.2) = 255 ∧ F1 = 255 := by
+    intro ⟨hh, hF, hrs⟩
+    have hS := decSolve_returns_r A1 mp m K r hK hA1 hr hF hrs
+    rw [hS1] at hS
+    have hr1 : S1.1 = r := by rw [hS]
+    have hf : S1.2 = 255 := by rw [hS]
     refine ⟨hr1, by rw [← hH1, hh, hf]; decide, ?_⟩
     rw [← hF1, hr1, (decCheck_accepts_honest n K.toNat C Ms errOf r henc).1]
-  have hacc2 : ∀ (hb : DecBranch Yt o t A2 b2 rows K r), S2.1 = r ∧ (H2 &&& S2.2) = 255 ∧ F2 = 255 := by
-    intro ⟨hh, hf, _, hu⟩
-    rw [hS2] at hf
-    have hr2 : S2.1 = r := by
-      have := decSolve_returns_r A2 b2 rows K r hA2 hb2 (by rw [hS2]; exact hf) hu
-      rwa [hS2] at this
+  have hacc2 : ∀ (hb : DecBranch Yt o t A2 mp K r), S2.1 = r ∧ (H2 &&& S2.2) = 255 ∧ F2 = 255 := by
+    intro ⟨hh, hF, hrs⟩
+    have hS := decSolve_returns_r A2 mp m K r hK hA2 hr hF hrs
+    rw [hS2] at hS
+    have hr2 : S2.1 = r := by rw [hS]
+    have hf : S2.2 = 255 := by rw [hS]
     refine ⟨hr2, by rw [← hH2, hh, hf]; decide, ?_⟩
     rw [← hF2, hr2, (decCheck_accepts_honest n K.toNat C Ms errOf r henc).1]
   -- the accept selector is 0xFF and the selected `r_hat` is `r`
@@ -3693,59 +4519,9 @@ theorem gfDecapsTail_returns_key (n : Nat) (K rows o t : UInt64) (C : Array UInt
         have hF : F1 = 255 := by
           rcases hp1 with h1 | h1 <;> rcases mA1 with h2 | h2 <;> rw [h1, h2] at h <;>
             first | exact h2 | exact absurd h (by decide)
-        apply huenc _ s1sz s1c
+        apply huenc _ s1sz
         apply decCheck_sound n K.toNat C Ms errOf S1.1
         rw [hF1, hF]
   rw [hsel.1, hsel.2, foOutput_honest 255 (ssOf r) ssRej (Or.inr rfl) hss hrej]
   rfl
-
--- ============================================================================
--- Side-condition-free forms (every byte is a field element)
--- ============================================================================
-/-- **`GF(2^8)` nullspace soundness.** For a row-major `rows × cols` input of size
-`rows * cols`, the `t` returned vectors have `cols` entries and lie in the right kernel; the flag
-is a mask, and `0xFF` implies that vector 0 has an entry equal to 1. -/
-theorem gfCtRightNullspaceFixed_sound (a : Array UInt8) (rows cols t : UInt64)
-    (hsz : a.size = rows.toNat * cols.toNat) :
-    (gfCtRightNullspaceFixed a rows cols t).1.size = t.toNat ∧
-    ((gfCtRightNullspaceFixed a rows cols t).2 = 0 ∨ (gfCtRightNullspaceFixed a rows cols t).2 = 255) ∧
-    (∀ s, s < t.toNat →
-      ((gfCtRightNullspaceFixed a rows cols t).1.getD s #[]).size = cols.toNat ∧
-      ∀ i, i < rows.toNat →
-        gjDot a ((gfCtRightNullspaceFixed a rows cols t).1.getD s #[]) cols.toNat i cols.toNat = 0) ∧
-    ((gfCtRightNullspaceFixed a rows cols t).2 = 255 →
-      ∃ j, j < cols.toNat ∧ ((gfCtRightNullspaceFixed a rows cols t).1.getD 0 #[]).getD j 0 = 1) := by
-  obtain ⟨h1, h2, h3, h4⟩ :=
-    gfCtRightNullspaceFixed_kernel a rows cols t hsz (fun k => (a.getD k 0).toNat_lt)
-  exact ⟨h1, h2, fun s hs => ⟨(h3 s hs).1, (h3 s hs).2.2⟩, h4⟩
-
-/-- **`GF(2^8)` solver soundness.** The returned `x` has `cols` entries, the flag is a mask, and
-flag `0xFF` implies `Σ_j a[i*cols+j] * x[j] = b[i]` in `GF(2^8)` for every row `i < rows`. -/
-theorem gfCtSolveUnique_correct (a b : Array UInt8) (rows cols : UInt64) :
-    (gfCtSolveUnique a b rows cols).1.size = cols.toNat ∧
-    ((gfCtSolveUnique a b rows cols).2 = 0 ∨ (gfCtSolveUnique a b rows cols).2 = 255) ∧
-    ((gfCtSolveUnique a b rows cols).2 = 255 → ∀ i, i < rows.toNat →
-      gjDot a (gfCtSolveUnique a b rows cols).1 cols.toNat i cols.toNat = (b.getD i 0).toNat) := by
-  obtain ⟨h1, -, h3, h4⟩ := gfCtSolveUnique_sound a b rows cols
-    (fun k => (a.getD k 0).toNat_lt) (fun k => (b.getD k 0).toNat_lt)
-  exact ⟨h1, h3, h4⟩
-
-/-- **`GF(2^8)` decapsulation returns the encapsulated key** (`gfDecapsTail_returns_key` with the
-byte bounds discharged): an honest `C = Σ r_i M_i + E(r)` and a kernel branch that yields the
-unique solution `r` give `(ssOf r, false)`. -/
-theorem gfDecapsTail_correct (n : Nat) (K rows o t : UInt64) (C : Array UInt8)
-    (Ms : Array (Array UInt8)) (errOf ssOf : Array UInt8 → Array UInt8) (ssRej : Array UInt8)
-    (Y Yt A1 b1 A2 b2 r : Array UInt8)
-    (hY : Y.size = o.toNat * o.toNat) (hYt : Yt.size = o.toNat * o.toNat)
-    (henc : DecEnc n K.toNat C Ms errOf r)
-    (hss : (ssOf r).size = 32) (hrej : ssRej.size = 32)
-    (hbranch : DecBranch Y o t A1 b1 rows K r ∨
-      (DecBranch Yt o t A2 b2 rows K r ∧
-        ∀ x : Array UInt8, x.size = K.toNat → DecEnc n K.toNat C Ms errOf x → x = r)) :
-    gfDecapsTail n K rows o t C Ms errOf ssOf ssRej Y Yt A1 b1 A2 b2 0 = (ssOf r, false) :=
-  gfDecapsTail_returns_key n K rows o t C Ms errOf ssOf ssRej Y Yt A1 b1 A2 b2 r
-    hY (fun k => (Y.getD k 0).toNat_lt) hYt (fun k => (Yt.getD k 0).toNat_lt)
-    (fun k => (A1.getD k 0).toNat_lt) (fun k => (b1.getD k 0).toNat_lt)
-    (fun k => (A2.getD k 0).toNat_lt) (fun k => (b2.getD k 0).toNat_lt)
-    henc hss hrej (hbranch.imp id (fun h => ⟨h.1, fun x hx _ he => h.2 x hx he⟩))
 "#);

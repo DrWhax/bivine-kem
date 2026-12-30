@@ -1,462 +1,47 @@
-//! Exhaustive Rust <-> Lean (via `inlean`) bit-exact differential equivalence suite.
+//! Rust <-> Lean (via `inlean`) differential equivalence suite.
 //!
-//! Every `*_verified` function called below is compiled directly from Lean 4 by `inlean::lean!`
-//! AFTER the Lean 4.36.0 kernel proves its correctness theorem during `cargo build`.
-//! These tests exhaustively confirm bit-exact identity against the production `bivine-kem` crate.
+//! Every `*_verified` function is compiled from a Lean 4 model by `inlean::lean!` after the
+//! Lean kernel has checked its theorems during `cargo build`. Each test below runs a model and
+//! the `bivine-kem` function it models on the same inputs and requires bit-exact agreement.
+//! Inputs are exhaustive over all bytes / byte pairs where that is cheap, randomized otherwise,
+//! and real decapsulation data: keys, ciphertexts, the Step-1 projection, both kernels, both
+//! column-major systems, the FO decision and the whole of `decaps_core`.
+//!
+//! `bivine-kem` keeps a few of the modelled gadgets private (`masked::isw_mul3_ref`,
+//! `masked::isw_inv_and_nz3`, `masked::sec_mux3_32`, the keyed poison). For those the test
+//! builds a mirror of the Rust code from the public field operations and the public
+//! `baremetal` gadgets, and compares the model with the mirror.
 
 use bivine_inlean::{
-    a2b_3share_add5_verified, barrett_u16_verified, barrett_u32_verified,
-    barrett_u64_fold_verified, ct_decaps_fo_finalize_verified,
-    ct_decaps_masked3_select_ss_verified, ct_dot_slice_verified, ct_eq_slice_verified,
-    ct_nonzero_mask_verified, ct_project_y_verified, ct_right_nullspace_fixed_verified,
-    ct_row_elim_step_verified, ct_select_slice_verified, ct_select_verified,
-    ct_solve_unique_verified, fo_ct_select_byte_verified, fo_decide_verified, fo_output_verified,
-    fold16_mod250_verified, fold16_mod251_verified, fp_add_verified, fp_inv_verified,
-    fp_mul_verified, fp_sub_verified, independent_selector_fault_check_verified,
-    isw_dummy_blend_verified, isw_mul3_verified, isw_mul_verified, isw_refresh3_verified,
-    isw_refresh_verified, isw_rref_row_update_verified, keyed_poison3_verified,
-    onehot_pivot_update_verified, params_validate_verified, sec_and3_u64_verified,
+    ct_decaps_masked3_select_ss_verified, ct_eq_slice_verified, ct_nonzero_mask_verified,
+    ct_project_y_verified, ct_select_slice_verified, ct_select_verified, ct_zero_mask_verified,
+    fo_decide_verified, fo_output_verified, gf_add_verified, gf_clmul8_verified,
+    gf_ct_right_nullspace_fixed_verified, gf_ct_solve_colmajor_verified,
+    gf_ct_solve_unique_verified, gf_dot_slice_verified, gf_inv_verified,
+    gf_isw_inv_and_nz3_verified, gf_isw_mul3_verified, gf_isw_refresh3_verified, gf_mul_verified,
+    gf_nonzero_from_u64_verified, gf_reduce15_verified, gf_row_elim_verified, gf_xtime_verified,
+    keyed_poison3_verified, params_validate_verified, sec_and3_u64_verified,
 };
-use bivine_kem::decaps_core::{CoreFaults, FoDecision, fo_decide, fo_output};
-use bivine_kem::field::{Fp, ct_eq_bytes, ct_select_32_mask};
-use bivine_kem::kem::{
-    SecretKey, decaps, encaps_deterministic, expand_public_blocks, keygen_deterministic,
+use bivine_kem::baremetal::{isw_refresh3_fp_nostd, sec_and3_u64_nostd};
+use bivine_kem::decaps_core::{
+    self, CoreFaults, FoDecision, SkView, StreamPasses, ct_solve_colmajor, ct_solve_unique,
+    fo_decide, fo_output, pad32, solve_scratch_fp_len, solve_scratch_u8_len,
+    solve_unique_scratch_fp_len, system_stride,
 };
+use bivine_kem::domain;
+use bivine_kem::field::{
+    Fp, clmul8, ct_eq_bytes, ct_nonzero_fp_from_u64, ct_select_32_mask, reduce15,
+};
+use bivine_kem::kem::{SecretKey, decaps, encaps_deterministic, expand_public_blocks, keygen_deterministic};
 use bivine_kem::linalg::Matrix;
-use bivine_kem::params::{ENCAPS_SEED_BYTES, KEYGEN_SEED_BYTES, Params};
-use bivine_kem::simd::{ct_row_elim, dot_fp};
-
-#[test]
-fn test_exhaustive_f251_add_sub_mul_equivalence() {
-    for a in 0u8..251 {
-        let fa = Fp::new_checked(a);
-        for b in 0u8..251 {
-            let fb = Fp::new_checked(b);
-            assert_eq!(fp_add_verified(a, b), (fa + fb).value());
-            assert_eq!(fp_sub_verified(a, b), (fa - fb).value());
-            assert_eq!(fp_mul_verified(a, b), (fa * fb).value());
-        }
-    }
-}
-
-#[test]
-fn test_exhaustive_barrett_u16_and_u32_equivalence() {
-    // Exhaustive over ALL 65,536 u16 values
-    for x in 0u16..=u16::MAX {
-        assert_eq!(
-            barrett_u16_verified(x),
-            Fp::from_u32(x as u32).value(),
-            "u16 Barrett mismatch at {x}"
-        );
-    }
-
-    // Boundary, multiple-of-251, and PRNG u32 sweep (250,000+ values including u32::MAX)
-    for x in 0u32..=100_000 {
-        assert_eq!(barrett_u32_verified(x), Fp::from_u32(x).value());
-    }
-    for x in (u32::MAX - 100_000)..=u32::MAX {
-        assert_eq!(barrett_u32_verified(x), Fp::from_u32(x).value());
-    }
-    let mut rng = 0x9E37_79B9_7F4A_7C15u64;
-    for _ in 0..100_000 {
-        rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1);
-        let x = (rng >> 32) as u32;
-        assert_eq!(barrett_u32_verified(x), Fp::from_u32(x).value());
-    }
-}
-
-#[test]
-fn test_exhaustive_fermat_inv_and_ct_select_equivalence() {
-    for a in 0u8..251 {
-        let fa = Fp::new_checked(a);
-        assert_eq!(fp_inv_verified(a), fa.inv().value());
-        for b in 0u8..251 {
-            let fb = Fp::new_checked(b);
-            assert_eq!(ct_select_verified(a, b, 0xFF), Fp::ct_select(fa, fb, 0xFF).value());
-            assert_eq!(ct_select_verified(a, b, 0x00), Fp::ct_select(fa, fb, 0x00).value());
-        }
-    }
-}
-
-#[test]
-fn test_isw_mul_verified_and_params_validate_equivalence() {
-    let mut rng = 0xD1B5_4A32_D192_ED03u64;
-    let mut next_fp = || -> u8 {
-        rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-        ((rng >> 32) % 251) as u8
-    };
-    for _ in 0..50_000 {
-        let a0 = next_fp();
-        let a1 = next_fp();
-        let b0 = next_fp();
-        let b1 = next_fp();
-        let rho = next_fp();
-        let r = next_fp();
-        let (c0, c1) = isw_mul_verified(a0, a1, b0, b1, rho, r);
-        let lhs = Fp::new_checked(c0) + Fp::new_checked(c1);
-        let rhs = (Fp::new_checked(a0) + Fp::new_checked(a1))
-            * (Fp::new_checked(b0) + Fp::new_checked(b1));
-        assert_eq!(lhs, rhs);
-    }
-
-    for p in [Params::TOY, Params::BIVINE_128, Params::BIVINE_192, Params::BIVINE_256] {
-        assert_eq!(
-            params_validate_verified(p.o as u64, p.n as u64, p.k as u64, p.r_e as u64),
-            p.validate()
-        );
-    }
-    // Verify boundary o - r_e in {1, 2, 3} matches Params::validate() exactly
-    for r_e in [7usize, 8, 9] {
-        let p = Params { name: "edge", id: 99, o: 10, n: 30, k: 20, r_e };
-        assert_eq!(
-            params_validate_verified(p.o as u64, p.n as u64, p.k as u64, p.r_e as u64),
-            p.validate()
-        );
-    }
-    assert!(!params_validate_verified(10, 30, 20, 8));
-    assert!(!params_validate_verified(10, 30, 20, 9));
-    assert!(params_validate_verified(10, 30, 20, 7));
-}
-
-#[test]
-fn test_extended_inlean_primitives_equivalence() {
-    // 1. Exhaustive ct_nonzero_mask over ALL 251 canonical F_251 values
-    for a in 0u8..251 {
-        assert_eq!(
-            ct_nonzero_mask_verified(a),
-            Fp::new_checked(a).ct_is_nonzero_mask()
-        );
-    }
-
-    // 2. Full-u64 Barrett fold across edge cases + 100,000 random u64s
-    for x in [
-        0u64,
-        1,
-        250,
-        251,
-        252,
-        (1u64 << 32) - 1,
-        1u64 << 32,
-        (1u64 << 56) - 1,
-        u64::MAX - 251,
-        u64::MAX - 1,
-        u64::MAX,
-    ] {
-        assert_eq!(barrett_u64_fold_verified(x), Fp::from_u64(x).value());
-    }
-    let mut rng = 0x517C_C1B7_2722_0A95u64;
-    for _ in 0..100_000 {
-        rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-        assert_eq!(barrett_u64_fold_verified(rng), Fp::from_u64(rng).value());
-    }
-
-    // 3. Exhaustive dual-complementary fo_ct_select_byte
-    for a in 0u8..=255 {
-        for b in [0u8, 1, 127, 250, 255] {
-            assert_eq!(fo_ct_select_byte_verified(a, b, 0xFF), (a, a));
-            assert_eq!(fo_ct_select_byte_verified(a, b, 0x00), (b, b));
-            let (s_a, s_b) = fo_ct_select_byte_verified(a, b, 0xA5);
-            assert_eq!(s_a, s_b);
-        }
-    }
-
-    // 4. 50,000 random tests of isw_refresh + isw_rref_row_update against exact F_251 algebra
-    let mut next_fp = || -> u8 {
-        rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1);
-        ((rng >> 32) % 251) as u8
-    };
-    for _ in 0..50_000 {
-        let s0 = next_fp();
-        let s1 = next_fp();
-        let rho = next_fp();
-        let (ns0, ns1) = isw_refresh_verified(s0, s1, rho);
-        assert_eq!(
-            Fp::new_checked(ns0) + Fp::new_checked(ns1),
-            Fp::new_checked(s0) + Fp::new_checked(s1)
-        );
-
-        let r0 = next_fp();
-        let r1 = next_fp();
-        let f0 = next_fp();
-        let f1 = next_fp();
-        let p0 = next_fp();
-        let p1 = next_fp();
-        let r = next_fp();
-        let (out0, out1) = isw_rref_row_update_verified(r0, r1, f0, f1, p0, p1, rho, r);
-        let lhs = Fp::new_checked(out0) + Fp::new_checked(out1);
-        let rhs = (Fp::new_checked(r0) + Fp::new_checked(r1))
-            - (Fp::new_checked(f0) + Fp::new_checked(f1))
-                * (Fp::new_checked(p0) + Fp::new_checked(p1));
-        assert_eq!(lhs, rhs);
-    }
-
-    // 5. Matrix/RREF row-elimination step equivalence against SIMD `bivine_kem::simd::ct_row_elim`
-    let mut dst_vec = vec![Fp::ZERO; 64];
-    let mut piv_vec = vec![Fp::ZERO; 64];
-    for _ in 0..200 {
-        let factor = next_fp();
-        for i in 0..64 {
-            dst_vec[i] = Fp::new_checked(next_fp());
-            piv_vec[i] = Fp::new_checked(next_fp());
-        }
-        let expected: Vec<u8> = dst_vec
-            .iter()
-            .zip(&piv_vec)
-            .map(|(d, p)| ct_row_elim_step_verified(d.value(), factor, p.value()))
-            .collect();
-        ct_row_elim(&mut dst_vec, Fp::new_checked(factor), &piv_vec);
-        for i in 0..64 {
-            assert_eq!(dst_vec[i].value(), expected[i]);
-        }
-    }
-
-    // 6. Exhaustive onehot_pivot_update_verified
-    for piv in [0u8, 1, 42, 250] {
-        for cand in 0u8..251 {
-            assert_eq!(onehot_pivot_update_verified(0xFF, piv, cand), (0xFF, piv));
-            if cand == 0 {
-                assert_eq!(onehot_pivot_update_verified(0x00, piv, cand), (0x00, piv));
-            } else {
-                assert_eq!(onehot_pivot_update_verified(0x00, piv, cand), (0xFF, cand));
-            }
-        }
-    }
-
-    // 7. 50,000 random tests of Step-6B `isw_dummy_blend_verified`
-    for _ in 0..50_000 {
-        let hk0 = next_fp();
-        let hk1 = next_fp();
-        let ap0 = next_fp();
-        let ap1 = next_fp();
-        let d = next_fp();
-        let m = next_fp();
-        let (s0, s1) = isw_dummy_blend_verified(hk0, hk1, ap0, ap1, d, m);
-        let lhs = Fp::new_checked(s0) + Fp::new_checked(s1);
-        let hk = Fp::new_checked(hk0) + Fp::new_checked(hk1);
-        let ap = Fp::new_checked(ap0) + Fp::new_checked(ap1);
-        let rhs = hk * ap + (Fp::ONE - hk) * Fp::new_checked(d);
-        assert_eq!(lhs, rhs);
-    }
-}
-
-#[test]
-fn test_eal6_3share_inlean_primitives_equivalence() {
-    let mut rng = 0xA5A5_5A5A_CAFE_BABEu64;
-    let mut next_u64 = || -> u64 {
-        rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-        rng
-    };
-    let mut next_fp = || -> u8 { ((next_u64() >> 32) % 251) as u8 };
-
-    // 1. 50,000 random tests of 3-share Barthe refresh, 3-share ISW mul, and 2-step +5 A2B
-    for _ in 0..50_000 {
-        let a0 = next_fp();
-        let a1 = next_fp();
-        let a2 = next_fp();
-        let b0 = next_fp();
-        let b1 = next_fp();
-        let b2 = next_fp();
-        let r01 = next_fp();
-        let r02 = next_fp();
-        let r12 = next_fp();
-
-        let (y0, (y1, y2)) = isw_refresh3_verified(a0, a1, a2, r01, r02, r12);
-        let sum_a = Fp::new_checked(a0) + Fp::new_checked(a1) + Fp::new_checked(a2);
-        let sum_b = Fp::new_checked(b0) + Fp::new_checked(b1) + Fp::new_checked(b2);
-        assert_eq!(Fp::new_checked(y0) + Fp::new_checked(y1) + Fp::new_checked(y2), sum_a);
-
-        let (c0, (c1, c2)) = isw_mul3_verified(a0, a1, a2, b0, b1, b2, r01, r02, r12);
-        assert_eq!(Fp::new_checked(c0) + Fp::new_checked(c1) + Fp::new_checked(c2), sum_a * sum_b);
-
-        assert_eq!(a2b_3share_add5_verified(a0, a1, a2), sum_a.value());
-    }
-
-    // 2. 50,000 random tests of 3-share ISW Boolean AND on u64
-    for _ in 0..50_000 {
-        let a0 = next_u64();
-        let a1 = next_u64();
-        let a2 = next_u64();
-        let b0 = next_u64();
-        let b1 = next_u64();
-        let b2 = next_u64();
-        let r01 = next_u64();
-        let r02 = next_u64();
-        let r12 = next_u64();
-        let (c0, (c1, c2)) = sec_and3_u64_verified(a0, a1, a2, b0, b1, b2, r01, r02, r12);
-        assert_eq!(c0 ^ c1 ^ c2, (a0 ^ a1 ^ a2) & (b0 ^ b1 ^ b2));
-    }
-}
-
-#[test]
-fn test_whole_function_decaps_refinement_equivalence() {
-    let mut rng = 0x1234_5678_9ABC_DEF0u64;
-    let next_u64 = |st: &mut u64| -> u64 {
-        *st = st.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-        *st
-    };
-    let next_fp = |st: &mut u64| -> u8 { ((next_u64(st) >> 32) % 251) as u8 };
-
-    // 1. Cortex-M3 32-bit fold16 reductions (mod 251 & mod 250) across edge cases + 100k random u32s
-    for x in [0u32, 1, 249, 250, 251, 65535, 65536, 1_000_000, u32::MAX - 1, u32::MAX] {
-        assert_eq!(fold16_mod251_verified(x), (x % 251) as u8);
-        assert_eq!(fold16_mod251_verified(x), Fp::from_u32(x).value());
-        assert_eq!(fold16_mod250_verified(x), x % 250);
-    }
-    for _ in 0..100_000 {
-        let x = (next_u64(&mut rng) >> 32) as u32;
-        assert_eq!(fold16_mod251_verified(x), Fp::from_u32(x).value());
-        assert_eq!(fold16_mod250_verified(x), x % 250);
-    }
-
-    // 2. Independent accept/reject fault-checked selectors & 3-share keyed poison
-    for &p1 in &[0u8, 0xFF] {
-        for &p2 in &[0u8, 0xFF] {
-            for &f1 in &[0u8, 0xFF] {
-                for &f2 in &[0u8, 0xFF] {
-                    let (any_ok, (nany, fm)) =
-                        independent_selector_fault_check_verified(p1, p1, p2, p2, f1, f1, f2, f2);
-                    assert_eq!(fm, 0);
-                    assert_eq!(any_ok, (p1 & f1) | (p2 & f2));
-                    assert_eq!(nany, !any_ok);
-                    // Injecting any single bit flip in a duplicated copy must flag fault_mask = 0xFF
-                    let (_, (_, fm_f)) = independent_selector_fault_check_verified(
-                        p1, p1 ^ 1, p2, p2, f1, f1, f2, f2,
-                    );
-                    assert_eq!(fm_f, 0xFF);
-                }
-            }
-        }
-    }
-    for _ in 0..10_000 {
-        let (d0, d1, d2) = (next_u64(&mut rng), next_u64(&mut rng), next_u64(&mut rng));
-        let (k0, k1, k2) = (next_u64(&mut rng), next_u64(&mut rng), next_u64(&mut rng));
-        let (p0, (p1, p2)) = keyed_poison3_verified(d0, d1, d2, k0, k1, k2);
-        assert_eq!(p0 ^ p1 ^ p2, (d0 ^ d1 ^ d2) ^ (k0 ^ k1 ^ k2));
-    }
-
-    // 3. Whole-slice F_251 dot product vs SIMD `bivine_kem::simd::dot_fp`
-    for &len in &[0usize, 1, 7, 16, 62, 124, 186] {
-        let a_bytes: Vec<u8> = (0..len).map(|_| next_fp(&mut rng)).collect();
-        let b_bytes: Vec<u8> = (0..len).map(|_| next_fp(&mut rng)).collect();
-        let a_fp: Vec<Fp> = a_bytes.iter().map(|&x| Fp::new_checked(x)).collect();
-        let b_fp: Vec<Fp> = b_bytes.iter().map(|&x| Fp::new_checked(x)).collect();
-        assert_eq!(ct_dot_slice_verified(&a_bytes, &b_bytes), dot_fp(&a_fp, &b_fp).value());
-    }
-
-    // 4. Whole-slice CT equality & CT select vs `ct_eq_bytes` & `ct_select_32_mask`
-    let mut ss_ok = [0u8; 32];
-    let mut ss_rej = [0u8; 32];
-    for i in 0..32 {
-        ss_ok[i] = (next_u64(&mut rng) & 0xFF) as u8;
-        ss_rej[i] = (next_u64(&mut rng) & 0xFF) as u8;
-    }
-    assert_eq!(ct_eq_slice_verified(ss_ok, ss_ok) == 0xFF, ct_eq_bytes(&ss_ok, &ss_ok));
-    let mut ss_mut = ss_ok;
-    ss_mut[17] ^= 1;
-    assert_eq!(ct_eq_slice_verified(ss_ok, ss_mut) == 0xFF, ct_eq_bytes(&ss_ok, &ss_mut));
-    assert_eq!(
-        ct_select_slice_verified(ss_ok, ss_rej, 0xFF),
-        ct_select_32_mask(&ss_ok, &ss_rej, 0xFF).to_vec()
-    );
-    assert_eq!(
-        ct_select_slice_verified(ss_ok, ss_rej, 0x00),
-        ct_select_32_mask(&ss_ok, &ss_rej, 0x00).to_vec()
-    );
-
-    // 5. Whole-function Step 2 of KEM.Decaps (`Y = O_L^T C O_R`) on REAL `BiVine-Toy` & `BiVine-KEM-128`!
-    for params in [Params::TOY, Params::BIVINE_128] {
-        let seed = [0xA5u8; KEYGEN_SEED_BYTES];
-        let m = [0x5Au8; ENCAPS_SEED_BYTES];
-        let (pk, sk) = keygen_deterministic(params, &seed);
-        let (ct, ss_enc) = encaps_deterministic(&pk, &m);
-        let ss_dec = decaps(&sk, &ct);
-        assert_eq!(ss_enc.as_bytes(), ss_dec.as_bytes());
-
-        // Raw canonical S_L^T (o x v), C (n x n), S_R (v x o). The key matrices come from
-        // `sk_parts` (not the `SecretKey` wire format, which need not contain them).
-        let (_, s_l, s_r, _, _) = sk_parts(&sk);
-        let o = params.o;
-        let v = params.v();
-        let n = params.n;
-        let sr_raw: Vec<u8> = (0..v * o).map(|idx| s_r.get(idx / o, idx % o).value()).collect();
-        let mut sl_t = vec![0u8; o * v];
-        for r in 0..v {
-            for c in 0..o {
-                sl_t[c * v + r] = s_l.get(r, c).value();
-            }
-        }
-        let ct_bytes = ct.to_bytes();
-        let y_lean = ct_project_y_verified(&sl_t, &ct_bytes, &sr_raw, o as u64, v as u64);
-        assert_eq!(y_lean.len(), o * o);
-
-        // Compare bit-for-bit against independent direct O_L^T C O_R over Fp
-        let mut tmp = vec![Fp::ZERO; o * n];
-        for i in 0..o {
-            for j in 0..n {
-                let mut acc = Fp::new_checked(ct_bytes[(v + i) * n + j]);
-                for p in 0..v {
-                    acc += Fp::new_checked(sl_t[i * v + p]) * Fp::new_checked(ct_bytes[p * n + j]);
-                }
-                tmp[i * n + j] = acc;
-            }
-        }
-        let mut y_ref = vec![0u8; o * o];
-        for i in 0..o {
-            for col in 0..o {
-                let mut acc = tmp[i * n + v + col];
-                for j in 0..v {
-                    acc += tmp[i * n + j] * Fp::new_checked(sr_raw[j * o + col]);
-                }
-                y_ref[i * o + col] = acc.value();
-            }
-        }
-        assert_eq!(y_lean, y_ref, "ct_project_y_verified diverged on {}!", params.name);
-    }
-
-    // 6. Whole-function FO finalization + fault resistance on full ciphertext-size buffers
-    let e1: Vec<u8> = (0..900).map(|_| next_fp(&mut rng)).collect();
-    let mut e_bad = e1.clone();
-    e_bad[450] = (e_bad[450] + 1) % 251;
-    assert_eq!(
-        ct_decaps_fo_finalize_verified(&e1, &e1, &e_bad, &e1, ss_ok, ss_rej, 0xFF, 0xFF, 0x00, 0x00),
-        (0x00, ss_ok.to_vec())
-    );
-    assert_eq!(
-        ct_decaps_fo_finalize_verified(&e_bad, &e1, &e_bad, &e1, ss_ok, ss_rej, 0xFF, 0xFF, 0xFF, 0xFF),
-        (0x00, ss_rej.to_vec())
-    );
-    // Single-bit fault in duplicated precondition MUST flag 0xFF and NEVER release ss_ok
-    assert_eq!(
-        ct_decaps_fo_finalize_verified(&e1, &e1, &e1, &e1, ss_ok, ss_rej, 0xFF, 0xFE, 0xFF, 0xFF),
-        (0xFF, ss_rej.to_vec())
-    );
-
-    // 7. Whole-slice 3-share Boolean-masked `SecMux` shared-secret selection
-    for &mask in &[0x00u8, 0xFFu8] {
-        let (m0, m1) = ((next_u64(&mut rng) & 0xFF) as u8, (next_u64(&mut rng) & 0xFF) as u8);
-        let m2 = mask ^ m0 ^ m1;
-        let ok0: Vec<u8> = (0..32).map(|_| (next_u64(&mut rng) & 0xFF) as u8).collect();
-        let ok1: Vec<u8> = (0..32).map(|_| (next_u64(&mut rng) & 0xFF) as u8).collect();
-        let ok2: Vec<u8> = (0..32).map(|i| ss_ok[i] ^ ok0[i] ^ ok1[i]).collect();
-        let rej0: Vec<u8> = (0..32).map(|_| (next_u64(&mut rng) & 0xFF) as u8).collect();
-        let rej1: Vec<u8> = (0..32).map(|_| (next_u64(&mut rng) & 0xFF) as u8).collect();
-        let rej2: Vec<u8> = (0..32).map(|i| ss_rej[i] ^ rej0[i] ^ rej1[i]).collect();
-        let r01: Vec<u8> = (0..32).map(|_| (next_u64(&mut rng) & 0xFF) as u8).collect();
-        let r02: Vec<u8> = (0..32).map(|_| (next_u64(&mut rng) & 0xFF) as u8).collect();
-        let r12: Vec<u8> = (0..32).map(|_| (next_u64(&mut rng) & 0xFF) as u8).collect();
-        let got = ct_decaps_masked3_select_ss_verified(
-            &ok0, &ok1, &ok2, &rej0, &rej1, &rej2, m0, m1, m2, &r01, &r02, &r12,
-        );
-        let expected = if mask == 0xFF { ss_ok.to_vec() } else { ss_rej.to_vec() };
-        assert_eq!(got, expected);
-    }
-}
+use bivine_kem::params::{ENCAPS_SEED_BYTES, KEYGEN_SEED_BYTES, Params, REJ_SEED_BYTES};
+use bivine_kem::simd::{axpy, ct_row_elim, dot_fp};
 
 // ============================================================================
-// Whole-function constant-time Gauss–Jordan refinement (`gauss_jordan_refinement.rs`)
+// Helpers
 // ============================================================================
 
-/// SplitMix64 PRNG for reproducible matrix generation.
+/// SplitMix64 PRNG for reproducible inputs.
 struct Rng(u64);
 
 impl Rng {
@@ -470,50 +55,331 @@ impl Rng {
     fn below(&mut self, bound: usize) -> usize {
         (self.next_u64() % bound as u64) as usize
     }
-    fn fp(&mut self) -> u8 {
-        (self.next_u64() % 251) as u8
+    fn byte(&mut self) -> u8 {
+        self.next_u64() as u8
     }
-    fn fp_nonzero(&mut self) -> u8 {
-        1 + (self.next_u64() % 250) as u8
+    fn nonzero(&mut self) -> u8 {
+        1 + (self.next_u64() % 255) as u8
+    }
+    fn bytes(&mut self, n: usize) -> Vec<u8> {
+        (0..n).map(|_| self.byte()).collect()
     }
 }
 
-/// Row-major `rows x cols` product `L * R` over F_251 (rank <= inner).
-fn fp_mat_mul(l: &[u8], r: &[u8], rows: usize, inner: usize, cols: usize) -> Vec<u8> {
+fn f(x: u8) -> Fp {
+    Fp::new(x)
+}
+
+fn fp_vec(v: &[u8]) -> Vec<Fp> {
+    v.iter().map(|&x| Fp::new(x)).collect()
+}
+
+fn fp_bytes(v: &[Fp]) -> Vec<u8> {
+    v.iter().map(|x| x.value()).collect()
+}
+
+// ============================================================================
+// Field kernels (`gf256.rs`, `lib.rs`): exhaustive
+// ============================================================================
+
+#[test]
+fn test_field_kernels_exhaustive() {
+    for a in 0..=255u8 {
+        let fa = f(a);
+        assert_eq!(gf_xtime_verified(a), (fa * f(2)).value(), "xtime({a:#04x})");
+        assert_eq!(gf_inv_verified(a), fa.inv().value(), "inv({a:#04x})");
+        assert_eq!(ct_zero_mask_verified(a), fa.ct_is_zero_mask(), "zero mask({a:#04x})");
+        assert_eq!(ct_nonzero_mask_verified(a), fa.ct_is_nonzero_mask(), "nonzero mask({a:#04x})");
+        for b in 0..=255u8 {
+            let fb = f(b);
+            assert_eq!(gf_clmul8_verified(a, b), clmul8(a, b), "clmul8({a:#04x}, {b:#04x})");
+            assert_eq!(gf_mul_verified(a, b), (fa * fb).value(), "{a:#04x} * {b:#04x}");
+            assert_eq!(gf_add_verified(a, b), (fa + fb).value());
+            assert_eq!(gf_add_verified(a, b), (fa - fb).value());
+            for mask in 0..=255u8 {
+                assert_eq!(ct_select_verified(a, b, mask), Fp::ct_select(fa, fb, mask).value());
+            }
+        }
+    }
+    for x in 0..=u16::MAX {
+        assert_eq!(gf_reduce15_verified(x), reduce15(x), "reduce15({x:#06x})");
+    }
+}
+
+#[test]
+fn test_nonzero_sampler() {
+    let mut rng = Rng(0x7361_6d70_6c65_7231);
+    let mut inputs = vec![0u64, 1, 254, 255, 256, 509, 510, 511, 65535, 65536, u64::MAX, u64::MAX - 1];
+    inputs.extend((0..8).map(|i| 0xFFu64 << (8 * i)));
+    inputs.extend((0..8).map(|i| 0xFEu64 << (8 * i)));
+    inputs.extend((1..=8).map(|n| u64::MAX >> (64 - 8 * n)));
+    inputs.extend((0..300_000).map(|_| rng.next_u64()));
+    for x in inputs {
+        assert_eq!(
+            gf_nonzero_from_u64_verified(x),
+            ct_nonzero_fp_from_u64(x).value(),
+            "ct_nonzero_fp_from_u64({x:#x})"
+        );
+    }
+}
+
+#[test]
+fn test_row_elim_and_dot_slices() {
+    let mut rng = Rng(0x726f_7765_6c69_6d31);
+    for _ in 0..6000 {
+        let len = rng.below(200);
+        let (dst, piv, b) = (rng.bytes(len), rng.bytes(len), rng.bytes(len));
+        let c = rng.byte();
+        let lean = gf_row_elim_verified(&dst, c, &piv);
+        let mut d1 = fp_vec(&dst);
+        ct_row_elim(&mut d1, f(c), &fp_vec(&piv));
+        let mut d2 = fp_vec(&dst);
+        axpy(&mut d2, f(c), &fp_vec(&piv));
+        assert_eq!(lean, fp_bytes(&d1), "ct_row_elim (len {len})");
+        assert_eq!(lean, fp_bytes(&d2), "axpy (len {len})");
+        assert_eq!(
+            gf_dot_slice_verified(&dst, &b),
+            dot_fp(&fp_vec(&dst), &fp_vec(&b)).value(),
+            "dot_fp (len {len})"
+        );
+    }
+}
+
+// ============================================================================
+// Masking gadgets (`gf256.rs`, `lib.rs`, `decaps_refinement.rs`)
+// ============================================================================
+
+/// The ISW share computation of `masked::isw_mul3_ref` on `a` and an already refreshed `b`.
+fn isw_core3(a: [Fp; 3], b: [Fp; 3], r01: Fp, r02: Fp, r12: Fp) -> [Fp; 3] {
+    let z01 = r01 + a[0] * b[1] + a[1] * b[0];
+    let z02 = r02 + a[0] * b[2] + a[2] * b[0];
+    let z12 = r12 + a[1] * b[2] + a[2] * b[1];
+    [a[0] * b[0] + r01 + r02, a[1] * b[1] + z01 + r12, a[2] * b[2] + z02 + z12]
+}
+
+/// Mirror of `masked::isw_mul3_ref`: refresh `b` with the first three mask draws, then the ISW
+/// product with the next three.
+fn isw_mul3_mirror(a: [Fp; 3], b: [Fp; 3], r: &[u8]) -> [Fp; 3] {
+    let br = isw_refresh3_fp_nostd(b, f(r[0]), f(r[1]), f(r[2]));
+    isw_core3(a, br, f(r[3]), f(r[4]), f(r[5]))
+}
+
+fn sq3(a: [Fp; 3]) -> [Fp; 3] {
+    [a[0] * a[0], a[1] * a[1], a[2] * a[2]]
+}
+
+/// Mirror of `masked::isw_inv_and_nz3` with the 30 mask draws taken from `r` in order.
+fn isw_inv_and_nz3_mirror(x1: [Fp; 3], r: &[u8]) -> ([Fp; 3], [Fp; 3]) {
+    let x2 = sq3(x1);
+    let x3 = isw_mul3_mirror(x2, x1, &r[0..6]);
+    let x12 = sq3(sq3(x3));
+    let x15 = isw_mul3_mirror(x12, x3, &r[6..12]);
+    let x240 = sq3(sq3(sq3(sq3(x15))));
+    let x252 = isw_mul3_mirror(x240, x12, &r[12..18]);
+    let x254 = isw_mul3_mirror(x252, x2, &r[18..24]);
+    let x255 = isw_mul3_mirror(x254, x1, &r[24..30]);
+    (x254, x255)
+}
+
+fn bytes3(x: [Fp; 3]) -> (u8, (u8, u8)) {
+    (x[0].value(), (x[1].value(), x[2].value()))
+}
+
+#[test]
+fn test_masking_gadgets() {
+    let mut rng = Rng(0x6d61_736b_6564_3331);
+    for _ in 0..100_000 {
+        let a = [f(rng.byte()), f(rng.byte()), f(rng.byte())];
+        let b = [f(rng.byte()), f(rng.byte()), f(rng.byte())];
+        let (r01, r02, r12) = (rng.byte(), rng.byte(), rng.byte());
+        assert_eq!(
+            gf_isw_refresh3_verified(a[0].value(), a[1].value(), a[2].value(), r01, r02, r12),
+            bytes3(isw_refresh3_fp_nostd(a, f(r01), f(r02), f(r12)))
+        );
+        assert_eq!(
+            gf_isw_mul3_verified(
+                a[0].value(),
+                a[1].value(),
+                a[2].value(),
+                b[0].value(),
+                b[1].value(),
+                b[2].value(),
+                r01,
+                r02,
+                r12
+            ),
+            bytes3(isw_core3(a, b, f(r01), f(r02), f(r12)))
+        );
+        let w: [u64; 9] = core::array::from_fn(|_| rng.next_u64());
+        let (c0, (c1, c2)) = sec_and3_u64_verified(w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8]);
+        assert_eq!([c0, c1, c2], sec_and3_u64_nostd([w[0], w[1], w[2]], [w[3], w[4], w[5]], w[6], w[7], w[8]));
+        // Keyed poison of `masked::zero_and_poison3`: `poison_s ^= key_s` share by share.
+        let (p0, (p1, p2)) = keyed_poison3_verified(w[0], w[1], w[2], w[3], w[4], w[5]);
+        assert_eq!([p0, p1, p2], [w[0] ^ w[3], w[1] ^ w[4], w[2] ^ w[5]]);
+    }
+    // The 3-share inverse / nonzero chain, including every unshared value.
+    for i in 0..20_000usize {
+        let x = if i < 256 { i as u8 } else { rng.byte() };
+        let (s0, s1) = (rng.byte(), rng.byte());
+        let x1 = [f(s0), f(s1), f(x ^ s0 ^ s1)];
+        let r = rng.bytes(30);
+        let (inv, nz) = gf_isw_inv_and_nz3_verified(x1[0].value(), x1[1].value(), x1[2].value(), &r);
+        let (inv_m, nz_m) = isw_inv_and_nz3_mirror(x1, &r);
+        assert_eq!((inv, nz), (bytes3(inv_m), bytes3(nz_m)), "isw_inv_and_nz3, x = {x:#04x}");
+        assert_eq!(inv.0 ^ inv.1.0 ^ inv.1.1, f(x).inv().value());
+        assert_eq!(nz.0 ^ nz.1.0 ^ nz.1.1, u8::from(x != 0));
+    }
+}
+
+/// Mirror of `masked::sec_mux3_32`, recombined: per 8-byte word, `out = b ^ sec_and3(sel, a ^ b)`
+/// share by share with the masks `r01, r02, r12`; returns the XOR of the three output shares.
+fn sec_mux3_mirror(a: [&[u8]; 3], b: [&[u8]; 3], sel: [u8; 3], r: [&[u8]; 3]) -> Vec<u8> {
+    let word = |s: &[u8], w: usize| u64::from_le_bytes(s[w * 8..w * 8 + 8].try_into().unwrap());
+    let sel_w = sel.map(|s| u64::from_le_bytes([s; 8]));
+    let mut out = Vec::new();
+    for w in 0..a[0].len() / 8 {
+        let d = [
+            word(a[0], w) ^ word(b[0], w),
+            word(a[1], w) ^ word(b[1], w),
+            word(a[2], w) ^ word(b[2], w),
+        ];
+        let p = sec_and3_u64_nostd(sel_w, d, word(r[0], w), word(r[1], w), word(r[2], w));
+        let o = (word(b[0], w) ^ p[0]) ^ (word(b[1], w) ^ p[1]) ^ (word(b[2], w) ^ p[2]);
+        out.extend_from_slice(&o.to_le_bytes());
+    }
+    out
+}
+
+#[test]
+fn test_slice_select_equality_and_masked_mux() {
+    let mut rng = Rng(0x736c_6963_6573_3331);
+    let mask = |eq: bool| if eq { 0xFFu8 } else { 0x00 };
+    for _ in 0..20_000 {
+        let ss_ok: [u8; 32] = core::array::from_fn(|_| rng.byte());
+        let ss_rej: [u8; 32] = core::array::from_fn(|_| rng.byte());
+        for m in [0x00u8, 0xFF, rng.byte()] {
+            assert_eq!(ct_select_slice_verified(ss_ok, ss_rej, m), ct_select_32_mask(&ss_ok, &ss_rej, m).to_vec());
+        }
+        // Equality: equal, one byte apart, and different lengths.
+        let len = rng.below(80);
+        let a = rng.bytes(len);
+        let mut b = a.clone();
+        assert_eq!(ct_eq_slice_verified(&a, &b), mask(ct_eq_bytes(&a, &b)));
+        if len > 0 {
+            let i = rng.below(len);
+            b[i] ^= rng.nonzero();
+            assert_eq!(ct_eq_slice_verified(&a, &b), mask(ct_eq_bytes(&a, &b)));
+        }
+        let clen = rng.below(80);
+        let c = rng.bytes(clen);
+        assert_eq!(ct_eq_slice_verified(&a, &c), mask(ct_eq_bytes(&a, &c)));
+
+        // 3-share masked output selection: the selector shares XOR to 0x00 or 0xFF.
+        let sel_v = if rng.byte() & 1 == 0 { 0x00u8 } else { 0xFF };
+        let (m0, m1) = (rng.byte(), rng.byte());
+        let sel = [m0, m1, sel_v ^ m0 ^ m1];
+        let ok: [Vec<u8>; 3] = core::array::from_fn(|_| rng.bytes(32));
+        let rej: [Vec<u8>; 3] = core::array::from_fn(|_| rng.bytes(32));
+        let r: [Vec<u8>; 3] = core::array::from_fn(|_| rng.bytes(32));
+        let got = ct_decaps_masked3_select_ss_verified(
+            &ok[0], &ok[1], &ok[2], &rej[0], &rej[1], &rej[2], sel[0], sel[1], sel[2], &r[0], &r[1], &r[2],
+        );
+        let mirror = sec_mux3_mirror([&ok[0], &ok[1], &ok[2]], [&rej[0], &rej[1], &rej[2]], sel, [&r[0], &r[1], &r[2]]);
+        assert_eq!(got, mirror);
+        let want: Vec<u8> = (0..32)
+            .map(|i| {
+                if sel_v == 0xFF { ok[0][i] ^ ok[1][i] ^ ok[2][i] } else { rej[0][i] ^ rej[1][i] ^ rej[2][i] }
+            })
+            .collect();
+        assert_eq!(got, want);
+    }
+}
+
+#[test]
+fn test_params_validate() {
+    let mut rng = Rng(0x7061_7261_6d73_3331);
+    let check = |o: usize, n: usize, k: usize, r_e: usize| {
+        let p = Params { name: "test", id: 0, o, n, k, r_e };
+        assert_eq!(
+            params_validate_verified(o as u64, n as u64, k as u64, r_e as u64),
+            p.validate(),
+            "o={o} n={n} k={k} r_e={r_e}"
+        );
+        p.validate()
+    };
+    for p in [Params::TOY, Params::BIVINE_128, Params::BIVINE_192, Params::BIVINE_256] {
+        assert!(check(p.o, p.n, p.k, p.r_e));
+    }
+    let mut valid = 0usize;
+    for _ in 0..300_000 {
+        let o = rng.below(1100);
+        let n = match rng.below(3) {
+            0 => rng.below(4200),
+            _ => o + rng.below(400),
+        };
+        let k = match rng.below(3) {
+            0 => rng.below(300),
+            _ => 250 + rng.below(8),
+        };
+        let r_e = rng.below(o + 5);
+        valid += check(o, n, k, r_e) as usize;
+    }
+    // Boundaries of every bound (`o`, `n`, `k <= 254`, `k <= v`, `v >= 4`, `r_e + 3 <= o`).
+    for (o, n, k, r_e) in [
+        (1024, 4096, 254, 6),
+        (1025, 4096, 254, 6),
+        (1024, 4097, 254, 6),
+        (300, 600, 254, 6),
+        (300, 600, 255, 6),
+        (10, 30, 20, 7),
+        (10, 30, 20, 8),
+        (10, 30, 21, 6),
+        (10, 14, 4, 6),
+        (10, 13, 3, 6),
+        (0, 10, 1, 0),
+        (5, 5, 1, 1),
+        (10, 30, 0, 6),
+        (10, 30, 20, 0),
+    ] {
+        check(o, n, k, r_e);
+    }
+    assert!(valid > 10_000, "{valid}");
+}
+
+// ============================================================================
+// Constant-time linear algebra (`gf256_gauss_jordan.rs`)
+// ============================================================================
+
+/// Row-major `rows x cols` product `L * R` over GF(2^8) (rank <= inner).
+fn gf_mat_mul(l: &[u8], r: &[u8], rows: usize, inner: usize, cols: usize) -> Vec<u8> {
     let mut out = vec![0u8; rows * cols];
     for i in 0..rows {
         for j in 0..cols {
-            let mut acc = 0u32;
+            let mut acc = Fp::ZERO;
             for p in 0..inner {
-                acc += l[i * inner + p] as u32 * r[p * cols + j] as u32;
+                acc += f(l[i * inner + p]) * f(r[p * cols + j]);
             }
-            out[i * cols + j] = (acc % 251) as u8;
+            out[i * cols + j] = acc.value();
         }
     }
     out
 }
 
-/// A random `rows x cols` matrix drawn from one of several shapes that exercise
-/// different pivot patterns (full rank, low rank, sparse, zeroed/duplicated columns and rows).
+/// A random `rows x cols` matrix of one of several shapes that exercise different pivot
+/// patterns (full rank, low rank, sparse, zero / duplicated columns and rows, late pivots).
 fn gj_random_matrix(rng: &mut Rng, rows: usize, cols: usize) -> Vec<u8> {
     let full = rows.min(cols);
     match rng.below(7) {
-        0 => (0..rows * cols).map(|_| rng.fp()).collect(),
+        0 => rng.bytes(rows * cols),
         1 | 2 => {
             let rank = if full == 0 { 0 } else { rng.below(full + 1) };
-            let l: Vec<u8> = (0..rows * rank).map(|_| rng.fp()).collect();
-            let r: Vec<u8> = (0..rank * cols).map(|_| rng.fp()).collect();
-            fp_mat_mul(&l, &r, rows, rank, cols)
+            let l = rng.bytes(rows * rank);
+            let r = rng.bytes(rank * cols);
+            gf_mat_mul(&l, &r, rows, rank, cols)
         }
-        3 => {
-            // Sparse: each entry nonzero with probability ~1/8.
-            (0..rows * cols)
-                .map(|_| if rng.below(8) == 0 { rng.fp_nonzero() } else { 0 })
-                .collect()
-        }
+        3 => (0..rows * cols).map(|_| if rng.below(8) == 0 { rng.nonzero() } else { 0 }).collect(),
         4 => {
-            // Random matrix with a random set of zero columns (free columns at random positions).
-            let mut m: Vec<u8> = (0..rows * cols).map(|_| rng.fp()).collect();
+            let mut m = rng.bytes(rows * cols);
             for c in 0..cols {
                 if rng.below(3) == 0 {
                     for r in 0..rows {
@@ -524,13 +390,12 @@ fn gj_random_matrix(rng: &mut Rng, rows: usize, cols: usize) -> Vec<u8> {
             m
         }
         5 => {
-            // Duplicated / scaled columns and rows.
-            let mut m: Vec<u8> = (0..rows * cols).map(|_| rng.fp()).collect();
+            let mut m = rng.bytes(rows * cols);
             if cols > 1 {
                 for _ in 0..1 + rng.below(cols) {
-                    let (src, dst, s) = (rng.below(cols), rng.below(cols), rng.fp() as u32);
+                    let (src, dst, s) = (rng.below(cols), rng.below(cols), f(rng.byte()));
                     for r in 0..rows {
-                        m[r * cols + dst] = ((m[r * cols + src] as u32 * s) % 251) as u8;
+                        m[r * cols + dst] = (f(m[r * cols + src]) * s).value();
                     }
                 }
             }
@@ -544,37 +409,24 @@ fn gj_random_matrix(rng: &mut Rng, rows: usize, cols: usize) -> Vec<u8> {
             }
             m
         }
-        _ => {
-            // Upper-staircase pattern with leading zeros (first pivots appear late).
-            (0..rows * cols)
-                .map(|idx| {
-                    let (r, c) = (idx / cols, idx % cols);
-                    if c + rows < r + cols || rng.below(4) == 0 { 0 } else { rng.fp() }
-                })
-                .collect()
-        }
+        _ => (0..rows * cols)
+            .map(|idx| {
+                let (r, c) = (idx / cols, idx % cols);
+                if c + rows < r + cols || rng.below(4) == 0 { 0 } else { rng.byte() }
+            })
+            .collect(),
     }
 }
 
-fn fp_bytes(v: &[Fp]) -> Vec<u8> {
-    v.iter().map(|x| x.value()).collect()
-}
-
-fn fp_vec(v: &[u8]) -> Vec<Fp> {
-    v.iter().map(|&x| Fp::new_checked(x)).collect()
-}
-
-/// Compare `ct_right_nullspace_fixed_verified` with `Matrix::ct_right_nullspace_fixed` and check
-/// the Lean output independently (`Y * w = 0`, flag semantics). Returns the Rust flag.
+/// Compare `gf_ct_right_nullspace_fixed_verified` with `Matrix::ct_right_nullspace_fixed`
+/// (`decaps_core::ct_right_nullspace`) and check the Lean output independently. Returns the flag.
 fn check_nullspace(bytes: &[u8], rows: usize, cols: usize, t: usize) -> u8 {
-    let mat = Matrix::from_bytes(rows, cols, bytes).expect("canonical matrix");
+    let mat = Matrix::from_bytes(rows, cols, bytes).expect("matrix");
     let (rust_vecs, rust_flag) = mat.ct_right_nullspace_fixed(t);
-    let (lean_vecs, lean_flag) =
-        ct_right_nullspace_fixed_verified(bytes, rows as u64, cols as u64, t as u64);
+    let (lean_vecs, lean_flag) = gf_ct_right_nullspace_fixed_verified(bytes, rows as u64, cols as u64, t as u64);
     let rust_bytes: Vec<Vec<u8>> = rust_vecs.iter().map(|v| fp_bytes(v)).collect();
     assert_eq!(lean_vecs, rust_bytes, "nullspace vectors differ ({rows}x{cols}, t={t})");
     assert_eq!(lean_flag, rust_flag, "nullspace flag differs ({rows}x{cols}, t={t})");
-    // Independent checks of the Lean output.
     let nullity = cols - mat.rank();
     assert_eq!(lean_flag, if t > 0 && nullity > 0 { 0xFF } else { 0x00 });
     for (s, w) in lean_vecs.iter().enumerate() {
@@ -588,31 +440,79 @@ fn check_nullspace(bytes: &[u8], rows: usize, cols: usize, t: usize) -> u8 {
     rust_flag
 }
 
-/// Compare `ct_solve_unique_verified` with `Matrix::ct_solve_unique`. Returns the Rust flag.
+/// `decaps_core::ct_solve_colmajor` on a copy of `a`.
+fn rust_colmajor(a: &[u8], mp: usize, m: usize, k: usize) -> (Vec<u8>, u8) {
+    let mut af = fp_vec(a);
+    let mut x = vec![Fp::ZERO; k];
+    let mut wf = vec![Fp::ZERO; solve_scratch_fp_len(mp, k)];
+    let mut wu = vec![0u8; solve_scratch_u8_len(mp)];
+    let ok = ct_solve_colmajor(&mut af, mp, m, k, &mut x, &mut wf, &mut wu);
+    (fp_bytes(&x), ok)
+}
+
+/// `rows x cols` matrix whose entry `(i, j)` is `a[j * stride + i]` (a column-major block).
+fn from_colmajor(a: &[u8], stride: usize, rows: usize, cols: usize) -> Matrix {
+    Matrix::from_vec(rows, cols, (0..rows * cols).map(|idx| f(a[(idx % cols) * stride + idx / cols])).collect())
+}
+
+/// Compare `gf_ct_solve_colmajor_verified` with `decaps_core::ct_solve_colmajor`, then check
+/// the statements of `gfCtSolveColmajor_correct` on all `mp` rows. Returns the flag.
+fn check_colmajor(a: &[u8], mp: usize, m: usize, k: usize) -> u8 {
+    let (rx, rok) = rust_colmajor(a, mp, m, k);
+    let (lx, lok) = gf_ct_solve_colmajor_verified(a, mp as u64, m as u64, k as u64);
+    assert_eq!((&lx, lok), (&rx, rok), "ct_solve_colmajor differs (mp={mp} m={m} k={k})");
+    assert_eq!(lx.len(), k);
+    let coef = from_colmajor(a, mp, mp, k);
+    let aug = from_colmajor(a, mp, mp, k + 1);
+    let full = coef.rank() == k;
+    let consistent = aug.rank() == coef.rank();
+    assert_eq!(lok == 0xFF, full && consistent, "flag semantics (mp={mp} m={m} k={k})");
+    if lok == 0xFF {
+        let xf = fp_vec(&lx);
+        for i in 0..mp {
+            assert_eq!(dot_fp(coef.row(i), &xf).value(), a[k * mp + i], "A x != b, row {i}");
+        }
+    }
+    lok
+}
+
+/// Compare `gf_ct_solve_unique_verified` with `decaps_core::ct_solve_unique` and
+/// `Matrix::ct_solve_unique` (`rows >= cols`), then check `gfCtSolveUnique_correct`.
 fn check_solve(a: &[u8], b: &[u8], rows: usize, cols: usize) -> u8 {
-    let mat = Matrix::from_bytes(rows, cols, a).expect("canonical matrix");
-    let (rust_x, rust_ok) = Matrix::ct_solve_unique(&mat, &fp_vec(b));
-    let (lean_x, lean_ok) = ct_solve_unique_verified(a, b, rows as u64, cols as u64);
-    assert_eq!(lean_x, fp_bytes(&rust_x), "solution differs ({rows}x{cols})");
-    assert_eq!(lean_ok, rust_ok, "solve flag differs ({rows}x{cols})");
-    // Independent checks: flag set iff full column rank and consistent; then A x = b.
+    assert!(rows >= cols);
+    let (lx, lok) = gf_ct_solve_unique_verified(a, b, rows as u64, cols as u64);
+    let mut x = vec![Fp::ZERO; cols];
+    let mut wf = vec![Fp::ZERO; solve_unique_scratch_fp_len(rows, cols)];
+    let mut wu = vec![0u8; solve_scratch_u8_len(pad32(rows))];
+    let ok = ct_solve_unique(&fp_vec(a), &fp_vec(b), rows, cols, &mut x, &mut wf, &mut wu);
+    assert_eq!((&lx, lok), (&fp_bytes(&x), ok), "decaps_core::ct_solve_unique differs ({rows}x{cols})");
+    let mat = Matrix::from_bytes(rows, cols, a).expect("matrix");
+    let (mx, mok) = Matrix::ct_solve_unique(&mat, &fp_vec(b));
+    assert_eq!((&lx, lok), (&fp_bytes(&mx), mok), "Matrix::ct_solve_unique differs ({rows}x{cols})");
+    let mut aug_bytes = Vec::with_capacity(rows * (cols + 1));
+    for r in 0..rows {
+        aug_bytes.extend_from_slice(&a[r * cols..(r + 1) * cols]);
+        aug_bytes.push(b[r]);
+    }
+    let aug = Matrix::from_bytes(rows, cols + 1, &aug_bytes).expect("matrix");
     let full_rank = mat.rank() == cols;
-    let xf = fp_vec(&lean_x);
-    let consistent = (0..rows).all(|r| dot_fp(mat.row(r), &xf).value() == b[r]);
-    assert_eq!(lean_ok == 0xFF, full_rank && consistent, "solve flag semantics ({rows}x{cols})");
-    rust_ok
+    let consistent = aug.rank() == mat.rank();
+    assert_eq!(lok == 0xFF, full_rank && consistent, "solve flag semantics ({rows}x{cols})");
+    if lok == 0xFF {
+        let xf = fp_vec(&lx);
+        assert!((0..rows).all(|r| dot_fp(mat.row(r), &xf).value() == b[r]));
+    }
+    lok
 }
 
 #[test]
-fn test_ct_right_nullspace_fixed_refinement_random() {
+fn test_ct_right_nullspace_fixed_random() {
     let mut rng = Rng(0x6A09_E667_F3BC_C908);
     let mut cases = 0usize;
     let mut flagged = 0usize;
-    // Degenerate shapes: empty, 1x1, all-zero matrices of every size up to 64.
     for &(rows, cols) in &[(0usize, 0usize), (0, 3), (3, 0), (1, 1), (1, 5), (5, 1)] {
         for t in 0..4 {
-            let m: Vec<u8> = (0..rows * cols).map(|_| rng.fp()).collect();
-            check_nullspace(&m, rows, cols, t);
+            check_nullspace(&rng.bytes(rows * cols), rows, cols, t);
             check_nullspace(&vec![0u8; rows * cols], rows, cols, t);
             cases += 2;
         }
@@ -621,10 +521,22 @@ fn test_ct_right_nullspace_fixed_refinement_random() {
         flagged += (check_nullspace(&vec![0u8; o * o], o, o, 3) == 0xFF) as usize;
         cases += 1;
     }
-    // Square o x o matrices (the shape of `Y` and `Y^T` in decaps), t in 0..=4.
-    for (o, reps) in [(2usize, 400usize), (3, 400), (4, 400), (5, 400), (7, 300), (10, 1000),
-                      (16, 300), (17, 300), (24, 150), (31, 80), (32, 80), (40, 60), (52, 50),
-                      (62, 50)] {
+    for (o, reps) in [
+        (2usize, 400usize),
+        (3, 400),
+        (4, 400),
+        (5, 400),
+        (7, 300),
+        (10, 1000),
+        (16, 300),
+        (17, 300),
+        (24, 150),
+        (31, 80),
+        (32, 80),
+        (40, 60),
+        (52, 50),
+        (62, 50),
+    ] {
         for _ in 0..reps {
             let t = rng.below(5);
             let m = gj_random_matrix(&mut rng, o, o);
@@ -632,11 +544,8 @@ fn test_ct_right_nullspace_fixed_refinement_random() {
             cases += 1;
         }
     }
-    // Rectangular m x n matrices.
     for _ in 0..1000 {
-        let rows = 1 + rng.below(20);
-        let cols = 1 + rng.below(20);
-        let t = rng.below(6);
+        let (rows, cols, t) = (1 + rng.below(20), 1 + rng.below(20), rng.below(6));
         let m = gj_random_matrix(&mut rng, rows, cols);
         flagged += (check_nullspace(&m, rows, cols, t) == 0xFF) as usize;
         cases += 1;
@@ -646,15 +555,68 @@ fn test_ct_right_nullspace_fixed_refinement_random() {
 }
 
 #[test]
-fn test_ct_solve_unique_refinement_random() {
+fn test_ct_solve_colmajor_random() {
+    let mut rng = Rng(0x636f_6c6d_616a_6f72);
+    let mut cases = 0usize;
+    let mut ok = 0usize;
+    for (max_m, max_k, reps) in [(8usize, 4usize, 3000usize), (40, 12, 2000), (70, 30, 500), (130, 60, 80)] {
+        for _ in 0..reps {
+            let k = rng.below(max_k + 1);
+            // Mostly overdetermined, sometimes square or underdetermined.
+            let m = match rng.below(4) {
+                0 => rng.below(max_m + 1),
+                _ => k + rng.below(max_m + 1),
+            };
+            // Column stride: pad32(m) (as decapsulation uses) or another multiple of 8 >= m.
+            let mp = match rng.below(3) {
+                0 => m.div_ceil(8) * 8,
+                1 => m.div_ceil(8) * 8 + 8 * rng.below(3),
+                _ => pad32(m),
+            };
+            let a = gj_random_matrix(&mut rng, m, k);
+            let b = match rng.below(3) {
+                0 | 1 => {
+                    let x0 = rng.bytes(k);
+                    gf_mat_mul(&a, &x0, m, k, 1)
+                }
+                _ => rng.bytes(m),
+            };
+            let mut cm = vec![0u8; (k + 1) * mp];
+            for i in 0..m {
+                for j in 0..k {
+                    cm[j * mp + i] = a[i * k + j];
+                }
+                cm[k * mp + i] = b[i];
+            }
+            // Occasionally fill the padding rows too: the solver treats all `mp` rows alike.
+            if mp > m && rng.below(6) == 0 {
+                for j in 0..=k {
+                    for i in m..mp {
+                        cm[j * mp + i] = rng.byte();
+                    }
+                }
+            }
+            ok += (check_colmajor(&cm, mp, m, k) == 0xFF) as usize;
+            cases += 1;
+        }
+    }
+    // Degenerate: no columns, no rows, all zero.
+    for &(mp, k) in &[(0usize, 0usize), (8, 0), (0, 3), (8, 3), (32, 5)] {
+        check_colmajor(&vec![0u8; (k + 1) * mp], mp, mp, k);
+        cases += 1;
+    }
+    assert!(cases > 5_000 && ok > 1_000 && cases - ok > 1_000, "{cases} {ok}");
+    eprintln!("ct_solve_colmajor: {cases} random cases, {ok} with flag 0xFF");
+}
+
+#[test]
+fn test_ct_solve_unique_random() {
     let mut rng = Rng(0xBB67_AE85_84CA_A73B);
     let mut cases = 0usize;
     let mut ok = 0usize;
-    // Degenerate shapes and all-zero systems.
     for &(rows, cols) in &[(0usize, 0usize), (1, 0), (3, 0), (1, 1), (5, 1), (5, 5), (20, 10)] {
         check_solve(&vec![0u8; rows * cols], &vec![0u8; rows], rows, cols);
-        let b: Vec<u8> = (0..rows).map(|_| rng.fp()).collect();
-        check_solve(&vec![0u8; rows * cols], &b, rows, cols);
+        check_solve(&vec![0u8; rows * cols], &rng.bytes(rows), rows, cols);
         cases += 2;
     }
     for (max_k, reps) in [(4usize, 2000usize), (12, 2000), (24, 600), (40, 150), (62, 60)] {
@@ -662,196 +624,195 @@ fn test_ct_solve_unique_refinement_random() {
             let k = rng.below(max_k + 1);
             let rows = k + rng.below(2 * max_k + 1);
             let a = gj_random_matrix(&mut rng, rows, k);
-            let b: Vec<u8> = match rng.below(3) {
-                // Consistent right-hand side b = A x0.
+            let b = match rng.below(3) {
                 0 | 1 => {
-                    let x0: Vec<u8> = (0..k).map(|_| rng.fp()).collect();
-                    fp_mat_mul(&a, &x0, rows, k, 1)
+                    let x0 = rng.bytes(k);
+                    gf_mat_mul(&a, &x0, rows, k, 1)
                 }
-                // Random (almost always inconsistent when rows > k).
-                _ => (0..rows).map(|_| rng.fp()).collect(),
+                _ => rng.bytes(rows),
             };
             ok += (check_solve(&a, &b, rows, k) == 0xFF) as usize;
             cases += 1;
         }
     }
-    assert!(cases > 4_500 && ok > 1_000 && cases - ok > 1_000);
+    assert!(cases > 4_500 && ok > 1_000 && cases - ok > 1_000, "{cases} {ok}");
     eprintln!("ct_solve_unique: {cases} random cases, {ok} with flag 0xFF");
 }
 
-/// The secret-key pieces the decaps-system rebuild needs: parameters, `S_L`, `S_R`, the
-/// public seed and the public key. All other code goes through this one function; on a
-/// `bivine-kem` whose `SecretKey`/`PublicKey` fields are crate-private, it reads
-/// `(sk.params(), sk.s_l(), sk.s_r(), sk.public_key().pk_seed(), sk.public_key())`.
-fn sk_parts(sk: &SecretKey) -> (Params, &Matrix, &Matrix, &[u8; 32], &bivine_kem::kem::PublicKey) {
-    (sk.params(), sk.s_l(), sk.s_r(), sk.public_key().pk_seed(), sk.public_key())
-}
+// ============================================================================
+// Decapsulation, end to end (`decaps_core` against a pipeline of the Lean models)
+// ============================================================================
 
-/// `Y = O_L^T C O_R` exactly as `bivine_kem::kem::decaps` forms it.
-fn decaps_project_y(sk: &SecretKey, c: &Matrix) -> Matrix {
-    let (p, s_l, s_r, _, _) = sk_parts(sk);
+/// `M_idx = [[L, P], [Q, R]]` (`n x n`, row-major) from the public key.
+fn public_matrix(sk: &SecretKey, idx: usize) -> Vec<Fp> {
+    let p = sk.params();
     let (o, v, n) = (p.o, p.v(), p.n);
-    let mut y = Matrix::zeros(o, o);
-    let mut t_mat = vec![Fp::ZERO; o * n];
-    for i in 0..o {
-        for j in 0..n {
-            let mut acc = c.get(v + i, j);
-            for r in 0..v {
-                acc += s_l.get(r, i) * c.get(r, j);
-            }
-            t_mat[i * n + j] = acc;
-        }
-    }
-    for i in 0..o {
-        for j in 0..o {
-            let mut acc = t_mat[i * n + v + j];
-            for r in 0..v {
-                acc += t_mat[i * n + r] * s_r.get(r, j);
-            }
-            y.set(i, j, acc);
-        }
-    }
-    y
-}
-
-/// The `(t*n) x K` right/left systems `decaps` hands to `ct_solve_unique`, rebuilt from the
-/// kernel vectors with the same lifting, right-hand sides and public-block expansion.
-fn decaps_systems(sk: &SecretKey, c: &Matrix, ns_r: &[Vec<Fp>], ns_l: &[Vec<Fp>])
-    -> (Matrix, Vec<Fp>, Matrix, Vec<Fp>) {
-    let (p, s_l, s_r, pk_seed, pk) = sk_parts(sk);
-    let (o, v, n, k) = (p.o, p.v(), p.n, p.k);
-    let lift = |s: &Matrix, w: &[Fp]| -> Vec<Fp> {
-        let mut x = vec![Fp::ZERO; n];
-        for (row, xr) in x.iter_mut().enumerate().take(v) {
-            *xr = dot_fp(s.row(row), w);
-        }
-        x[v..].copy_from_slice(w);
-        x
-    };
-    let xs: Vec<Vec<Fp>> = ns_r.iter().map(|w| lift(s_r, w)).collect();
-    let ys: Vec<Vec<Fp>> = ns_l.iter().map(|z| lift(s_l, z)).collect();
-    let tn = xs.len() * n;
-    let mut rhs_r = vec![Fp::ZERO; tn];
-    let mut rhs_l = vec![Fp::ZERO; tn];
-    for (j, x) in xs.iter().enumerate() {
-        for row in 0..n {
-            rhs_r[j * n + row] = dot_fp(c.row(row), x);
-        }
-    }
-    for (j, yv) in ys.iter().enumerate() {
-        for col in 0..n {
-            let mut acc = Fp::ZERO;
-            for (row, &yr) in yv.iter().enumerate() {
-                acc += yr * c.get(row, col);
-            }
-            rhs_l[j * n + col] = acc;
-        }
-    }
-    let mut a_right = Matrix::zeros(tn, k);
-    let mut a_left = Matrix::zeros(tn, k);
+    let pk = sk.public_key();
     let (mut l, mut pb, mut q) = (vec![Fp::ZERO; v * v], vec![Fp::ZERO; v * o], vec![Fp::ZERO; o * v]);
-    for idx in 0..k {
-        expand_public_blocks(p, pk_seed, idx, &mut l, &mut pb, &mut q);
-        let r_blk = pk.r_block_slice(idx);
-        // M_idx = [[L, P], [Q, R]] (n x n)
-        let m_at = |row: usize, col: usize| -> Fp {
+    expand_public_blocks(p, pk.pk_seed(), idx, &mut l, &mut pb, &mut q);
+    let r_blk = pk.r_block_slice(idx);
+    (0..n * n)
+        .map(|e| {
+            let (row, col) = (e / n, e % n);
             match (row < v, col < v) {
                 (true, true) => l[row * v + col],
                 (true, false) => pb[row * o + col - v],
                 (false, true) => q[(row - v) * v + col],
                 (false, false) => r_blk[(row - v) * o + col - v],
             }
-        };
-        for (j, x) in xs.iter().enumerate() {
-            for row in 0..n {
-                let mut acc = Fp::ZERO;
-                for (col, &xc) in x.iter().enumerate() {
-                    acc += m_at(row, col) * xc;
-                }
-                a_right.set(j * n + row, idx, acc);
-            }
-        }
-        for (j, yv) in ys.iter().enumerate() {
-            for col in 0..n {
-                let mut acc = Fp::ZERO;
-                for (row, &yr) in yv.iter().enumerate() {
-                    acc += yr * m_at(row, col);
-                }
-                a_left.set(j * n + col, idx, acc);
-            }
-        }
-    }
-    (a_right, rhs_r, a_left, rhs_l)
+        })
+        .collect()
 }
 
-#[test]
-fn test_ct_gauss_jordan_refinement_on_decaps_systems() {
-    let mut rng = Rng(0x3C6E_F372_FE94_F82B);
-    let mut honest_ok = 0usize;
-    let mut solves = 0usize;
-    for round in 0..40usize {
-        let params = Params::TOY;
-        let mut seed = [0u8; KEYGEN_SEED_BYTES];
-        let mut m = [0u8; ENCAPS_SEED_BYTES];
-        seed.iter_mut().for_each(|b| *b = rng.next_u64() as u8);
-        m.iter_mut().for_each(|b| *b = rng.next_u64() as u8);
-        let (pk, sk) = keygen_deterministic(params, &seed);
-        let (ct, ss_enc) = encaps_deterministic(&pk, &m);
-        assert_eq!(decaps(&sk, &ct).as_bytes(), ss_enc.as_bytes());
-
-        // Honest ciphertext, plus (every 4th round) a uniformly random tampered one.
-        let mut cts = vec![(ct.c.clone(), true)];
-        if round % 4 == 0 {
-            let n = params.n;
-            let bad: Vec<Fp> = (0..n * n).map(|_| Fp::new_checked(rng.fp())).collect();
-            cts.push((Matrix::from_vec(n, n, bad), false));
+/// Step 1, computed directly: `Y[i, col] = T[i, v+col] + Σ_p T[i, p] S_R[p, col]` with
+/// `T[i, j] = C[v+i, j] + Σ_p S_L[p, i] C[p, j]`.
+fn project_y_ref(sk: &SecretKey, c: &[u8]) -> Vec<u8> {
+    let p = sk.params();
+    let (o, v, n) = (p.o, p.v(), p.n);
+    let (s_l, s_r) = (sk.s_l(), sk.s_r());
+    let mut t = vec![Fp::ZERO; o * n];
+    for i in 0..o {
+        for j in 0..n {
+            let mut acc = f(c[(v + i) * n + j]);
+            for r in 0..v {
+                acc += s_l.get(r, i) * f(c[r * n + j]);
+            }
+            t[i * n + j] = acc;
         }
-        for (c, honest) in cts {
-            let y = decaps_project_y(&sk, &c);
-            let yt = y.transpose();
-            let t = params.kernel_vecs_for_solve();
-            let o = params.o;
-            check_nullspace(&y.to_bytes(), o, o, t);
-            check_nullspace(&yt.to_bytes(), o, o, t);
-            let (ns_r, _) = y.ct_right_nullspace_fixed(t);
-            let (ns_l, _) = yt.ct_right_nullspace_fixed(t);
-            let (a_r, rhs_r, a_l, rhs_l) = decaps_systems(&sk, &c, &ns_r, &ns_l);
-            let ok_r = check_solve(&a_r.to_bytes(), &fp_bytes(&rhs_r), a_r.rows(), a_r.cols());
-            let ok_l = check_solve(&a_l.to_bytes(), &fp_bytes(&rhs_l), a_l.rows(), a_l.cols());
-            solves += 2;
-            if honest {
-                honest_ok += ((ok_r | ok_l) == 0xFF) as usize;
+    }
+    let mut y = vec![0u8; o * o];
+    for i in 0..o {
+        for col in 0..o {
+            let mut acc = t[i * n + v + col];
+            for r in 0..v {
+                acc += t[i * n + r] * s_r.get(r, col);
+            }
+            y[i * o + col] = acc.value();
+        }
+    }
+    y
+}
+
+/// Result of [`lean_decaps`]: the output key, the fault flag, and whether the FO decision
+/// accepted (`(pre1 & fo1) | (pre2 & fo2) = 0xFF`).
+struct LeanDecaps {
+    ss: [u8; 32],
+    fault: bool,
+    accepted: bool,
+}
+
+/// Decapsulation of `ct_bytes` assembled from the Lean models (`ct_project_y_verified`, both
+/// `gf_ct_right_nullspace_fixed_verified`, both `gf_ct_solve_colmajor_verified`, the FO checks
+/// via `ct_eq_slice_verified`, `fo_decide_verified`, `ct_select_verified`, `fo_output_verified`).
+/// The kernel lifts, the system construction, `Σ r_i M_i` and the SHAKE256 expansions are test
+/// code. Each Lean intermediate is also compared with `bivine-kem`.
+fn lean_decaps(sk: &SecretKey, ct_bytes: &[u8], s_rej: &[u8; REJ_SEED_BYTES], faults: CoreFaults, tok: u8) -> LeanDecaps {
+    let p = sk.params();
+    let (o, v, n, k, re) = (p.o, p.v(), p.n, p.k, p.r_e);
+    let t = p.kernel_vecs_for_solve();
+    let (s_l, s_r) = (sk.s_l(), sk.s_r());
+
+    // Step 1: Y = (S_L^T C_top + C_bot) [S_R; I_o].
+    let sl_t: Vec<u8> = (0..o * v).map(|idx| s_l.get(idx % v, idx / v).value()).collect();
+    let y = ct_project_y_verified(&sl_t, ct_bytes, s_r.to_bytes(), o as u64, v as u64);
+    assert_eq!(y, project_y_ref(sk, ct_bytes), "ct_project_y differs ({})", p.name);
+    let yt: Vec<u8> = (0..o * o).map(|idx| y[(idx % o) * o + idx / o]).collect();
+
+    // Step 2: t kernel vectors of Y and of Y^T, lifted to x_j = [S_R w_j; w_j], y_j = [S_L z_j; z_j].
+    check_nullspace(&y, o, o, t);
+    check_nullspace(&yt, o, o, t);
+    let (ns_r, hk_r) = gf_ct_right_nullspace_fixed_verified(&y, o as u64, o as u64, t as u64);
+    let (ns_l, hk_l) = gf_ct_right_nullspace_fixed_verified(&yt, o as u64, o as u64, t as u64);
+    let lift = |s: &Matrix, w: &[u8]| -> Vec<Fp> {
+        let wf = fp_vec(w);
+        let mut x: Vec<Fp> = (0..v).map(|r| dot_fp(s.row(r), &wf)).collect();
+        x.extend_from_slice(&wf);
+        x
+    };
+    let xs: Vec<Vec<Fp>> = ns_r.iter().map(|w| lift(s_r, w)).collect();
+    let ys: Vec<Vec<Fp>> = ns_l.iter().map(|z| lift(s_l, z)).collect();
+
+    // Step 3: the column-major systems (stride pad32(3n)). Column i < K holds [M_i x_j]_j and
+    // [y_j^T M_i]_j, column K the right-hand sides [C x_j]_j and [y_j^T C]_j.
+    let mp = system_stride(p);
+    let tn = t * n;
+    let ms: Vec<Vec<Fp>> = (0..k).map(|idx| public_matrix(sk, idx)).collect();
+    let cf = fp_vec(ct_bytes);
+    let mut a_r = vec![0u8; (k + 1) * mp];
+    let mut a_l = vec![0u8; (k + 1) * mp];
+    for col in 0..=k {
+        let m = if col < k { &ms[col] } else { &cf };
+        for j in 0..t {
+            for e in 0..n {
+                a_r[col * mp + j * n + e] = dot_fp(&m[e * n..(e + 1) * n], &xs[j]).value();
+                let mut acc = Fp::ZERO;
+                for row in 0..n {
+                    acc += ys[j][row] * m[row * n + e];
+                }
+                a_l[col * mp + j * n + e] = acc.value();
             }
         }
     }
-    assert!(honest_ok >= 39, "honest decaps systems should be solvable ({honest_ok}/40)");
 
-    // BiVine-KEM-128: the real 62 x 62 `Y` / `Y^T` kernels and the 558 x 124 right/left systems.
-    for s in 0..2u8 {
-        let params = Params::BIVINE_128;
-        let (pk, sk) = keygen_deterministic(params, &[0x11 ^ s; KEYGEN_SEED_BYTES]);
-        let (ct, _) = encaps_deterministic(&pk, &[0x22 ^ s; ENCAPS_SEED_BYTES]);
-        let y = decaps_project_y(&sk, &ct.c);
-        let yt = y.transpose();
-        let o = params.o;
-        let t = params.kernel_vecs_for_solve();
-        assert_eq!(check_nullspace(&y.to_bytes(), o, o, t), 0xFF);
-        assert_eq!(check_nullspace(&yt.to_bytes(), o, o, t), 0xFF);
-        let (ns_r, _) = y.ct_right_nullspace_fixed(t);
-        let (ns_l, _) = yt.ct_right_nullspace_fixed(t);
-        let (a_r, rhs_r, a_l, rhs_l) = decaps_systems(&sk, &ct.c, &ns_r, &ns_l);
-        assert_eq!((a_r.rows(), a_r.cols()), (t * params.n, params.k));
-        let ok_r = check_solve(&a_r.to_bytes(), &fp_bytes(&rhs_r), a_r.rows(), a_r.cols());
-        let ok_l = check_solve(&a_l.to_bytes(), &fp_bytes(&rhs_l), a_l.rows(), a_l.cols());
-        assert_eq!(ok_r | ok_l, 0xFF);
-        solves += 2;
-    }
-    eprintln!("decaps systems: {solves} solves (TOY + BiVine-KEM-128), {honest_ok}/40 TOY honest solvable");
+    // Step 4: the two solves.
+    let (r1, ok1) = gf_ct_solve_colmajor_verified(&a_r, mp as u64, tn as u64, k as u64);
+    let (r2, ok2) = gf_ct_solve_colmajor_verified(&a_l, mp as u64, tn as u64, k as u64);
+    assert_eq!((r1.clone(), ok1), rust_colmajor(&a_r, mp, tn, k), "right solve differs");
+    assert_eq!((r2.clone(), ok2), rust_colmajor(&a_l, mp, tn, k), "left solve differs");
+
+    // Steps 5-6: e_hat = C - Σ r_i M_i against E' = U' V'^T (checks A and B compare the same
+    // entries; `fo_a_loop_abort` skips check A of branch 1, leaving its diff 0 and count 0).
+    let verify = |r: &[u8], abort_a: bool| -> (u8, u8, usize, usize) {
+        let mut ehat = cf.clone();
+        for (i, m) in ms.iter().enumerate() {
+            for e in 0..n * n {
+                ehat[e] -= f(r[i]) * m[e];
+            }
+        }
+        let mut xof = domain::shake256(domain::E, p.id);
+        xof.update(sk.pk_hash());
+        xof.update(r);
+        let (mut u, mut w) = (vec![Fp::ZERO; n * re], vec![Fp::ZERO; n * re]);
+        xof.squeeze_fp(&mut u);
+        xof.squeeze_fp(&mut w);
+        let e_prime: Vec<u8> = (0..n * n)
+            .map(|e| dot_fp(&u[(e / n) * re..(e / n + 1) * re], &w[(e % n) * re..(e % n + 1) * re]).value())
+            .collect();
+        let ok = ct_eq_slice_verified(fp_bytes(&ehat), &e_prime);
+        if abort_a { (ct_zero_mask_verified(0), ok, 0, n) } else { (ok, ok, n, n) }
+    };
+    let (fo1, fo1b, c1a, c1b) = verify(&r1, faults.fo_a_loop_abort);
+    let (fo2, fo2b, c2a, c2b) = verify(&r2, false);
+
+    // Step 7: decision; Step 8: r_hat selection, hashing and output.
+    let (pre1, pre2) = (hk_r & ok1, hk_l & ok2);
+    let (ok1_sel, (any_ok, (nany, (fm, fm2)))) = fo_decide_verified(
+        pre1, pre2, pre1, pre2, fo1, fo1b, fo2, fo2b, c1a, c1b, c2a, c2b, n, tok,
+        faults.fo_b_post_flip, faults.pre_b_flip, faults.any_flip,
+    );
+    let r_sel: Vec<u8> = (0..k).map(|i| ct_select_verified(r1[i], r2[i], ok1_sel)).collect();
+    let mut xof = domain::shake256(domain::SS, p.id);
+    xof.update(sk.pk_hash());
+    xof.update(&r_sel);
+    xof.update(ct_bytes);
+    let ss_ok = xof.squeeze_32();
+    let ss_rej = domain::shake256_32(domain::REJ, p.id, &[sk.pk_hash(), s_rej, ct_bytes]);
+    let (ss, fault) = fo_output_verified(ss_ok, ss_rej, any_ok, nany, fm, fm2, faults.sel_flip);
+    LeanDecaps { ss: ss.try_into().expect("32 bytes"), fault, accepted: (pre1 & fo1) | (pre2 & fo2) == 0xFF }
 }
 
-// ============================================================================
-// FO accept/reject decision of `decaps_core` (`fo_decide`, `fo_output`)
-// ============================================================================
+/// `decaps_core::decaps_core` with the streaming public passes and the given `s_rej`.
+fn rust_decaps_core(sk: &SecretKey, ct_bytes: &[u8], s_rej: &[u8; REJ_SEED_BYTES], faults: CoreFaults, tok: u8) -> ([u8; 32], bool) {
+    let p = sk.params();
+    let pk = sk.public_key();
+    let r_blocks: Vec<Fp> = (0..p.k).flat_map(|i| pk.r_block_slice(i).iter().copied()).collect();
+    let passes = StreamPasses { params: p, pk_seed: pk.pk_seed(), r_blocks: &r_blocks };
+    let view = SkView { params: p, s_l: sk.s_l().data(), s_r: sk.s_r().data(), s_rej, pk_hash: sk.pk_hash() };
+    let mut fp = vec![Fp::ZERO; decaps_core::core_scratch_fp_len(p)];
+    let mut u8s = vec![0u8; decaps_core::core_scratch_u8_len(p)];
+    let res = decaps_core::decaps_core(&view, ct_bytes, &passes, &mut fp, &mut u8s, faults, tok);
+    (res.ss, res.fault)
+}
 
 fn hooks(bits: u8) -> CoreFaults {
     CoreFaults {
@@ -863,8 +824,80 @@ fn hooks(bits: u8) -> CoreFaults {
     }
 }
 
+/// Run one ciphertext through both pipelines under no fault, `tok_bad`, and each fault hook.
+/// For an honest ciphertext (`honest_ss`), the fault-free run must accept and return the key.
+/// Returns the number of runs.
+fn run_decaps_case(sk: &SecretKey, ct_bytes: &[u8], honest_ss: Option<&[u8; 32]>, rng: &mut Rng) -> usize {
+    let mut s_rej = [0u8; REJ_SEED_BYTES];
+    s_rej.iter_mut().for_each(|b| *b = rng.byte());
+    let abort = CoreFaults { fo_a_loop_abort: true, ..CoreFaults::default() };
+    let settings = [
+        (CoreFaults::default(), 0u8),
+        (CoreFaults::default(), 0xFF),
+        (abort, 0),
+        (hooks(1), 0),
+        (hooks(2), 0),
+        (hooks(4), 0),
+        (hooks(8), 0),
+        (hooks(rng.byte() & 15), 0),
+    ];
+    for (i, &(faults, tok)) in settings.iter().enumerate() {
+        let lean = lean_decaps(sk, ct_bytes, &s_rej, faults, tok);
+        assert_eq!((lean.ss, lean.fault), rust_decaps_core(sk, ct_bytes, &s_rej, faults, tok), "decaps_core differs (setting {i})");
+        if let (Some(want), 0) = (honest_ss, i) {
+            assert!(lean.accepted && !lean.fault, "honest ciphertext rejected");
+            assert_eq!(&lean.ss, want, "honest decapsulation must return the encapsulated key");
+        }
+    }
+    settings.len()
+}
+
+#[test]
+fn test_decapsulation_end_to_end() {
+    let mut rng = Rng(0x3C6E_F372_FE94_F82B);
+    let mut runs = 0usize;
+    for round in 0..24usize {
+        let params = Params::TOY;
+        let mut seed = [0u8; KEYGEN_SEED_BYTES];
+        let mut m = [0u8; ENCAPS_SEED_BYTES];
+        seed.iter_mut().for_each(|b| *b = rng.byte());
+        m.iter_mut().for_each(|b| *b = rng.byte());
+        let (pk, sk) = keygen_deterministic(params, &seed);
+        let (ct, ss_enc) = encaps_deterministic(&pk, &m);
+        assert_eq!(decaps(&sk, &ct).as_bytes(), ss_enc.as_bytes());
+        let c = ct.c.to_bytes();
+        runs += run_decaps_case(&sk, &c, Some(ss_enc.as_bytes()), &mut rng);
+        // Tampered ciphertexts: one entry changed, and (every 4th round) uniformly random.
+        let mut bad = c.clone();
+        let i = rng.below(bad.len());
+        bad[i] ^= rng.nonzero();
+        runs += run_decaps_case(&sk, &bad, None, &mut rng);
+        if round % 4 == 0 {
+            let rnd = rng.bytes(c.len());
+            runs += run_decaps_case(&sk, &rnd, None, &mut rng);
+        }
+    }
+    // BiVine-KEM-128: the real 62 x 62 kernels and the K = 101 systems on 3n rows.
+    for s in 0..2u8 {
+        let params = Params::BIVINE_128;
+        let (pk, sk) = keygen_deterministic(params, &[0x11 ^ s; KEYGEN_SEED_BYTES]);
+        let (ct, ss_enc) = encaps_deterministic(&pk, &[0x22 ^ s; ENCAPS_SEED_BYTES]);
+        let c = ct.c.to_bytes();
+        let s_rej = [0x33 ^ s; REJ_SEED_BYTES];
+        let lean = lean_decaps(&sk, &c, &s_rej, CoreFaults::default(), 0);
+        assert!(lean.accepted && !lean.fault);
+        assert_eq!(&lean.ss, ss_enc.as_bytes());
+        assert_eq!((lean.ss, lean.fault), rust_decaps_core(&sk, &c, &s_rej, CoreFaults::default(), 0));
+        runs += 1;
+    }
+    eprintln!("decapsulation: {runs} Lean-pipeline runs agree with decaps_core");
+}
+
+// ============================================================================
+// FO accept/reject decision of `decaps_core` (`fo_decide`, `fo_output`)
+// ============================================================================
+
 /// Compare `fo_decide_verified` with `bivine_kem::decaps_core::fo_decide`; returns the Rust result.
-#[allow(clippy::too_many_arguments)]
 fn check_fo_decide(pre: [u8; 4], fo: [u8; 4], cnt: [usize; 4], n: usize, tok: u8, f: CoreFaults) -> FoDecision {
     let rust = fo_decide(pre[0], pre[1], pre[2], pre[3], fo[0], fo[1], fo[2], fo[3], cnt[0], cnt[1], cnt[2], cnt[3], n, tok, f);
     let (ok1, (any_ok, (nany, (fm, fm2)))) = fo_decide_verified(
@@ -891,8 +924,8 @@ fn test_fo_decision_refinement() {
     let mut rng = Rng(0x510E_527F_ADE6_82D1);
     let mut ss_ok = [0u8; 32];
     let mut ss_rej = [0u8; 32];
-    ss_ok.iter_mut().for_each(|b| *b = rng.next_u64() as u8);
-    ss_rej.iter_mut().for_each(|b| *b = rng.next_u64() as u8);
+    ss_ok.iter_mut().for_each(|b| *b = rng.byte());
+    ss_rej.iter_mut().for_each(|b| *b = rng.byte());
     let n = 30usize;
 
     // 1. Every mask input (2^8), counter pattern, tok_bad value and hook combination (2^4).
@@ -945,7 +978,6 @@ fn test_fo_decision_refinement() {
         let f = hooks((r2 >> 32) as u8 & 15);
         let d = check_fo_decide(pre, fo, cnt, n, tok, f);
         check_fo_output(&ss_ok, &ss_rej, &d, f);
-        // fo_output on arbitrary selector / mask bytes too.
         let r3 = rng.next_u64();
         let d2 = FoDecision {
             ok1: r3 as u8,
@@ -957,7 +989,7 @@ fn test_fo_decision_refinement() {
         check_fo_output(&ss_ok, &ss_rej, &d2, hooks((r3 >> 48) as u8 & 8));
         cases += 2;
     }
-    // ss_ok == ss_rej in one byte only and fully equal: the mux check sees no disagreement.
+    // ss_ok and ss_rej one bit apart, and equal: the mux check sees no disagreement.
     let mut near = ss_rej;
     near[31] ^= 0x10;
     for (ok, rej) in [(near, ss_rej), (ss_rej, ss_rej)] {

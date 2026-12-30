@@ -4,9 +4,11 @@
 //! (`0x11B`). The reference branches on its inputs; it is a test oracle, not constant time.
 
 use bivine_inlean::{
-    gf_add_verified, gf_ct_right_nullspace_fixed_verified, gf_ct_solve_unique_verified,
-    gf_dot_slice_verified, gf_inv_verified, gf_isw_mul_verified, gf_isw_mul3_verified,
-    gf_isw_refresh_verified, gf_mul_verified, gf_row_elim_verified, gf_xtime_verified,
+    gf_add_verified, gf_clmul8_verified, gf_ct_right_nullspace_fixed_verified,
+    gf_ct_solve_colmajor_verified, gf_ct_solve_unique_verified, gf_dot_slice_verified,
+    gf_inv_verified, gf_isw_inv_and_nz3_verified, gf_isw_mul3_verified, gf_isw_refresh3_verified,
+    gf_mul_verified, gf_nonzero_from_u64_verified, gf_reduce15_verified, gf_row_elim_verified,
+    gf_xtime_verified,
 };
 
 const POLY: u16 = 0x11B;
@@ -121,51 +123,54 @@ fn nullspace_ref(a: &[u8], rows: usize, cols: usize, t: usize) -> (Vec<Vec<u8>>,
     (out, if filled > 0 { 0xFF } else { 0x00 })
 }
 
-/// Reference for `ct_solve_unique` (branching): augmented `[A | b]`; for each column `c < cols`
-/// the first row `>= c` with a nonzero entry is swapped into row `c`, row `c` is scaled by the
-/// inverse of the pivot (by 0 when there is none) from column `c` on, and every other row has
-/// `factor * row c` subtracted from column `c` on; flag = full rank and rows `cols..rows` of
-/// the last column zero.
-fn solve_ref(a: &[u8], b: &[u8], rows: usize, cols: usize) -> (Vec<u8>, u8) {
-    let w = cols + 1;
-    let mut aug = vec![0u8; rows * w];
-    for i in 0..rows {
-        for j in 0..cols {
-            aug[i * w + j] = a.get(i * cols + j).copied().unwrap_or(0);
-        }
-        aug[i * w + cols] = b.get(i).copied().unwrap_or(0);
-    }
+/// Reference for `ct_solve_colmajor`, written with branches and no row moves (the same pivot
+/// rule): `a` holds `k + 1` columns of `mp` rows (column `j` at `a[j*mp..]`, `b` in column `k`).
+/// For each column `c`, the first row without a label whose entry in column `c` is nonzero gets
+/// label `c`. Its entries in columns `c+1..=k` are scaled by the inverse of the pivot, and every
+/// other row has `entry(row, c) * pivot row` added in those columns. Flag: every column found a
+/// pivot and every unlabelled row has a zero right-hand side. `x[c]` is the right-hand side of
+/// the row labelled `c` (0 if there is none).
+fn solve_colmajor_ref(a: &[u8], mp: usize, k: usize) -> (Vec<u8>, u8) {
+    let mut m = a[..(k + 1) * mp].to_vec();
+    let at = |j: usize, i: usize| j * mp + i;
+    let mut label = vec![None; mp];
     let mut full = true;
-    for c in 0..cols.min(rows) {
-        match (c..rows).find(|&i| aug[i * w + c] != 0) {
-            Some(p) => {
-                for j in 0..w {
-                    aug.swap(c * w + j, p * w + j);
-                }
-            }
-            None => full = false,
+    for c in 0..k {
+        let Some(p) = (0..mp).find(|&i| label[i].is_none() && m[at(c, i)] != 0) else {
+            full = false;
+            continue;
+        };
+        label[p] = Some(c);
+        let inv = inv_ref(m[at(c, p)]);
+        for j in c + 1..=k {
+            m[at(j, p)] = mul_ref(m[at(j, p)], inv);
         }
-        let inv = inv_ref(aug[c * w + c]);
-        for j in c..w {
-            aug[c * w + j] = mul_ref(aug[c * w + j], inv);
-        }
-        for i in 0..rows {
-            if i != c {
-                let f = aug[i * w + c];
-                for j in c..w {
-                    aug[i * w + j] ^= mul_ref(f, aug[c * w + j]);
-                }
+        for i in (0..mp).filter(|&i| i != p) {
+            let f = m[at(c, i)];
+            for j in c + 1..=k {
+                m[at(j, i)] ^= mul_ref(f, m[at(j, p)]);
             }
         }
     }
-    if cols > rows {
-        full = false;
-    }
-    let consistent = (cols..rows).all(|i| aug[i * w + cols] == 0);
-    let x = (0..cols)
-        .map(|i| if i < rows { aug[i * w + cols] } else { 0 })
+    let consistent = (0..mp).all(|i| label[i].is_some() || m[at(k, i)] == 0);
+    let x = (0..k)
+        .map(|c| (0..mp).find(|&i| label[i] == Some(c)).map_or(0, |i| m[at(k, i)]))
         .collect();
     (x, if full && consistent { 0xFF } else { 0x00 })
+}
+
+/// `ct_solve_unique` reference: the row-major `rows x cols` system copied column-major with
+/// stride `pad32(rows)` (zero padding rows), then [`solve_colmajor_ref`].
+fn solve_ref(a: &[u8], b: &[u8], rows: usize, cols: usize) -> (Vec<u8>, u8) {
+    let mp = rows.div_ceil(32) * 32;
+    let mut cm = vec![0u8; (cols + 1) * mp];
+    for i in 0..rows {
+        for j in 0..cols {
+            cm[j * mp + i] = a.get(i * cols + j).copied().unwrap_or(0);
+        }
+        cm[cols * mp + i] = b.get(i).copied().unwrap_or(0);
+    }
+    solve_colmajor_ref(&cm, mp, cols)
 }
 
 /// SplitMix64 PRNG for reproducible random inputs.
@@ -280,17 +285,13 @@ fn test_gf256_dot_slice() {
 fn test_gf256_isw_gadgets() {
     let mut rng = Rng(0x6973_775f_6766_3238);
     for _ in 0..20000 {
-        let (a0, a1, b0, b1, z) = (rng.byte(), rng.byte(), rng.byte(), rng.byte(), rng.byte());
-        let (c0, c1) = gf_isw_mul_verified(a0, a1, b0, b1, z);
-        assert_eq!(c0, mul_ref(a0, b0) ^ z ^ mul_ref(a0, b1));
-        assert_eq!(c1, mul_ref(a1, b1) ^ z ^ mul_ref(a1, b0));
-        assert_eq!(c0 ^ c1, mul_ref(a0 ^ a1, b0 ^ b1));
-
-        let (s0, s1) = gf_isw_refresh_verified(a0, a1, z);
-        assert_eq!((s0, s1), (a0 ^ z, a1 ^ z));
-
-        let (a2, b2) = (rng.byte(), rng.byte());
+        let (a0, a1, a2) = (rng.byte(), rng.byte(), rng.byte());
+        let (b0, b1, b2) = (rng.byte(), rng.byte(), rng.byte());
         let (r01, r02, r12) = (rng.byte(), rng.byte(), rng.byte());
+        let (s0, (s1, s2)) = gf_isw_refresh3_verified(a0, a1, a2, r01, r02, r12);
+        assert_eq!((s0, s1, s2), (a0 ^ r01 ^ r02, a1 ^ r12 ^ r01, a2 ^ r02 ^ r12));
+        assert_eq!(s0 ^ s1 ^ s2, a0 ^ a1 ^ a2);
+
         let (d0, (d1, d2)) = gf_isw_mul3_verified(a0, a1, a2, b0, b1, b2, r01, r02, r12);
         let z01 = r01 ^ mul_ref(a0, b1) ^ mul_ref(a1, b0);
         let z02 = r02 ^ mul_ref(a0, b2) ^ mul_ref(a2, b0);
@@ -299,6 +300,32 @@ fn test_gf256_isw_gadgets() {
         assert_eq!(d1, mul_ref(a1, b1) ^ z01 ^ r12);
         assert_eq!(d2, mul_ref(a2, b2) ^ z02 ^ z12);
         assert_eq!(d0 ^ d1 ^ d2, mul_ref(a0 ^ a1 ^ a2, b0 ^ b1 ^ b2));
+    }
+    // 3-share inverse and nonzero indicator: the shares recombine to `x^254` and `x^255`.
+    for _ in 0..3000 {
+        let (x0, x1, x2) = (rng.byte(), rng.byte(), rng.byte());
+        let x = x0 ^ x1 ^ x2;
+        let r = rng.bytes(30);
+        let ((i0, (i1, i2)), (n0, (n1, n2))) = gf_isw_inv_and_nz3_verified(x0, x1, x2, &r);
+        assert_eq!(i0 ^ i1 ^ i2, inv_ref(x), "inv share sum, x = {x:#04x}");
+        assert_eq!(n0 ^ n1 ^ n2, u8::from(x != 0), "nonzero share sum, x = {x:#04x}");
+    }
+}
+
+#[test]
+fn test_gf256_clmul8_reduce15_and_sampler() {
+    for a in 0..=255u8 {
+        for b in 0..=255u8 {
+            assert_eq!(gf_clmul8_verified(a, b), clmul_ref(a, b), "clmul8({a:#04x}, {b:#04x})");
+        }
+    }
+    for x in 0..(1u16 << 15) {
+        assert_eq!(gf_reduce15_verified(x), reduce_ref(x), "reduce15({x:#06x})");
+    }
+    let mut rng = Rng(0x6e7a_5f73_616d_706c);
+    let edges = [0u64, 1, 254, 255, 256, 509, 510, 65535, u64::MAX, u64::MAX - 1, u64::MAX / 255 * 255];
+    for x in edges.into_iter().chain((0..100_000).map(|_| rng.next_u64())) {
+        assert_eq!(gf_nonzero_from_u64_verified(x) as u64, x % 255 + 1, "sampler({x:#x})");
     }
 }
 
@@ -346,6 +373,19 @@ fn check_gf_nullspace(a: &[u8], rows: usize, cols: usize, t: usize) {
 
 fn check_gf_solve(a: &[u8], b: &[u8], rows: usize, cols: usize) -> u8 {
     let (x, flag) = gf_ct_solve_unique_verified(a, b, rows as u64, cols as u64);
+    // The column-major copy through `gf_ct_solve_colmajor_verified` gives the same result.
+    let mp = rows.div_ceil(32) * 32;
+    let mut cm = vec![0u8; (cols + 1) * mp];
+    for i in 0..rows {
+        for j in 0..cols {
+            cm[j * mp + i] = a[i * cols + j];
+        }
+        cm[cols * mp + i] = b[i];
+    }
+    assert_eq!(
+        gf_ct_solve_colmajor_verified(&cm, mp as u64, rows as u64, cols as u64),
+        (x.clone(), flag)
+    );
     let (ref_x, ref_flag) = solve_ref(a, b, rows, cols);
     assert_eq!(x, ref_x, "solution ({rows}x{cols})");
     assert_eq!(flag, ref_flag, "solve flag ({rows}x{cols})");

@@ -60,7 +60,7 @@ How the numbers were measured:
 | `BiVine-KEM-192` | 24.21 ms | 7.88 ms | 19.70 ms | 655.2 ms | 46.5 ms |
 | `BiVine-KEM-256` | 67.48 ms | 17.35 ms | 40.94 ms | 1,312.3 ms | 108.6 ms |
 
-Best of four runs of `bench/compare.py` on a shared 4-vCPU VM ([run 52446377931](https://github.com/DrWhax/bivine-kem/actions/runs/52446377931)), so the figures are indicative. The runner type varies between runs. At level 1 with a pre-expanded key, encaps takes 0.80 ms and decaps 4.88 ms. To reproduce, run the manual workflow `Benchmarks (x86-64)` ([.github/workflows/bench.yml](.github/workflows/bench.yml)), for example with `gh workflow run bench.yml`.
+**These are F₂₅₁ (v3.0) figures; the GF(2⁸) re-run is pending.** Best of four runs of `bench/compare.py` on a shared 4-vCPU VM ([run 52446377931](https://github.com/DrWhax/bivine-kem/actions/runs/52446377931)), so the figures are indicative. The runner type varies between runs. At level 1 with a pre-expanded key, encaps takes 0.80 ms and decaps 4.88 ms. To reproduce, run the manual workflow `Benchmarks (x86-64)` ([.github/workflows/bench.yml](.github/workflows/bench.yml)), for example with `gh workflow run bench.yml`.
 
 **Security and correctness:**
 

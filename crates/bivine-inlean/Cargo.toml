@@ -2,7 +2,7 @@
 name = "bivine-inlean"
 version = "0.1.0"
 edition = "2024"
-description = "Inline Lean 4 (inlean) compile-time verified Rust primitives & exhaustive equivalence proofs for BiVine-KEM"
+description = "Inline Lean 4 (inlean) compile-time verified GF(2^8) Rust kernels of BiVine-KEM (field arithmetic, constant-time Gauss-Jordan, FO decision) with differential equivalence tests"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/DrWhax/bivine-kem"
 keywords = ["cryptography", "post-quantum", "lean4", "formal-verification"]

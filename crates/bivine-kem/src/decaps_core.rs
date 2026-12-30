@@ -627,7 +627,7 @@ pub struct FoDecision {
 /// check-loop counters and `n` their expected value. Applies the `fo_b_post_flip`,
 /// `pre_b_flip` and `any_flip` hooks of `faults`. All masks are `0x00`/`0xFF` in an honest run.
 ///
-/// Lean model `foDecide` in `crates/bivine-inlean/src/gauss_jordan_refinement.rs`
+/// Lean model `foDecide` in `crates/bivine-inlean/src/gf256_gauss_jordan.rs`
 /// (correctness, single-fault safety and `tok_bad` rejection are proved there).
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
@@ -692,7 +692,7 @@ pub fn fo_decide(
 /// single fault on either selector copy makes the outputs disagree, which sets both fault
 /// masks. On any detected fault the output is `ss_rej`. Applies the `sel_flip` hook.
 ///
-/// Lean model `foOutput` in `crates/bivine-inlean/src/gauss_jordan_refinement.rs`.
+/// Lean model `foOutput` in `crates/bivine-inlean/src/gf256_gauss_jordan.rs`.
 #[inline(always)]
 pub fn fo_output(ss_ok: &[u8; 32], ss_rej: &[u8; 32], d: &FoDecision, faults: CoreFaults) -> CoreOutput {
     let mut sel = opaque(d.any_ok);
