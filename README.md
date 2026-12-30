@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/DrWhax/bivine-kem/actions/workflows/ci.yml/badge.svg)](https://github.com/DrWhax/bivine-kem/actions/workflows/ci.yml)
 
-BiVine-KEM is an experimental post-quantum key encapsulation mechanism (KEM) over the field F₂₅₁.
+BiVine-KEM is an experimental post-quantum key encapsulation mechanism (KEM) over the binary field F₂₅₆ = GF(2⁸) (the AES field; version 3.0 used F₂₅₁, with the same parameter sets and sizes).
 It uses a **bipartite oil-and-vinegar trapdoor** and adds no extra algebraic structure.
 BiVine-PKE adds public-key encryption on top, as HPKE (RFC 9180) base mode over the KEM.
 Its HPKE `kem_id` (`0xFF00 | id`) is an unregistered placeholder, so it does not interoperate with other HPKE implementations ([SPEC §6.5](SPEC.md#65-pkeencrypt_derandpk-plaintext-aad-m-and-pkedecryptsk-pke_ct-aad)).
@@ -38,15 +38,15 @@ See [paper section 3](paper/main.md#3-construction-of-bivine-kem-and-bivine-pke)
 
 | Parameter set | KeyGen | Encaps | Decaps | Decaps (masked) | Decaps (bare metal) |
 |---|---:|---:|---:|---:|---:|
-| `BiVine-KEM-128` | 2.96 ms | 1.55 ms | 4.29 ms | 90.8 ms | 10.7 ms |
-| `BiVine-KEM-192` | 7.22 ms | 3.55 ms | 9.65 ms | 220.1 ms | 32.3 ms |
-| `BiVine-KEM-256` | 15.64 ms | 6.97 ms | 18.52 ms | 441.0 ms | 74.2 ms |
+| `BiVine-KEM-128` | 2.28 ms | 0.95 ms | 1.87 ms | 32.8 ms | 6.07 ms |
+| `BiVine-KEM-192` | 5.95 ms | 2.18 ms | 4.45 ms | 75.7 ms | 18.6 ms |
+| `BiVine-KEM-256` | 12.70 ms | 4.52 ms | 8.45 ms | 147.9 ms | 43.3 ms |
 
 How the numbers were measured:
 
 - **Setup:** Rust 1.101 with `--release` and the default features. The `parallel` feature spreads keygen, encaps and decaps work across threads. Bare-metal decaps uses one core.
-- **Load:** each figure is the best of six runs, at a load average of about 5.5 (another application was using two to three cores). Run-to-run variation was up to about 39%.
-- **Encaps and decaps:** these stream the public matrices from the seed. With a pre-expanded key they are faster. At level 1, encaps takes 0.41 ms and decaps 3.62 ms.
+- **Load:** each figure is the best of four runs of `bench/compare.py --baseline` (interleaved with the last F₂₅₁ version), at a load average of about 4 to 7. Against F₂₅₁ on the same runs, GF(2⁸) is 14–22% faster in keygen, 33–37% in encaps, 53–55% in decaps, 63–66% in masked decaps and 41–42% in bare-metal decaps.
+- **Encaps and decaps:** these stream the public matrices from the seed. With a pre-expanded key they are faster. At level 1, encaps takes 0.21 ms and decaps 1.50 ms.
 - **Masked decaps:** 3-share masking with fault checks (`decaps_masked_dfa`).
 - **Bare-metal decaps:** the `no_std`, no-allocation API (`decaps_baremetal`) on one core. It runs in constant time but is not masked.
 - **Reproduce:** `cargo run --release` in `crates/bivine-kem` prints every column. `python3 bench/compare.py --runs 6` gives the best of six runs, and `--baseline REV` compares against another revision ([bench/README.md](bench/README.md)).
@@ -98,9 +98,9 @@ See [.github/workflows/ci.yml](.github/workflows/ci.yml) for every check that CI
 | [crates/bivine-kem/](crates/bivine-kem/) | Rust implementation of the KEM and of the PKE (HPKE with in-crate SHA-256, HKDF and ChaCha20-Poly1305). |
 | [crates/bivine-inlean/](crates/bivine-inlean/) | Rust primitives checked against Lean definitions at compile time ([inlean](https://github.com/shergin/inlean)). |
 | [lean/](lean/) | Lean 4 formalization (`BiVineProof`): correctness, security composition, masking gadgets. No `sorry`, no custom axioms. |
-| [analysis/](analysis/) | Python security estimator, attack experiments, a reference implementation for differential testing, and the [F₂₅₆ evaluation](analysis/f256_evaluation.md) (switching fields: no-go for now). |
+| [analysis/](analysis/) | Python security estimator, attack experiments, a reference implementation for differential testing, and the [F₂₅₆ evaluation](analysis/f256_evaluation.md) that led to the switch from F₂₅₁. |
 | [scripts/](scripts/) | Assembly audits (x86-64, ARM64, Cortex-M3) and a binary fault-injection audit. |
-| [bench/](bench/) | Benchmark harness (best-of-N and A/B against a git revision), profile parser, and the F₂₅₁ against GF(2⁸) kernel benchmark. |
+| [bench/](bench/) | Benchmark harness (best-of-N and A/B against a git revision), profile parser, and the F₂₅₁ against GF(2⁸) kernel benchmark (pinned to the last F₂₅₁ commit of the library). |
 
 ### Side-channel and fault protection
 

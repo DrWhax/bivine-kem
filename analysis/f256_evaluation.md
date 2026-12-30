@@ -2,7 +2,7 @@
 
 **Question.** Should BiVine-KEM move from the prime field F₂₅₁ to the binary field F₂₅₆ = GF(2⁸)? The claim to check: the paper's reason for odd q does not apply to bipartite forms. If so, F₂₅₆ gives the same security at the same size, and it removes rejection sampling, the sampling bias, strict decoding and the mod-251 masking conversions.
 
-**Answer.** The technical case holds: the same security and sizes, fewer moving parts, and faster on NEON and on x86 with or without GFNI (measured end to end). Section 8 records the go/no-go check against the four conditions of Section 7, and all four are now met: condition 1 (constant-time multiplication, now enforced by `audit_asm.py` on every CI target), 2 (the structural cryptanalysis over F₂₅₆), 3 (the Lean work) and 4 (the platforms without carry-less multiply, measured end to end on x86 without GFNI; Cortex-M3 is still a static estimate). The answer is therefore **go**, with the caveats of Section 8. Each claim below is labelled **measured** (a script or benchmark was run) or **argued** (reasoning only).
+**Answer.** The technical case holds: the same security and sizes, fewer moving parts, and faster on NEON and on x86 with or without GFNI (measured end to end). Section 8 records the go/no-go check against the four conditions of Section 7, and all four are now met: condition 1 (constant-time multiplication, now enforced by `audit_asm.py` on every CI target), 2 (the structural cryptanalysis over F₂₅₆), 3 (the Lean work) and 4 (the platforms without carry-less multiply, measured end to end on x86 without GFNI; Cortex-M3 is still a static estimate). The answer is therefore **go**, with the caveats of Section 8. **The migration is done** (Section 9): `bivine-kem` v3.1 works over GF(2⁸). Each claim below is labelled **measured** (a script or benchmark was run) or **argued** (reasoning only).
 
 | | F₂₅₁ (today) | F₂₅₆ = F₂[x]/(x⁸+x⁴+x³+x+1) |
 |---|---|---|
@@ -147,7 +147,7 @@ Symmetrising does not help an attacker either. O_Lᵀ(M + Mᵀ)O_R = (O_Rᵀ M O
 - *The vectorized F₂₅₁ sampler* cuts F₂₅₁ encaps by a third (4.87 → 3.23 ms at L1) on x86, and the column-major Gauss–Jordan cuts decaps by another 10–14%.
 - *After the constant-time barrier fix of condition 1* (re-run on the same machine at commit `c281e31`): the GF(2⁸) rows moved by −0.2% to +1.0%, within the noise of the unchanged F₂₅₁ rows (−0.5% to +1.1%). PSHUFB is then 1.21–1.30× faster for encaps and 1.68–2.01× for decaps. The table above stands ([condition4.md](../bench/f256_kernels/condition4.md), Section 4.5).
 
-**x86 (argued).**
+**x86 (argued here; measured in Section 8 and [condition4.md](../bench/f256_kernels/condition4.md), Section 4.5).**
 
 - *Current F₂₅₁ AVX2 kernel.* `axpy_u32` widens to u32 and multiplies with `_mm256_mullo_epi32`, 8 lanes per iteration. Both operands are below 2¹⁶, so LLVM emits `vpmaddwd` (1 µop) rather than `vpmulld` (2 µops); the disassembly of `bench/f256_kernels` confirms it.
 - *GFNI.* `vgf2p8mulb` does 32 (VEX) or 64 (EVEX) products per instruction with 0x11B built in. This makes both axpy and variable × variable products about 4–8× cheaper. GFNI is available on Intel Ice Lake and later, on Alder Lake, and on AMD Zen 4 and later.
@@ -205,7 +205,7 @@ All four are standard from AES masking, and tools such as maskVerif support Bool
 
 ## 5. Migration cost
 
-Line counts are from when this evaluation was written. `decaps_core.rs` and `ct.rs` would change too.
+This is the estimate made before the migration; Section 9 records what was done. Line counts are from when this evaluation was written. `decaps_core.rs` and `ct.rs` would change too.
 
 | Component | Change | Rough size |
 |---|---|---|
@@ -247,14 +247,14 @@ The F₂₅₆ alternating comparison row in paper Table 4 shows that the estima
 
 - Security is neutral by every estimate and experiment.
 - Sizes and parameters are identical.
-- NEON (measured) and GFNI x86 (argued) are faster.
+- NEON and x86 with and without GFNI are faster (measured: Sections 3 and 8).
 - Masked decaps is about 1.7× faster (estimated), and the A2B/B2A layer goes away entirely.
 
 **Fallback.** If conditions 3 or 4 cannot be met now, stay on F₂₅₁ and vectorize the public rejection sampler. That alone recovers most of the streaming encaps and decaps speed-up, because the scalar loop is 35–46% of single-thread time. It does not recover the masking simplifications.
 
 ## 8. Go/no-go check (December 2026)
 
-The four conditions of Section 7 were checked before any migration work. Items outside F₂₅₆ (the v3 parameter sets, the HPKE KAT, the fault audit) stay on F₂₅₁.
+The four conditions of Section 7 were checked before any migration work (Section 9 records the migration).
 
 | Condition | Status | Evidence |
 |---|---|---|
@@ -268,7 +268,7 @@ The four conditions of Section 7 were checked before any migration work. Items o
 - **Cortex-M3 is a static estimate.** Do not promise a speed-up there until it is measured on hardware.
 - **Other secret-dependent branches are counted, not enforced.** Only branches on a single bit of data fail the audit.
 
-Whatever the migration schedule, the vectorized F₂₅₁ public sampler and the column-major Gauss–Jordan can go into `bivine-kem` now: on x86 they cut encaps by a third and decaps by 35–38%.
+The column-major Gauss–Jordan went into `bivine-kem` with the migration (Section 9); the vectorized F₂₅₁ sampler is moot, since GF(2⁸) has no rejection sampling.
 
 ### 8.1 Condition 2: the structural experiments over GF(2⁸) (measured)
 
@@ -284,5 +284,67 @@ Whatever the migration schedule, the vectorized F₂₅₁ public sampler and th
 **Limits.**
 
 - *Toy scale.* The instances are those of the originals (n ≤ 24) plus one larger Support Minors instance. Behaviour at the parameter sets is inferred from the toy runs, as it is over F₂₅₁.
-- *Scope.* This is the list of condition 2, not every script in `analysis/`. The Rust attack suite (`high_bit_attacks.rs`) and the other Python experiments are F₂₅₁ only.
+- *Scope.* This is the list of condition 2, not every script in `analysis/`. The Rust attack examples were ported with the migration (Section 9); the other Python experiments are F₂₅₁ only.
 - *The n = 2o + 1 pencil bias.* D2 found a bias the F₂₅₁ experiment had not reported, in every characteristic. Each Mᵢ maps the o-dimensional O_R into the (o+1)-dimensional O_L^⊥; when that (o+1) × o block loses rank, which happens with probability about q⁻², the pencil is singular. At q = 251 or 256 it is about 10⁻⁵, and every parameter set has n = 3o (v = 2o, not o + 1), where D2 shows nothing.
+
+## 9. The migration (December 2026)
+
+`bivine-kem` v3.1 works over GF(2⁸) mod 0x11B. It is wire-incompatible with v3.0: the parameter sets, sizes and security estimates are unchanged, but every key, ciphertext and KAT changes.
+
+### 9.1 What changed
+
+| Component | Lines (F₂₅₁ → GF(2⁸)) | Change |
+|---|---|---|
+| `field.rs` | 591 → 513 | `Fp(u8)`: XOR add; multiply by masked 32-bit products followed by a reduction mod 0x11B (on RISC-V without the M extension, masked shift-and-XOR instead, since `__mulsi3` is variable time); inverse as x²⁵⁴. Barrett, `fold16` and strict decoding are gone. |
+| `simd.rs` | 737 → 1,363 | Nibble-table multiply (`MulTab`) with NEON TBL/PMULL, AVX2 PSHUFB, GFNI and a portable SWAR backend. Temporary tables are wiped after each use. |
+| `xof.rs` | 1,518 → 1,320 | Rejection sampling is gone: `SampleFp` is a plain squeeze, one byte per element. |
+| `decaps_core.rs` | 816 → 1,053 | The column-major constant-time Gauss–Jordan (`ct_solve_colmajor`) is the decaps solver. Decaps builds both kernel systems column-major and solves them in place; `ct_solve_unique` is a wrapper that transposes a row-major system first. |
+| `kem.rs`, `baremetal.rs` | 1,557 → 1,136, 951 → 837 | The u32 accumulators and their scratch are gone; partial sums are XOR, and negations disappear. R = (S_Lᵀ L + Q) S_R + S_Lᵀ P has no sign. |
+| `masked.rs` | 5,011 → 4,780 | XOR shares, so the A2B/B2A conversions are gone. The ISW gadgets, the inversion (a Rivain–Prouff chain for x²⁵⁴) and the nonzero test are ported; bit-slicing works per share with a refresh afterwards. |
+| `params.rs` | | `validate` caps K at 254, the solver's limit. |
+| Tests, examples, KATs | | Byte-range tests now check that every byte parses and that a changed byte decapsulates to the rejection key. The attack examples (`high_bit_attacks.rs`, `wiedemann_calibration.rs`, `novel_attack_avenue5.rs`) use characteristic-2 methods: trace-based equal-degree splitting, the x²⁵⁶ Frobenius, derivatives mod 2. The KAT files and the 11 challenges are regenerated; the Chal-31 commitment matches an independent Wiedemann solve. |
+| SPEC, paper, analysis | | SPEC v3.1 with the field, `SampleFp`, the Freivalds bound at 1/256 and new vectors. `differential_test.py` is rewritten as an independent GF(2⁸) reference (shift-and-add multiply, RREF) and agrees bit for bit with the Rust KAT, including the rejection key. `security_estimator.py` and `param_search.py` run at q = 256 and give the same parameter sets; the DFRs are 2⁻²⁰⁸·⁰, 2⁻²⁷²·⁰ and 2⁻³³⁶·⁰, with the same design margins of about +10 bits. |
+
+### 9.2 What the audits found during the port
+
+- **A hardware divide in the solver (aarch64).** `chunks_exact_mut` over a runtime width compiled to `udiv`; the loop is now indexed.
+- **LLVM turning masks back into multiplies.** The byte broadcast `p * 0x0101…` and the mask `(m << 8) − m` were folded into `umull` on Cortex-M3 and `__mulsi3` on RV32I. Both now go through `opaque` barriers; `audit_asm.py` passes on thumbv7m.
+- **Analyzer false positives.** Three-operand `imul` treated as read-modify-write, fall-through after `panic_bounds_check` and `slice_index_fail`, `cbz`/`cbnz` overflow checks, and IT blocks on public flags. Each fix in `ct_audit.py` keeps the negative self-tests passing.
+- **Fault injection.** `binary_fi_audit.py` gives 0 critical outcomes in 8,486 single-instruction skips across the masked, core and bare-metal campaigns after all fixes.
+
+### 9.3 Adversarial review
+
+Three reviewers were given the code without these conclusions.
+
+- **Correctness and faults.** No bugs. Edge parameters (K = 1, K = v, K = 254, odd n), ciphertexts of every rank, and all four decaps paths agree; a whole-instruction NOP campaign on the core gave 0 critical outcomes in 3,573 trials.
+- **Constant time.** Three regressions of the port, all fixed and verified: the scalar multiply called the variable-time `__mulsi3` on RISC-V without M; secret `MulTab`s were left in dead stack on x86 (a stack probe found one after decaps, none after the fix); debug Cortex-M3 builds used `umull` for overflow checks (now `wrapping_mul`).
+- **Masking.** The new arithmetic (inversion chain, refreshes, bit-slicing, sponge-output shares) is sound: the refresh and ISW multiply are exhaustively 2-SNI, and a GF(16) analog of the inversion chain shows no leaking wire pair. Two breaks predate the port; both are fixed:
+  - *All three shares in one register.* Gadgets taking `[Fp; 3]` by value were called out of line, and the ABI passed the triple in one register as s0 | s1 ≪ 8 | s2 ≪ 16, so one register probe gave the secret (about 60 call sites, including the lifted kernel vectors, `r_hat` and `E_hat`). The gadgets are now `#[inline(always)]`, and two closures take the shares as separate arguments. The aarch64 release build has no packing site left (40 before), and the M3 build has no gadget call. `audit_asm.py` now fails on any out-of-line call to such a gadget; the check fires on the old assembly.
+  - *A second-order leak of fo_ok in `zero_and_poison3`.* The OR/AND fold combined each word with its own shifted copy without a refresh, so two ISW partial products held all three shares of one lane bit. The reviewer's two-probe attack recovered fo_ok in 2,000 of 2,000 traces per class; with the shifted copy refreshed it is at chance.
+  - Also corrected: the Freivalds fault-escape bound (about 2⁻²⁸ for 4 rounds, not 2⁻³²) and SPEC's claim that `solve_ok` stays masked (its rank part is public).
+
+### 9.4 Open items
+
+These predate the port, except where noted, and are not fixed.
+
+- **The masked tests cannot detect broken masking.** The TVLA test measures only output shares of refreshed gadgets; two mutants (an unmasked inversion, an ISW multiply without refresh) pass all 17 masked tests.
+- **Transition and bus leakage.** `ldp`/`stp` move two shares together, and some temporaries are reused across shares. Whether this matters depends on the leakage model.
+- **The shuffle permutation is a memory index.** A cache attacker can recover it; the masking does not depend on it (SPEC says so).
+- **Fisher–Yates on Cortex-M3 with `alloc`.** Its u128 multiply compiles to `umull`/`umlal` on secret randomness. The M3 audit builds without `alloc`.
+- **Poly1305 (HPKE DEM) on RISC-V without M** calls `__mulsi3` on key limbs.
+- **`MaskedSecretKey::from_bytes`** runs the variable-time `Matrix::rank` on the secret MAC key.
+- **No PSTATE.DIT on Apple silicon** (suspected, not demonstrated).
+- **Audit coverage.** `audit_asm.py` does not handle RISC-V, misses indices that arrive at full width, counts other branches without enforcing them, and audits Cortex-M3 only in release builds without `alloc`.
+- **Cortex-M3 speed** is still a static estimate.
+
+### 9.5 Performance (measured)
+
+`bench/compare.py --baseline HEAD --runs 4` on the M5 Pro, interleaving the last F₂₅₁ commit with the GF(2⁸) tree, default features (best of four, milliseconds):
+
+| Set | KeyGen | Encaps | Decaps | Masked decaps | Bare-metal decaps |
+|---|---:|---:|---:|---:|---:|
+| `BiVine-KEM-128` | 2.64 → 2.28 | 1.41 → 0.95 | 4.01 → 1.87 | 89.4 → 32.8 | 10.4 → 6.07 |
+| `BiVine-KEM-192` | 7.08 → 5.95 | 3.41 → 2.18 | 9.46 → 4.45 | 215.9 → 75.7 | 31.6 → 18.6 |
+| `BiVine-KEM-256` | 16.2 → 12.7 | 7.19 → 4.52 | 18.9 → 8.45 | 434.6 → 147.9 | 73.6 → 43.3 |
+
+Decaps is 53–55% faster, masked decaps 63–66% (2.7–2.9×, against the estimate of about 1.7× in Section 4; the estimate did not count faster field arithmetic in the masked RREF, which probably explains the difference, argued), encaps 33–37% and keygen 14–22%. The load average was 4 to 7, so differences of a few percent are noise.
