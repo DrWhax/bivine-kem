@@ -12,7 +12,7 @@ use crate::linalg::Matrix;
 use crate::params::{ENCAPS_SEED_BYTES, KEYGEN_SEED_BYTES, Params, REJ_SEED_BYTES};
 #[cfg(feature = "std")]
 use crate::rng::{RngError, os_random_96};
-use crate::simd::{self, MulTab, axpy, axpy_tab};
+use crate::simd::{self, MulTab, axpy_tab};
 use crate::decaps_core::{self, CoreFaults, PublicPasses, SkView};
 use crate::domain;
 use crate::xof::{Shake128x2, Shake128x4};
@@ -533,6 +533,11 @@ pub fn keygen_deterministic(params: Params, seed: &[u8; KEYGEN_SEED_BYTES]) -> (
     // Prepared multipliers of S_L^T (secret; wiped below): sl_tabs[i*v + t] = S_L[t, i].
     let mut sl_tabs = vec![MulTab::ZERO; o * v];
     simd::mul_tabs(&sl_t.data, &mut sl_tabs);
+    // Prepared multipliers of S_R^T (secret; wiped below): sr_tabs[c*v + t] = S_R[t, c]. S_R is
+    // the same for every form, so its tables are built once instead of one per scalar of tmp.
+    let mut sr_t = s_r.transpose(); // o x v
+    let mut sr_tabs = vec![MulTab::ZERO; o * v];
+    simd::mul_tabs(&sr_t.data, &mut sr_tabs);
 
     // R_i = (S_L^T L_i + Q_i) S_R + S_L^T P_i for i = 0..K (characteristic 2: no sign), as
     // scalar-times-row updates only. 4-way SHAKE128 expansion, split across threads when the
@@ -541,6 +546,8 @@ pub fn keygen_deterministic(params: Params, seed: &[u8; KEYGEN_SEED_BYTES]) -> (
 
     let process_range = |start: usize, count: usize, r_chunk: &mut [Fp]| {
         let mut tmp_ov = vec![Fp::ZERO; o * v];
+        let mut tmp_vo = vec![Fp::ZERO; v * o]; // tmp^T
+        let mut bt = vec![Fp::ZERO; o * o]; // (tmp S_R)^T
         for_each_block(params, &pk_seed, None, start, start + count, |idx, l_buf, p_buf, q_buf| {
             let local = idx - start;
             let r_out = &mut r_chunk[local * o * o..(local + 1) * o * o];
@@ -552,17 +559,30 @@ pub fn keygen_deterministic(params: Params, seed: &[u8; KEYGEN_SEED_BYTES]) -> (
                     axpy_tab(out_row, &sl_tabs[i * v + t], &l_buf[t * v..(t + 1) * v]);
                 }
             }
-            // R_i row i = sum_t tmp[i, t] S_R[t, :] + sum_t S_L[t, i] P_i[t, :]
+            // (tmp S_R)^T row c = sum_t S_R[t, c] tmp^T[t, :], with the prepared S_R tables.
+            simd::transpose(&tmp_ov, o, v, v, &mut tmp_vo, o);
+            for c in 0..o {
+                let bt_row = &mut bt[c * o..(c + 1) * o];
+                bt_row.fill(Fp::ZERO);
+                for t in 0..v {
+                    axpy_tab(bt_row, &sr_tabs[c * v + t], &tmp_vo[t * o..(t + 1) * o]);
+                }
+            }
+            // R_i row i = sum_t S_L[t, i] P_i[t, :] + (tmp S_R)[i, :]
             for i in 0..o {
                 let out_row = &mut r_out[i * o..(i + 1) * o];
                 out_row.fill(Fp::ZERO);
                 for t in 0..v {
                     axpy_tab(out_row, &sl_tabs[i * v + t], &p_buf[t * o..(t + 1) * o]);
-                    axpy(out_row, tmp_ov[i * v + t], s_r.row(t));
+                }
+                for (c, x) in out_row.iter_mut().enumerate() {
+                    *x += bt[c * o + i];
                 }
             }
         });
         zeroize_fp(&mut tmp_ov);
+        zeroize_fp(&mut tmp_vo);
+        zeroize_fp(&mut bt);
     };
 
     #[cfg(feature = "parallel")]
@@ -594,6 +614,8 @@ pub fn keygen_deterministic(params: Params, seed: &[u8; KEYGEN_SEED_BYTES]) -> (
     // Scrub transposed secret copies from heap before returning
     sl_t.zeroize();
     simd::zeroize_tabs(&mut sl_tabs);
+    sr_t.zeroize();
+    simd::zeroize_tabs(&mut sr_tabs);
 
     let pk = PublicKey {
         params,
