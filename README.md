@@ -50,7 +50,21 @@ How the numbers were measured:
 - **Masked decaps:** 3-share masking with fault checks (`decaps_masked_dfa` with a `MaskedSecretKey`). With a `MaskedSecretKey5` (5 shares, see [Side-channel and fault protection](#side-channel-and-fault-protection)) it takes about 2.7 times as long. Those figures come from a later run against the commit before the share count became generic, in which the 3-share times were 2% slower than that commit (35.0 ms at level 1).
 - **Bare-metal decaps:** the `no_std`, no-allocation API (`decaps_baremetal`) on one core. It runs in constant time but is not masked.
 - **Reproduce:** `cargo run --release` in `crates/bivine-kem` prints every column. `python3 bench/compare.py --runs 6` gives the best of six runs, and `--baseline REV` compares against another revision ([bench/README.md](bench/README.md)).
-- **x86-64:** see below.
+- **x86-64:** see below, for a desktop Intel Core i5-12400T and for a shared GitHub Actions VM.
+
+### x86-64: Intel Core i5-12400T, 6 cores, 12 threads (AVX2, GFNI)
+
+| Parameter set | KeyGen | Encaps | Decaps | Decaps (masked) | Decaps (masked, 5 shares) | Decaps (bare metal) |
+|---|---:|---:|---:|---:|---:|---:|
+| `BiVine-KEM-128` | 4.03 ms | 1.63 ms | 3.14 ms | 68.8 ms | 191.2 ms | 10.7 ms |
+| `BiVine-KEM-192` | 11.36 ms | 4.70 ms | 8.21 ms | 159.9 ms | 443.2 ms | 31.8 ms |
+| `BiVine-KEM-256` | 23.37 ms | 9.60 ms | 15.66 ms | 307.0 ms | 866.0 ms | 73.6 ms |
+
+- **Setup:** commit b987529, Rust 1.101 with `--release` and the default features, on Debian 13 (Linux 6.12). Each figure is the best of six runs of `python3 bench/compare.py --runs 6`, at a load average of 0.7 to 3.2. The spread between runs was within 10%, except level 5 keygen (27%).
+- **Pre-expanded key:** at level 1, encaps takes 0.28 ms and decaps 1.95 ms.
+- **5 shares:** about 2.8 times the 3-share time at every level (2.7 on the M5).
+- **DOITM:** this processor does not enumerate USER_DOITM (`CPUID.(7,1):ECX[10]` is 0), so the guard does nothing and these figures are without data-independent timing mode.
+- **Against the M5 Pro:** 1.7 to 2.2 times slower.
 
 ### x86-64: GitHub Actions runner, Intel Xeon 6973P-C (4 vCPUs, AVX2, GFNI)
 
@@ -60,7 +74,7 @@ How the numbers were measured:
 | `BiVine-KEM-192` | 18.41 ms | 5.50 ms | 10.48 ms | 154.2 ms | 31.7 ms |
 | `BiVine-KEM-256` | 48.25 ms | 12.55 ms | 22.83 ms | 299.7 ms | 73.9 ms |
 
-Best of four runs of `bench/compare.py` on a shared 4-vCPU VM ([run 52660576252](https://github.com/DrWhax/bivine-kem/actions/runs/52660576252)), so the figures are indicative; run-to-run spread was up to 22%. The run predates the oblivious shuffle, which made masked decaps 3–7% slower on the M5. The runner type varies between runs: the last F₂₅₁ run landed on an AMD EPYC 9V45, so the two cannot be compared directly (the controlled x86 comparison is in [condition4.md](bench/f256_kernels/condition4.md)). At level 1 with a pre-expanded key, encaps takes 0.36 ms and decaps 2.26 ms. To reproduce, run the manual workflow `Benchmarks (x86-64)` ([.github/workflows/bench.yml](.github/workflows/bench.yml)), for example with `gh workflow run bench.yml`.
+An earlier run, kept for reference: best of four runs of `bench/compare.py` on a shared 4-vCPU VM ([run 52660576252](https://github.com/DrWhax/bivine-kem/actions/runs/52660576252)), so the figures are indicative; run-to-run spread was up to 22%. The run predates the oblivious shuffle, which made masked decaps 3–7% slower on the M5. The runner type varies between runs: the last F₂₅₁ run landed on an AMD EPYC 9V45, so the two cannot be compared directly (the controlled x86 comparison is in [condition4.md](bench/f256_kernels/condition4.md)). At level 1 with a pre-expanded key, encaps takes 0.36 ms and decaps 2.26 ms. To reproduce, run the manual workflow `Benchmarks (x86-64)` ([.github/workflows/bench.yml](.github/workflows/bench.yml)), for example with `gh workflow run bench.yml`.
 
 **Security and correctness:**
 
